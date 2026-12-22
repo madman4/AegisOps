@@ -2099,8 +2099,8 @@ export async function createMaskingPolicy(pool, payload = {}) {
   const targetColumn = String(payload.target_column || '').trim();
   const { rows } = await pool.query(
     `INSERT INTO dsc_masking_policies
-       (id, policy_mode, name, algorithm, algo_type, algo_params_json, scope, target_table, target_column, kms_key_alias, api_endpoint, whitelist_roles, apply_scene, key_rotation_days, sample_before, sample_after, enabled)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, TRUE)
+       (id, policy_mode, name, algorithm, algo_type, algo_params_json, scope, target_table, target_column, kms_key_alias, kms_provider_id, kms_key_id, api_endpoint, whitelist_roles, apply_scene, key_rotation_days, sample_before, sample_after, enabled)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, TRUE)
      RETURNING *`,
     [
       id,
@@ -2112,7 +2112,9 @@ export async function createMaskingPolicy(pool, payload = {}) {
       String(payload.scope || `${targetTable}.${targetColumn}`).trim(),
       targetTable,
       targetColumn,
-      String(payload.kms_key_alias || 'alias/aegisops-cmk-v1').trim(),
+      String(payload.kms_key_alias || 'alias/aegisops-pii-cmk').trim(),
+      String(payload.kms_provider_id || 'kms_local_builtin').trim(),
+      String(payload.kms_key_id || 'cmk_aegis_pii_01').trim(),
       String(payload.api_endpoint || '').trim(),
       String(payload.whitelist_roles || 'super_admin').trim(),
       String(payload.apply_scene || (policyMode === 'column_encryption' ? 'db_column' : policyMode === 'data_encryption' ? 'storage_tde' : 'api_gateway')).trim(),
@@ -2131,9 +2133,9 @@ export async function updateMaskingPolicy(pool, id, payload = {}) {
   const { rows } = await pool.query(
     `UPDATE dsc_masking_policies
      SET name = $1, algorithm = $2, algo_type = $3, algo_params_json = $4::jsonb,
-         target_table = $5, target_column = $6, kms_key_alias = $7, api_endpoint = $8,
-         whitelist_roles = $9, apply_scene = $10, key_rotation_days = $11, updated_at = NOW()
-     WHERE id = $12 RETURNING *`,
+         target_table = $5, target_column = $6, kms_key_alias = $7, kms_provider_id = $8, kms_key_id = $9,
+         api_endpoint = $10, whitelist_roles = $11, apply_scene = $12, key_rotation_days = $13, updated_at = NOW()
+     WHERE id = $14 RETURNING *`,
     [
       String(payload.name ?? cur.name).trim(),
       String(payload.algorithm ?? cur.algorithm).trim(),
@@ -2141,7 +2143,9 @@ export async function updateMaskingPolicy(pool, id, payload = {}) {
       JSON.stringify(payload.algo_params_json ?? cur.algo_params_json ?? {}),
       String(payload.target_table ?? cur.target_table ?? '').trim(),
       String(payload.target_column ?? cur.target_column ?? '').trim(),
-      String(payload.kms_key_alias ?? cur.kms_key_alias ?? 'alias/aegisops-cmk-v1').trim(),
+      String(payload.kms_key_alias ?? cur.kms_key_alias ?? 'alias/aegisops-pii-cmk').trim(),
+      String(payload.kms_provider_id ?? cur.kms_provider_id ?? 'kms_local_builtin').trim(),
+      String(payload.kms_key_id ?? cur.kms_key_id ?? 'cmk_aegis_pii_01').trim(),
       String(payload.api_endpoint ?? cur.api_endpoint ?? '').trim(),
       String(payload.whitelist_roles ?? cur.whitelist_roles ?? 'super_admin').trim(),
       String(payload.apply_scene ?? cur.apply_scene ?? 'api_gateway').trim(),

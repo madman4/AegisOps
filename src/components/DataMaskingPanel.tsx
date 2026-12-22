@@ -9,7 +9,9 @@ import {
   Lock,
   Play,
   Plus,
+  Server,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,6 +20,9 @@ import {
   createStaticMaskingJob,
   deleteMaskingPolicy,
   deleteStaticMaskingJob,
+  executeKmsColumnCryptoApi,
+  fetchKmsKeys,
+  fetchKmsProviders,
   fetchStaticMaskingJobs,
   runStaticMaskingJob,
   toggleMaskingPolicy,
@@ -26,10 +31,14 @@ import {
   type ApiMaskTransformResult,
   type DataMaskingPolicy,
   type DataSecurityAsset,
+  type KmsKeyItem,
+  type KmsProviderItem,
   type StaticMaskingJob,
   type StaticMaskingJobRule,
 } from '../api';
 import { RiskConfirmModal } from './RiskConfirmModal';
+import { DscDataMaskingWorkbench } from './DscDataMaskingWorkbench';
+import { KmsConfigPanel } from './KmsConfigPanel';
 
 interface DataMaskingPanelProps {
   masking: DataMaskingPolicy[];
@@ -38,7 +47,7 @@ interface DataMaskingPanelProps {
   onNotice: (msg: string) => void;
 }
 
-type MaskPanelTab = 'column_encryption' | 'data_encryption' | 'static_jobs' | 'api_dynamic';
+type MaskPanelTab = 'column_encryption' | 'data_encryption' | 'static_jobs' | 'api_dynamic' | 'masking_templates' | 'kms_config';
 
 const SCENE_LABEL: Record<string, string> = {
   db_column: '数据库列级加密',
@@ -130,7 +139,9 @@ const EMPTY_POLICY_FORM = {
   algo_type: 'encrypt',
   target_table: '',
   target_column: '',
-  kms_key_alias: 'alias/aegisops-cmk-v1',
+  kms_key_alias: 'alias/aegisops-pii-cmk',
+  kms_provider_id: 'kms_local_builtin',
+  kms_key_id: 'cmk_aegis_pii_01',
   api_endpoint: '',
   whitelist_roles: 'super_admin',
   apply_scene: 'db_column',
@@ -143,7 +154,7 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
   onRefresh,
   onNotice,
 }) => {
-  const [tab, setTab] = useState<MaskPanelTab>('column_encryption');
+  const [tab, setTab] = useState<MaskPanelTab>('static_jobs');
   const [busy, setBusy] = useState(false);
 
   // Static Masking Jobs state (3-Step Wizard: 目标选择 -> 算法选择 -> 脱敏存储目标)
@@ -242,6 +253,21 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
   );
   const [apiResult, setApiResult] = useState<ApiMaskTransformResult | null>(null);
 
+  const [kmsProviders, setKmsProviders] = useState<KmsProviderItem[]>([]);
+  const [kmsKeys, setKmsKeys] = useState<KmsKeyItem[]>([]);
+  const [liveKmsVerify, setLiveKmsVerify] = useState<Record<string, { ciphertext: string; decrypted: string; elapsedMs: number; providerName: string }>>({});
+
+  const loadKms = useCallback(async () => {
+    try {
+      const [pRes, kRes] = await Promise.all([fetchKmsProviders(), fetchKmsKeys()]);
+      setKmsProviders(pRes.items || []);
+      setKmsKeys(kRes.items || []);
+    } catch {
+      setKmsProviders([]);
+      setKmsKeys([]);
+    }
+  }, []);
+
   const loadJobs = useCallback(async () => {
     try {
       const res = await fetchStaticMaskingJobs();
@@ -253,7 +279,43 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
 
   useEffect(() => {
     loadJobs();
-  }, [loadJobs]);
+    loadKms();
+  }, [loadJobs, loadKms]);
+
+  const handleVerifyPolicyKms = async (m: DataMaskingPolicy) => {
+    setBusy(true);
+    try {
+      const sample = m.sample_before || '13800138001';
+      const enc = await executeKmsColumnCryptoApi({
+        action: 'encrypt',
+        providerId: m.kms_provider_id || 'kms_local_builtin',
+        keyId: m.kms_key_id || undefined,
+        keyAlias: m.kms_key_alias || 'alias/aegisops-pii-cmk',
+        value: sample,
+      });
+      const dec = await executeKmsColumnCryptoApi({
+        action: 'decrypt',
+        providerId: enc.providerId,
+        keyId: m.kms_key_id || undefined,
+        keyAlias: enc.keyAlias,
+        value: enc.result,
+      });
+      setLiveKmsVerify((prev) => ({
+        ...prev,
+        [m.id]: {
+          ciphertext: enc.result,
+          decrypted: dec.result,
+          elapsedMs: enc.elapsedMs + dec.elapsedMs,
+          providerName: enc.providerName,
+        },
+      }));
+      onNotice(`KMS 列加密往返校验通过（${enc.providerName} · ${enc.keyAlias} v${enc.keyVersion}）`);
+    } catch (err: any) {
+      onNotice(`KMS 校验失败：${err?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const colPolicies = useMemo(() => masking.filter((m) => m.policy_mode === 'column_encryption'), [masking]);
   const dataPolicies = useMemo(() => masking.filter((m) => m.policy_mode === 'data_encryption'), [masking]);
@@ -280,7 +342,9 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
       algo_type: m.algo_type || (m.policy_mode === 'api_dynamic' ? 'mask' : 'encrypt'),
       target_table: m.target_table || '',
       target_column: m.target_column || '',
-      kms_key_alias: m.kms_key_alias || 'alias/aegisops-cmk-v1',
+      kms_key_alias: m.kms_key_alias || 'alias/aegisops-pii-cmk',
+      kms_provider_id: m.kms_provider_id || 'kms_local_builtin',
+      kms_key_id: m.kms_key_id || 'cmk_aegis_pii_01',
       api_endpoint: m.api_endpoint || '',
       whitelist_roles: m.whitelist_roles || 'super_admin',
       apply_scene: m.apply_scene || 'db_column',
@@ -464,15 +528,17 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
         onCancel={() => setPendingRunJob(null)}
         onConfirm={executeRunJobConfirmed}
       />
-      {/* 4 Inner Tabs */}
+      {/* 5 Inner Tabs */}
       <div className="bg-white rounded-xl border border-slate-200/80 px-3 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ['column_encryption', `静态加密 · 列加密 (${colPolicies.length})`],
-              ['data_encryption', `静态加密 · 数据与卷加密 (${dataPolicies.length})`],
-              ['static_jobs', `静态脱敏任务 (${jobs.length})`],
-              ['api_dynamic', `动态脱敏与算法演练台 (${apiPolicies.length})`],
+              ['static_jobs', '静态脱敏'],
+              ['api_dynamic', '动态脱敏 (ExecDatamask)'],
+              ['masking_templates', '脱敏模板与6大算法'],
+              ['column_encryption', `列加密 (${colPolicies.length})`],
+              ['data_encryption', `数据与卷加密 (${dataPolicies.length})`],
+              ['kms_config', `KMS 密钥服务 (${kmsProviders.length})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -488,29 +554,59 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
           ))}
         </div>
 
-        {tab === 'static_jobs' ? (
-          <button
-            type="button"
-            onClick={openJobWizard}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" /> 新建静态脱敏任务
-          </button>
-        ) : (
+        {(tab === 'column_encryption' || tab === 'data_encryption') && (
           <button
             type="button"
             onClick={() => openCreatePolicy(tab)}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            新增{tab === 'column_encryption' ? '列加密策略' : tab === 'data_encryption' ? '数据加密策略' : '动态脱敏策略'}
+            新增{tab === 'column_encryption' ? '列加密策略' : '数据加密策略'}
           </button>
         )}
       </div>
 
+      {tab === 'static_jobs' && <DscDataMaskingWorkbench mode="static" assets={assets} onNotice={onNotice} />}
+      {tab === 'api_dynamic' && <DscDataMaskingWorkbench mode="dynamic" assets={assets} onNotice={onNotice} />}
+      {tab === 'masking_templates' && <DscDataMaskingWorkbench mode="templates" assets={assets} onNotice={onNotice} />}
+      {tab === 'kms_config' && (
+        <KmsConfigPanel providers={kmsProviders} keys={kmsKeys} onReload={loadKms} onNotice={onNotice} />
+      )}
+
       {/* Static Encryption Tabs (Column & Data/Volume) */}
       {(tab === 'column_encryption' || tab === 'data_encryption') && (
-        <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
+        <div className="space-y-3">
+          {/* KMS Binding Status Bar */}
+          <div className="bg-indigo-50/70 border border-indigo-200/80 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-indigo-950">
+              <Server className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span className="font-bold">底层 KMS 服务状态：</span>
+              {(() => {
+                const defP = kmsProviders.find((p) => p.is_default) || kmsProviders[0];
+                return defP ? (
+                  <>
+                    <span className="px-2 py-0.5 rounded bg-white border border-indigo-200 font-semibold text-indigo-800">
+                      {defP.name}
+                    </span>
+                    <span className="text-indigo-700">
+                      ({defP.status === 'connected' ? '已连通' : defP.status === 'error' ? '异常' : '待测试'} · 托管 {kmsKeys.length} 个 CMK 主密钥)
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-amber-700">尚未加载 KMS 实例</span>
+                );
+              })()}
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('kms_config')}
+              className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
+            >
+              配置 KMS 接口与主密钥 →
+            </button>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold text-slate-900 flex items-center gap-1.5">
               {tab === 'column_encryption' ? (
@@ -563,9 +659,29 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
                       <span className="text-emerald-700 font-bold">密文: {m.sample_after}</span>
                     </div>
                   )}
+
+                  {liveKmsVerify[m.id] && (
+                    <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/80 font-mono text-[11px] space-y-1">
+                      <div className="flex items-center justify-between text-emerald-800 font-sans font-semibold">
+                        <span>KMS 实时信封加解密校验通过（{liveKmsVerify[m.id].providerName}）</span>
+                        <span>{liveKmsVerify[m.id].elapsedMs}ms</span>
+                      </div>
+                      <div className="text-slate-600 break-all">密文：{liveKmsVerify[m.id].ciphertext}</div>
+                      <div className="text-emerald-700 font-bold">解密还原：{liveKmsVerify[m.id].decrypted}</div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleVerifyPolicyKms(m)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold cursor-pointer disabled:opacity-50"
+                    title="调用绑定 KMS 执行一次真实信封加密并解密验证"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" /> KMS 验证
+                  </button>
                   <button
                     type="button"
                     onClick={async () => {
@@ -602,360 +718,6 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
               <div className="p-8 text-center text-slate-400">当前分组暂无静态加密策略</div>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Tab 3: Static Masking Jobs */}
-      {tab === 'static_jobs' && (
-        <div className="space-y-3">
-          {jobs.map((job) => {
-            const isOpen = expandedJobId === job.id;
-            const rules = Array.isArray(job.rules_json) ? job.rules_json : [];
-            const preview = Array.isArray(job.preview_json) ? job.preview_json : [];
-            const cols = rules.map((r) => r.column).filter(Boolean);
-            return (
-              <div key={job.id} className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
-                <div className="p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1.5 flex-1 min-w-[260px]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedJobId(isOpen ? null : job.id)}
-                        className="text-slate-500 hover:text-indigo-600 cursor-pointer"
-                      >
-                        {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                      </button>
-                      <span className="font-bold text-slate-900 text-sm">{job.name}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          job.status === 'completed'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : job.status === 'failed'
-                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                            : 'bg-slate-100 text-slate-600 border border-slate-200'
-                        }`}
-                      >
-                        {job.status === 'completed' ? '已完成' : job.status === 'running' ? '执行中' : job.status === 'failed' ? '失败' : '待执行'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1 pl-6">
-                      <span>源资产：<code className="font-mono text-indigo-700">{job.source_asset}</code></span>
-                      <span>→ 目标位置：<code className="font-mono text-emerald-700">{job.target_destination}</code></span>
-                      <span>处理行数：<b className="font-mono text-slate-900">{job.masked_rows || 0}</b></span>
-                      {job.last_run_at && (
-                        <span>上次执行：<span className="font-mono">{new Date(job.last_run_at).toLocaleString()}</span></span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 pl-6">
-                      {rules.map((r, idx) => (
-                        <span key={`${r.column}-${idx}`} className="px-2 py-0.5 rounded bg-slate-50 border border-slate-200 font-mono text-[10px] text-slate-700">
-                          {r.column}: <span className="text-indigo-700">{JOB_ALGO_LABEL[r.algo] || r.algo}</span>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleRunJob(job)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      <Play className="w-3.5 h-3.5" /> 立即执行脱敏任务
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedJobId(isOpen ? null : job.id)}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
-                    >
-                      {isOpen ? '收起预览' : '预览对比'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDeleteJob(job)}
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
-                      title="删除任务"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {isOpen && (
-                  <div className="border-t border-slate-100 bg-slate-50/60 p-4 space-y-2">
-                    <div className="font-bold text-slate-700">脱敏前后数据对比预览</div>
-                    {preview.length === 0 ? (
-                      <div className="text-slate-400">尚未执行任务，点击「立即执行脱敏任务」生成脱敏后对比样本。</div>
-                    ) : (
-                      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-                        <table className="w-full text-left border-collapse">
-                          <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                            <tr>
-                              <th className="py-2 px-3 w-12">行</th>
-                              {cols.map((col) => (
-                                <th key={col} className="py-2 px-3 font-mono">{col}（脱敏前 → 脱敏后）</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {preview.map((row) => (
-                              <tr key={row.row}>
-                                <td className="py-2 px-3 font-mono text-slate-400">#{row.row}</td>
-                                {cols.map((col) => (
-                                  <td key={col} className="py-2 px-3 font-mono text-[11px]">
-                                    <div className="text-slate-400 line-through">{row.before?.[col] ?? '-'}</div>
-                                    <div className="text-emerald-700 font-bold break-all">{row.after?.[col] ?? '-'}</div>
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {jobs.length === 0 && (
-            <div className="bg-white rounded-xl border border-slate-200/80 p-8 text-center text-slate-400">
-              暂无静态脱敏任务，点击右上角「新建静态脱敏任务」创建库表/文件级脱敏作业。
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Tab 4: Dynamic Masking & 6+ Algorithm Live Testbench */}
-      {tab === 'api_dynamic' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          {/* Left: Dynamic Policies with Role Whitelist */}
-          <div className="xl:col-span-6 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                <EyeOff className="w-4 h-4 text-purple-600" /> 动态脱敏与角色豁免策略 ({apiPolicies.length})
-              </span>
-              <span className="text-[11px] text-slate-400">支持豁免白名单角色明文放行</span>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {apiPolicies.map((m) => (
-                <div key={m.id} className="p-3.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-bold text-slate-900 truncate">{m.name}</div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await toggleMaskingPolicy(m.id, !m.enabled);
-                          await onRefresh();
-                        }}
-                        className={`px-2 py-0.5 rounded-lg font-semibold cursor-pointer ${
-                          m.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {m.enabled ? '生效中' : '已关闭'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditPolicy(m)}
-                        className="p-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleDeletePolicy(m)}
-                        className="p-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
-                    <span>算法：{m.algorithm}</span>
-                    {m.api_endpoint && (
-                      <span>接口：<code className="font-mono text-slate-700">{m.api_endpoint}</code></span>
-                    )}
-                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/70 font-mono text-[10px]">
-                      豁免白名单: {m.whitelist_roles || 'super_admin'}
-                    </span>
-                  </div>
-                  {(m.sample_before || m.sample_after) && (
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] bg-slate-50 px-2.5 py-1 rounded border border-slate-200/70">
-                      <span className="text-slate-400">{m.sample_before}</span>
-                      <span className="text-indigo-500">→</span>
-                      <span className="text-emerald-700 font-bold">{m.sample_after}</span>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Right: 6+ Algorithm Interactive Testbench */}
-          <div className="xl:col-span-6 bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-purple-600" /> 动态脱敏与算法实时演练台
-              </h3>
-              <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-purple-50 text-purple-700">
-                POST /api/data-security/api-masking/transform
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-              {ALGO_OPTIONS.map((opt) => (
-                <button
-                  key={opt.mode}
-                  type="button"
-                  title={opt.desc}
-                  onClick={() => setApiMode(opt.mode)}
-                  className={`px-2 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
-                    apiMode === opt.mode ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Algorithm Params + Role Whitelist */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-600">当前调用者角色（命中白名单明文放行）</span>
-                <input
-                  value={apiRole}
-                  onChange={(e) => setApiRole(e.target.value)}
-                  placeholder="留空执行脱敏，如填 super_admin 则放行"
-                  className="w-full px-2.5 py-1 border border-slate-200 rounded bg-white font-mono"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-600">豁免白名单角色列表</span>
-                <input
-                  value={apiWhitelistRoles}
-                  onChange={(e) => setApiWhitelistRoles(e.target.value)}
-                  className="w-full px-2.5 py-1 border border-slate-200 rounded bg-white font-mono"
-                />
-              </label>
-
-              {apiMode === 'replace' && (
-                <label className="sm:col-span-2 space-y-1">
-                  <span className="font-semibold text-slate-600">固定替换字符</span>
-                  <input
-                    value={replaceText}
-                    onChange={(e) => setReplaceText(e.target.value)}
-                    className="w-full px-2.5 py-1 border border-slate-200 rounded bg-white font-mono"
-                  />
-                </label>
-              )}
-              {apiMode === 'truncate' && (
-                <label className="sm:col-span-2 space-y-1">
-                  <span className="font-semibold text-slate-600">保留前 N 位字符/有效数字</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={8}
-                    value={keepChars}
-                    onChange={(e) => setKeepChars(Number(e.target.value) || 2)}
-                    className="w-full px-2.5 py-1 border border-slate-200 rounded bg-white font-mono"
-                  />
-                </label>
-              )}
-              {apiMode === 'auto_mask' && (
-                <div className="sm:col-span-2 grid grid-cols-2 gap-2">
-                  <label className="space-y-1">
-                    <span className="font-semibold text-slate-600">保留前缀位</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={6}
-                      value={keepPrefix}
-                      onChange={(e) => setKeepPrefix(Number(e.target.value) || 0)}
-                      className="w-full px-2.5 py-1 border border-slate-200 rounded bg-white font-mono"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold text-slate-600">保留后缀位</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={6}
-                      value={keepSuffix}
-                      onChange={(e) => setKeepSuffix(Number(e.target.value) || 0)}
-                      className="w-full px-2.5 py-1 border border-slate-200 rounded bg-white font-mono"
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-600">目标敏感字段（逗号分隔，留空处理全部字段）</span>
-              <input
-                value={apiFields}
-                onChange={(e) => setApiFields(e.target.value)}
-                placeholder="phone,email,api_key"
-                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-600">输入 API JSON 报文</span>
-              <textarea
-                rows={5}
-                value={apiPayload}
-                onChange={(e) => setApiPayload(e.target.value)}
-                className="w-full p-2.5 border border-slate-200 rounded-lg font-mono text-[11px]"
-              />
-            </label>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleRunApiTransform}
-                className="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5" />
-                执行实时{ALGO_OPTIONS.find((o) => o.mode === apiMode)?.label || apiMode}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(curlSnippet);
-                  onNotice('已复制动态脱敏 API curl 调用命令');
-                }}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
-                title="复制 curl"
-              >
-                <Copy className="w-3.5 h-3.5" /> 复制 curl
-              </button>
-            </div>
-
-            {apiResult && (
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500">
-                  <span>
-                    算法：<b className="text-slate-800">{apiResult.algorithm}</b>
-                    {apiResult.bypassedByWhitelist && (
-                      <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
-                        豁免白名单放行 ({apiResult.role})
-                      </span>
-                    )}
-                  </span>
-                  <span className="font-mono text-emerald-700 font-bold">
-                    命中 {apiResult.hitCount} 字段 · {apiResult.elapsedMs}ms
-                  </span>
-                </div>
-                <pre className="p-3 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto max-h-52">
-                  {JSON.stringify(apiResult.transformed, null, 2)}
-                </pre>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -1007,6 +769,57 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">绑定 KMS 服务实例</span>
+                  <select
+                    value={policyForm.kms_provider_id}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      const firstKey = kmsKeys.find((k) => k.provider_id === pid);
+                      setPolicyForm((p) => ({
+                        ...p,
+                        kms_provider_id: pid,
+                        kms_key_id: firstKey?.id || '',
+                        kms_key_alias: firstKey?.key_alias || p.kms_key_alias,
+                      }));
+                    }}
+                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg bg-white"
+                  >
+                    {kmsProviders.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.provider_type})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-700">绑定 CMK 主密钥</span>
+                  <select
+                    value={policyForm.kms_key_id}
+                    onChange={(e) => {
+                      const kid = e.target.value;
+                      const kObj = kmsKeys.find((k) => k.id === kid);
+                      setPolicyForm((p) => ({
+                        ...p,
+                        kms_key_id: kid,
+                        kms_key_alias: kObj?.key_alias || p.kms_key_alias,
+                        key_rotation_days: kObj?.rotation_days || p.key_rotation_days,
+                      }));
+                    }}
+                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg bg-white font-mono"
+                  >
+                    {kmsKeys
+                      .filter((k) => !policyForm.kms_provider_id || k.provider_id === policyForm.kms_provider_id)
+                      .map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.key_alias} (v{k.key_version} · {k.key_spec})
+                        </option>
+                      ))}
+                    <option value="">自定义密钥别名（下方填写）</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
                   <span className="font-semibold text-slate-700">加密 / 脱敏算法说明</span>
                   <input
                     value={policyForm.algorithm}
@@ -1015,7 +828,7 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="font-semibold text-slate-700">KMS 密钥别名</span>
+                  <span className="font-semibold text-slate-700">KMS 密钥别名 (Key Alias)</span>
                   <input
                     value={policyForm.kms_key_alias}
                     onChange={(e) => setPolicyForm((p) => ({ ...p, kms_key_alias: e.target.value }))}

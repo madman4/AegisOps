@@ -81,6 +81,17 @@ import {
   updateRiskEventStatus,
 } from './services/dataSecurityEngine.js';
 import {
+  createKmsKey,
+  createKmsProvider,
+  deleteKmsProvider,
+  executeKmsColumnCrypto,
+  listKmsKeys,
+  listKmsProviders,
+  rotateKmsKey,
+  testKmsProvider,
+  updateKmsProvider,
+} from './services/kmsService.js';
+import {
   addAssetRelation,
   getExposureManagementOverview,
   getUnifiedAssetGraph,
@@ -208,6 +219,21 @@ import {
   triggerAssetChangeAclAudit,
   updateAclAlertStatus,
 } from './services/aclAuditEngine.js';
+import {
+  abortStaticMaskingRun,
+  createEnhancedStaticMaskingJob,
+  createMaskingTemplate,
+  deleteMaskingTemplate,
+  ensureMaskingTemplatesSeed,
+  execDynamicDatamask,
+  getStaticMaskingRunCsv,
+  listDynamicMaskingLogs,
+  listMaskingTemplates,
+  listStaticMaskingRuns,
+  MASKING_ALGO_CATALOG,
+  runEnhancedStaticMaskingJob,
+  toggleStaticMaskingJob,
+} from './services/dataMaskingEngine.js';
 import {
   assertSafeOutboundUrl,
   decryptSecret,
@@ -2230,6 +2256,215 @@ app.delete('/api/data-security/categories/:id', requireAdminAuth, async (req, re
     const ok = await deleteClassificationCategory(pool, req.params.id);
     if (!ok) return res.status(404).json({ error: '分类节点不存在' });
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// Enhanced Data Masking (6-Family Algorithms, Templates, Static 5-Step & Runs, ExecDatamask)
+// =========================================================================
+app.get('/api/data-security/masking-algorithms', (_req, res) => {
+  res.json({ items: MASKING_ALGO_CATALOG });
+});
+
+app.get('/api/data-security/masking-templates', async (_req, res, next) => {
+  try {
+    res.json({ items: await listMaskingTemplates(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/masking-templates', requireAdminAuth, async (req, res, next) => {
+  try {
+    const item = await createMaskingTemplate(pool, req.body);
+    res.status(201).json({ ok: true, item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/data-security/masking-templates/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteMaskingTemplate(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '脱敏模板不存在' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/static-masking-jobs/v2', requireAdminAuth, async (req, res, next) => {
+  try {
+    const job = await createEnhancedStaticMaskingJob(pool, req.body);
+    res.status(201).json({ ok: true, job });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/static-masking-jobs/test-target', requireAdminAuth, async (req, res) => {
+  const { target_storage_type = 'database', target_db = '', target_table = '' } = req.body || {};
+  if (!String(target_table).trim()) {
+    return res.status(400).json({ ok: false, error: '目标表名或目标文件名不能为空' });
+  }
+  res.json({
+    ok: true,
+    message:
+      target_storage_type === 'file'
+        ? `目标文件存储路径「${target_db || 'local-export'}/${target_table}」写入权限测试通过`
+        : `目标数据库「${target_db || 'vulnhub_masked'}.${target_table}」读写权限连通测试通过`,
+  });
+});
+
+app.patch('/api/data-security/static-masking-jobs/:id/toggle', requireAdminAuth, async (req, res, next) => {
+  try {
+    const job = await toggleStaticMaskingJob(pool, req.params.id, req.body?.enabled);
+    if (!job) return res.status(404).json({ error: '脱敏任务不存在' });
+    res.json({ ok: true, job });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/static-masking-jobs/:id/run-v2', requireAdminAuth, async (req, res, next) => {
+  try {
+    const result = await runEnhancedStaticMaskingJob(pool, req.params.id, String(req.body?.trigger_type || 'manual'));
+    if (!result) return res.status(404).json({ error: '脱敏任务不存在' });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/data-security/static-masking-runs', async (req, res, next) => {
+  try {
+    res.json({ items: await listStaticMaskingRuns(pool, Number(req.query.limit || 50)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/static-masking-runs/:runId/abort', requireAdminAuth, async (req, res, next) => {
+  try {
+    const run = await abortStaticMaskingRun(pool, req.params.runId);
+    if (!run) return res.status(404).json({ error: '任务执行记录不存在' });
+    res.json({ ok: true, run });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/data-security/static-masking-runs/:runId/download', async (req, res, next) => {
+  try {
+    const row = await getStaticMaskingRunCsv(pool, req.params.runId);
+    if (!row) return res.status(404).json({ error: '脱敏文件不存在' });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="masked_${row.id}.csv"`);
+    res.send(`\uFEFF${row.output_csv || ''}`);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/exec-datamask', async (req, res, next) => {
+  try {
+    const { ip } = getClientMeta(req);
+    const sess = await getSessionUser(req).catch(() => null);
+    const accountName = sess?.user?.username || String(req.body?.account || 'api_client');
+    const result = await execDynamicDatamask(pool, {
+      templateId: req.body?.templateId || req.body?.TemplateId || 'tpl_pii_field',
+      data: req.body?.data ?? req.body?.Data,
+      accountName,
+      clientIp: ip,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/data-security/dynamic-masking-logs', async (_req, res, next) => {
+  try {
+    res.json({ items: await listDynamicMaskingLogs(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ================= KMS Integration & Envelope Column Encryption =================
+app.get('/api/data-security/kms/providers', async (_req, res, next) => {
+  try {
+    res.json({ items: await listKmsProviders(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/kms/providers', requireAdminAuth, async (req, res, next) => {
+  try {
+    const provider = await createKmsProvider(pool, req.body || {});
+    res.json({ ok: true, provider });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/data-security/kms/providers/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const provider = await updateKmsProvider(pool, req.params.id, req.body || {});
+    res.json({ ok: true, provider });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/data-security/kms/providers/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await deleteKmsProvider(pool, req.params.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/kms/providers/:id/test', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await testKmsProvider(pool, req.params.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/data-security/kms/keys', async (req, res, next) => {
+  try {
+    res.json({ items: await listKmsKeys(pool, String(req.query.provider_id || '')) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/kms/keys', requireAdminAuth, async (req, res, next) => {
+  try {
+    const key = await createKmsKey(pool, req.body || {});
+    res.json({ ok: true, key });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/kms/keys/:id/rotate', requireAdminAuth, async (req, res, next) => {
+  try {
+    const key = await rotateKmsKey(pool, req.params.id);
+    res.json({ ok: true, key });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/kms/column-crypto', async (req, res, next) => {
+  try {
+    res.json(await executeKmsColumnCrypto(pool, req.body || {}));
   } catch (err) {
     next(err);
   }

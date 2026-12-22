@@ -1,5 +1,9 @@
 FROM python:3.12-slim-bookworm
 
+ENV PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=5
+
 WORKDIR /app
 
 RUN apt-get update \

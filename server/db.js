@@ -384,6 +384,43 @@ export async function initSchema() {
     ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS whitelist_roles TEXT DEFAULT 'super_admin';
     ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS apply_scene TEXT DEFAULT 'api_gateway';
     ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS key_rotation_days INTEGER DEFAULT 90;
+    ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS kms_provider_id TEXT DEFAULT 'kms_local_builtin';
+    ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS kms_key_id TEXT DEFAULT 'cmk_aegis_pii_01';
+
+    CREATE TABLE IF NOT EXISTS dsc_kms_providers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      provider_type TEXT NOT NULL DEFAULT 'local_vault',
+      endpoint_url TEXT DEFAULT '',
+      region TEXT DEFAULT 'cn-hangzhou',
+      namespace TEXT DEFAULT '',
+      auth_mode TEXT NOT NULL DEFAULT 'token',
+      access_key_id TEXT DEFAULT '',
+      secret_ciphertext TEXT DEFAULT '',
+      default_key_id TEXT DEFAULT '',
+      extra_headers_json JSONB DEFAULT '{}'::jsonb,
+      status TEXT NOT NULL DEFAULT 'untested',
+      last_test_at TIMESTAMPTZ,
+      last_test_message TEXT DEFAULT '',
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      is_default BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dsc_kms_keys (
+      id TEXT PRIMARY KEY,
+      provider_id TEXT NOT NULL,
+      key_alias TEXT NOT NULL,
+      external_key_id TEXT DEFAULT '',
+      key_spec TEXT NOT NULL DEFAULT 'AES_256_GCM',
+      key_version INTEGER NOT NULL DEFAULT 1,
+      rotation_days INTEGER NOT NULL DEFAULT 90,
+      last_rotated_at TIMESTAMPTZ DEFAULT NOW(),
+      status TEXT NOT NULL DEFAULT 'enabled',
+      description TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
 
     ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS recognition_mode TEXT DEFAULT 'regex';
     ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS match_scope TEXT DEFAULT 'column_and_content';
@@ -444,6 +481,68 @@ export async function initSchema() {
       preview_json JSONB DEFAULT '[]'::jsonb,
       last_run_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT TRUE;
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS source_storage_type TEXT DEFAULT 'database';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS source_product TEXT DEFAULT 'PostgreSQL';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS source_db TEXT DEFAULT 'vulnhub';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS source_partition TEXT DEFAULT '';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS sample_sql TEXT DEFAULT '';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS file_delimiter TEXT DEFAULT ',';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS has_header BOOLEAN DEFAULT TRUE;
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS template_id TEXT DEFAULT '';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS target_storage_type TEXT DEFAULT 'database';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS target_product TEXT DEFAULT 'PostgreSQL';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS target_db TEXT DEFAULT 'vulnhub_masked';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS trigger_mode TEXT DEFAULT 'manual_only';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS schedule_time TEXT DEFAULT '02:00';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS incremental_enabled BOOLEAN DEFAULT FALSE;
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS incremental_column TEXT DEFAULT '';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS shard_columns TEXT DEFAULT 'id';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS table_conflict_policy TEXT DEFAULT 'append';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS row_conflict_policy TEXT DEFAULT 'keep_target';
+    ALTER TABLE dsc_static_masking_jobs ADD COLUMN IF NOT EXISTS run_count INTEGER DEFAULT 0;
+
+    CREATE TABLE IF NOT EXISTS dsc_masking_templates (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      match_mode TEXT NOT NULL DEFAULT 'field_name',
+      description TEXT DEFAULT '',
+      rules_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dsc_static_masking_runs (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      job_name TEXT NOT NULL,
+      run_seq INTEGER NOT NULL DEFAULT 1,
+      trigger_type TEXT NOT NULL DEFAULT 'manual',
+      source_product TEXT DEFAULT 'PostgreSQL',
+      target_product TEXT DEFAULT 'PostgreSQL',
+      status TEXT NOT NULL DEFAULT 'completed',
+      progress_pct INTEGER NOT NULL DEFAULT 100,
+      rows_masked INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      output_csv TEXT DEFAULT '',
+      error_message TEXT DEFAULT '',
+      started_at TIMESTAMPTZ DEFAULT NOW(),
+      finished_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dsc_dynamic_masking_logs (
+      id TEXT PRIMARY KEY,
+      account_name TEXT NOT NULL,
+      client_ip TEXT NOT NULL,
+      template_id TEXT NOT NULL,
+      match_mode TEXT DEFAULT 'field_name',
+      call_count INTEGER NOT NULL DEFAULT 1,
+      last_rows_masked INTEGER NOT NULL DEFAULT 0,
+      last_payload_bytes INTEGER NOT NULL DEFAULT 0,
+      last_called_at TIMESTAMPTZ DEFAULT NOW(),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE (account_name, client_ip)
     );
 
     ALTER TABLE dsc_baselines ADD COLUMN IF NOT EXISTS risk_level TEXT DEFAULT 'medium';

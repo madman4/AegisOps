@@ -1711,6 +1711,8 @@ export interface DataMaskingPolicy {
   target_table: string;
   target_column: string;
   kms_key_alias: string;
+  kms_provider_id?: string;
+  kms_key_id?: string;
   api_endpoint: string;
   whitelist_roles?: string;
   apply_scene?: string;
@@ -3848,5 +3850,260 @@ export function updateUserPermissions(
 export function deleteAuthUser(userId: string): Promise<{ ok: boolean }> {
   return fetchJson(`/api/auth/users/${encodeURIComponent(userId)}`, {
     method: 'DELETE',
+  });
+}
+
+export interface MaskingAlgorithmItem {
+  family: 'hash' | 'mask' | 'replace' | 'transform' | 'encrypt' | 'shuffle';
+  id: string;
+  label: string;
+  reversible: boolean;
+  defaultParams: Record<string, any>;
+}
+
+export interface MaskingTemplateRule {
+  rule_id: number;
+  field_name: string;
+  sensitive_type: string;
+  algo_id: string;
+  params?: Record<string, any>;
+}
+
+export interface MaskingTemplateItem {
+  id: string;
+  name: string;
+  match_mode: 'field_name' | 'sensitive_type';
+  description: string;
+  rules_json: MaskingTemplateRule[];
+  created_at: string;
+}
+
+export interface StaticMaskingRunItem {
+  id: string;
+  job_id: string;
+  job_name: string;
+  run_seq: number;
+  trigger_type: string;
+  source_product: string;
+  target_product: string;
+  status: string;
+  progress_pct: number;
+  rows_masked: number;
+  duration_ms: number;
+  error_message?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface DynamicMaskingLogItem {
+  id: string;
+  account_name: string;
+  client_ip: string;
+  template_id: string;
+  match_mode: string;
+  call_count: number;
+  last_rows_masked: number;
+  last_payload_bytes: number;
+  last_called_at: string;
+}
+
+export function fetchMaskingAlgorithms(): Promise<{ items: MaskingAlgorithmItem[] }> {
+  return fetchJson('/api/data-security/masking-algorithms');
+}
+
+export function fetchMaskingTemplates(): Promise<{ items: MaskingTemplateItem[] }> {
+  return fetchJson('/api/data-security/masking-templates');
+}
+
+export function createMaskingTemplateApi(payload: {
+  name: string;
+  match_mode: 'field_name' | 'sensitive_type';
+  description?: string;
+  rules_json: MaskingTemplateRule[];
+}): Promise<{ ok: boolean; item: MaskingTemplateItem }> {
+  return fetchJson('/api/data-security/masking-templates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteMaskingTemplateApi(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/data-security/masking-templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function createEnhancedStaticMaskingJobApi(payload: Record<string, any>): Promise<{ ok: boolean; job: any }> {
+  return fetchJson('/api/data-security/static-masking-jobs/v2', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testStaticMaskingTargetApi(payload: {
+  target_storage_type: string;
+  target_db: string;
+  target_table: string;
+}): Promise<{ ok: boolean; message?: string; error?: string }> {
+  return fetchJson('/api/data-security/static-masking-jobs/test-target', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function toggleStaticMaskingJobApi(id: string, enabled: boolean): Promise<{ ok: boolean; job: any }> {
+  return fetchJson(`/api/data-security/static-masking-jobs/${encodeURIComponent(id)}/toggle`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function runEnhancedStaticMaskingJobApi(id: string, trigger_type = 'manual'): Promise<{ ok: boolean; job: any; run_id: string; preview: any[] }> {
+  return fetchJson(`/api/data-security/static-masking-jobs/${encodeURIComponent(id)}/run-v2`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trigger_type }),
+  });
+}
+
+export function fetchStaticMaskingRuns(limit = 50): Promise<{ items: StaticMaskingRunItem[] }> {
+  return fetchJson(`/api/data-security/static-masking-runs?limit=${limit}`);
+}
+
+export function abortStaticMaskingRunApi(runId: string): Promise<{ ok: boolean; run: StaticMaskingRunItem }> {
+  return fetchJson(`/api/data-security/static-masking-runs/${encodeURIComponent(runId)}/abort`, { method: 'POST' });
+}
+
+export function execDynamicDatamaskApi(payload: {
+  templateId: string;
+  data: { dataHeaderList: string[]; dataList: any[][]; ruleList?: Array<number | null> };
+}): Promise<{
+  ok: boolean;
+  templateId: string;
+  templateName: string;
+  matchMode: string;
+  payloadBytes: number;
+  matchedColumns: Array<{ column: string; rule_id: number | null; algo_id: string }>;
+  data: { dataHeaderList: string[]; dataList: any[][]; ruleList?: Array<number | null> };
+}> {
+  return fetchJson('/api/data-security/exec-datamask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchDynamicMaskingLogs(): Promise<{ items: DynamicMaskingLogItem[] }> {
+  return fetchJson('/api/data-security/dynamic-masking-logs');
+}
+
+// ================= KMS Integration & Envelope Column Encryption =================
+export interface KmsProviderItem {
+  id: string;
+  name: string;
+  provider_type: 'local_vault' | 'hashicorp_vault' | 'aliyun_kms' | 'aws_kms' | 'custom_http';
+  endpoint_url: string;
+  region: string;
+  namespace: string;
+  auth_mode: 'token' | 'ak_sk' | 'bearer' | 'mtls';
+  access_key_id: string;
+  has_secret: boolean;
+  secret_masked: string;
+  default_key_id: string;
+  extra_headers_json?: Record<string, string>;
+  status: 'connected' | 'error' | 'untested';
+  last_test_at?: string;
+  last_test_message?: string;
+  enabled: boolean;
+  is_default: boolean;
+  key_count?: number;
+}
+
+export interface KmsKeyItem {
+  id: string;
+  provider_id: string;
+  provider_name?: string;
+  provider_type?: string;
+  key_alias: string;
+  external_key_id: string;
+  key_spec: string;
+  key_version: number;
+  rotation_days: number;
+  last_rotated_at?: string;
+  status: string;
+  description?: string;
+}
+
+export interface KmsColumnCryptoResult {
+  ok: boolean;
+  action: 'encrypt' | 'decrypt';
+  providerId: string;
+  providerName: string;
+  providerType: string;
+  keyAlias: string;
+  keyVersion: number;
+  envelopeMode: string;
+  result: string;
+  elapsedMs: number;
+}
+
+export function fetchKmsProviders(): Promise<{ items: KmsProviderItem[] }> {
+  return fetchJson('/api/data-security/kms/providers');
+}
+
+export function createKmsProviderApi(payload: Record<string, any>): Promise<{ ok: boolean; provider: KmsProviderItem }> {
+  return fetchJson('/api/data-security/kms/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateKmsProviderApi(id: string, payload: Record<string, any>): Promise<{ ok: boolean; provider: KmsProviderItem }> {
+  return fetchJson(`/api/data-security/kms/providers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteKmsProviderApi(id: string): Promise<{ ok: boolean; id: string }> {
+  return fetchJson(`/api/data-security/kms/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function testKmsProviderApi(id: string): Promise<{ ok: boolean; status: string; message: string; latencyMs: number }> {
+  return fetchJson(`/api/data-security/kms/providers/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+export function fetchKmsKeys(providerId = ''): Promise<{ items: KmsKeyItem[] }> {
+  const qs = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : '';
+  return fetchJson(`/api/data-security/kms/keys${qs}`);
+}
+
+export function createKmsKeyApi(payload: Record<string, any>): Promise<{ ok: boolean; key: KmsKeyItem }> {
+  return fetchJson('/api/data-security/kms/keys', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function rotateKmsKeyApi(id: string): Promise<{ ok: boolean; key: KmsKeyItem }> {
+  return fetchJson(`/api/data-security/kms/keys/${encodeURIComponent(id)}/rotate`, { method: 'POST' });
+}
+
+export function executeKmsColumnCryptoApi(payload: {
+  action: 'encrypt' | 'decrypt';
+  providerId?: string;
+  keyId?: string;
+  keyAlias?: string;
+  value: string;
+}): Promise<KmsColumnCryptoResult> {
+  return fetchJson('/api/data-security/kms/column-crypto', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   });
 }
