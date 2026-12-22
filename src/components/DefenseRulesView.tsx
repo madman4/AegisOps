@@ -584,7 +584,7 @@ export const DefenseRulesView: React.FC<DefenseRulesViewProps> = ({
             }`}
           >
             <Shield className="w-3.5 h-3.5" />
-            规则库与集中下发
+            规则库
           </button>
           <button
             onClick={() => setSubTab('ai_studio')}
@@ -593,7 +593,7 @@ export const DefenseRulesView: React.FC<DefenseRulesViewProps> = ({
             }`}
           >
             <Bot className="w-3.5 h-3.5" />
-            AI规则工坊（辅助工具）
+            AI规则工坊
           </button>
           <button
             onClick={() => setSubTab('connectors')}
@@ -602,7 +602,7 @@ export const DefenseRulesView: React.FC<DefenseRulesViewProps> = ({
             }`}
           >
             <Plug className="w-3.5 h-3.5" />
-            API对接配置 ({data?.stats?.summary.connectors_configured ?? 0}/{data?.stats?.summary.connectors_total ?? 0})
+            API配置 ({data?.stats?.summary.connectors_configured ?? 0}/{data?.stats?.summary.connectors_total ?? 0})
           </button>
           <button
             onClick={() => setSubTab('dispatches')}

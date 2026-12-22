@@ -12,6 +12,7 @@ function normalizeCategory(val, fallback = 'vuln') {
   if (v === 'vuln' || v === 'vulns' || v === 'vulnerability') return 'vuln';
   if (v === 'port_acl' || v === 'ports_acl' || v === 'port' || v === 'acl') return 'port_acl';
   if (v === 'weak_pass' || v === 'weak_password' || v === 'weakpass' || v === 'auth') return 'weak_pass';
+  if (v === 'config_baseline' || v === 'baseline' || v === 'config') return 'config_baseline';
   return fallback;
 }
 
@@ -178,15 +179,15 @@ function mapGenericRecord(raw, category, defaultScanner) {
   }
 
   const assetName = String(
-    pickAlias(raw, ['asset_name', 'asset', 'hostname', 'host', 'target', 'name', 'instance', '资产', '主机', '主机名', '目标', '资产名称']) ||
+    pickAlias(raw, ['asset_name', 'asset', 'hostname', 'host', 'target', 'name', 'instance', '资产', '关联资产', '主机', '主机名', '目标', '资产名称']) ||
       pickAlias(raw, ['asset_ip', 'ip', 'ip_address', 'address', 'IP']) ||
       'unknown-asset'
   ).trim();
   const assetIp = String(pickAlias(raw, ['asset_ip', 'ip', 'ip_address', 'private_ip', 'address', '资产IP', '内网IP', 'IP地址']) || '').trim();
   const port = String(pickAlias(raw, ['port', 'portid', 'open_port', '端口', '开放端口']) || '').trim();
   const protocol = String(pickAlias(raw, ['protocol', 'proto', '协议']) || 'tcp').trim().toLowerCase();
-  const serviceName = String(pickAlias(raw, ['service_name', 'service', 'app', 'product', '服务', '组件', '应用']) || '').trim();
-  const aclPolicy = String(pickAlias(raw, ['acl_policy', 'acl', 'policy', 'rule', 'firewall_rule', 'ACL策略', '策略', '访问控制']) || '').trim();
+  const serviceName = String(pickAlias(raw, ['service_name', 'service', 'domain', 'app', 'product', '检查域', '服务', '组件', '应用']) || '').trim();
+  const aclPolicy = String(pickAlias(raw, ['acl_policy', 'acl', 'policy', 'rule', 'firewall_rule', 'plane', '基线分类', 'ACL策略', '策略', '访问控制']) || '').trim();
   const username = String(pickAlias(raw, ['username', 'user', 'account', 'login', '账号', '用户名', '弱口令账号']) || '').trim();
   const cveId = String(pickAlias(raw, ['cve_id', 'cve', 'VulnerabilityID', 'vul_id', 'CVE编号', '编号']) || '').trim();
   const cweRaw = pickAlias(raw, ['cwe_id', 'cwe', 'CWE编号', '缺陷类型']);
@@ -197,13 +198,15 @@ function mapGenericRecord(raw, category, defaultScanner) {
   const lineNumber = Math.max(0, Number(pickAlias(raw, ['line_number', 'line', 'start_line', 'lineno', '行号']) || 0) || 0);
   const language = String(pickAlias(raw, ['language', 'lang', '语言']) || '').trim();
   const codeSnippet = String(pickAlias(raw, ['code_snippet', 'snippet', 'lines', 'code', '代码片段', '缺陷代码']) || '').trim().slice(0, 1200);
-  const rawTitle = pickAlias(raw, ['title', 'vuln_name', 'name', 'issue', 'finding', 'message', 'Title', '漏洞名称', '漏洞', '标题', '风险项', '问题']);
+  const rawTitle = pickAlias(raw, ['title', 'vuln_name', 'baseline_item', 'name', 'issue', 'finding', 'message', 'Title', '基线项', '基线名称', '漏洞名称', '漏洞', '标题', '风险项', '问题']);
   const title = String(
     rawTitle ||
       (category === 'weak_pass'
         ? `弱口令风险 ${serviceName || port || ''} (${username || 'default'})`.trim()
         : category === 'port_acl'
         ? `高危端口/ACL暴露 :${port || '-'} ${serviceName}`.trim()
+        : category === 'config_baseline'
+        ? `配置基线异常 ${serviceName || assetName}`.trim()
         : cveId || ruleId || '安全漏洞发现')
   ).trim();
   const rawSev = pickAlias(raw, ['severity', 'level', 'risk', 'Severity', '等级', '风险等级', '严重程度']);
@@ -215,8 +218,8 @@ function mapGenericRecord(raw, category, defaultScanner) {
     : filePath || repoName
     ? 'code_repo'
     : 'host';
-  const detail = String(pickAlias(raw, ['detail', 'description', 'desc', 'evidence', 'Description', '描述', '详情', '证据']) || '').trim();
-  const remediation = String(pickAlias(raw, ['remediation', 'solution', 'fix', 'advice', 'FixedVersion', '修复建议', '整改建议']) || '').trim();
+  const detail = String(pickAlias(raw, ['detail', 'description', 'desc', 'evidence', 'Description', '问题描述', '描述', '详情', '证据']) || '').trim();
+  const remediation = String(pickAlias(raw, ['remediation', 'recommendation', 'solution', 'fix', 'advice', 'FixedVersion', '修复建议', '整改建议']) || '').trim();
   const externalKey = String(pickAlias(raw, ['external_key', 'fingerprint']) || '').trim();
 
   return {
@@ -544,6 +547,7 @@ export async function listAttackSurfaceFindings(pool, { category = '', status = 
     vuln: { total: 0, open: 0 },
     port_acl: { total: 0, open: 0 },
     weak_pass: { total: 0, open: 0 },
+    config_baseline: { total: 0, open: 0 },
   };
   for (const r of countRows) {
     if (counts[r.category]) counts[r.category] = { total: r.total, open: r.open_cnt };

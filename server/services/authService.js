@@ -182,6 +182,47 @@ export async function revokeSession(tokenHash) {
   await pool.query('DELETE FROM user_sessions WHERE token_hash = $1', [tokenHash]);
 }
 
+export const MODULE_CATALOG = [
+  { key: 'overview', label: '态势大盘', desc: '全局总览与核心风险趋势' },
+  { key: 'intel', label: '情报监测', desc: '热点情报、漏洞趋势、漏洞库、预警' },
+  { key: 'soar', label: '应急响应', desc: '事件作战室、工单归档、流程编排、值班' },
+  { key: 'assets', label: '资产中心', desc: '主机、数据库、容器、网站与统一底座' },
+  { key: 'detect', label: '风险治理', desc: '暴露面管理、漏洞、高危端口、ACL、弱口令' },
+  { key: 'events', label: '安全事件', desc: 'ATT&CK 工作台、事件值守、风险审计' },
+  { key: 'defense', label: '规则防护', desc: '防护规则、AI规则工坊、下发审计' },
+  { key: 'data_sec', label: '数据安全', desc: '数据资产、血缘、目录、分类分级、加密脱敏、基线' },
+  { key: 'system', label: '系统管理', desc: '数据源配置、连接器、账号权限与审计' },
+  { key: 'other', label: '其他', desc: 'AgenticSOC 自主研判套件' },
+];
+
+export const VALID_MODULE_KEYS = new Set(MODULE_CATALOG.map((m) => m.key));
+
+export const ROLE_PRESETS = {
+  admin: { label: '超级管理员', modules: ['*'] },
+  secops: { label: '安全运营', modules: ['overview', 'intel', 'soar', 'assets', 'detect', 'events', 'defense'] },
+  data_sec: { label: '数据安全员', modules: ['overview', 'assets', 'data_sec', 'events'] },
+  auditor: { label: '合规审计员', modules: ['overview', 'events', 'data_sec', 'system'] },
+  analyst: { label: '安全分析员', modules: ['overview', 'intel', 'detect', 'events'] },
+};
+
+export function normalizeAllowedModules(raw, role = 'analyst') {
+  if (role === 'admin') return ['*'];
+  let list = raw;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      list = null;
+    }
+  }
+  if (!Array.isArray(list)) {
+    return ROLE_PRESETS[role]?.modules || ['overview'];
+  }
+  if (list.includes('*')) return ['*'];
+  const filtered = [...new Set(list.map((x) => String(x)).filter((k) => VALID_MODULE_KEYS.has(k)))];
+  return filtered.length ? filtered : ['overview'];
+}
+
 export function sanitizeUser(u) {
   if (!u) return null;
   return {
@@ -192,6 +233,7 @@ export function sanitizeUser(u) {
     wechat_bound: Boolean(u.wechat_openid),
     wechat_nickname: u.wechat_nickname || null,
     role: u.role,
+    allowed_modules: normalizeAllowedModules(u.allowed_modules, u.role),
     mfa_sms_enabled: Boolean(u.mfa_sms_enabled),
     status: u.status,
     last_login_at: u.last_login_at,

@@ -3,10 +3,12 @@ import {
   Bot,
   CalendarClock,
   CheckCircle2,
+  Copy,
   Edit3,
   FlaskConical,
   FolderTree,
   Layers,
+  Pause,
   Play,
   Plus,
   Regex,
@@ -18,6 +20,7 @@ import {
 import {
   applyAiClassificationSuggestions,
   applyClassificationTemplate,
+  cloneClassificationTaskApi,
   createClassificationCategoryApi,
   createClassificationRule,
   createClassificationTaskApi,
@@ -27,12 +30,14 @@ import {
   fetchAiOverview,
   fetchClassificationCategories,
   fetchClassificationTasks,
+  pauseClassificationTaskApi,
   reviseAssetClassificationApi,
   runAiClassificationScan,
   runClassificationTaskApi,
   testClassificationRule,
   toggleClassificationRule,
   updateClassificationRule,
+  updateClassificationTaskApi,
   type AiClassificationScanResult,
   type AiClassificationSuggestion,
   type DataClassificationCategory,
@@ -121,14 +126,102 @@ export const DataClassificationPanel: React.FC<DataClassificationPanelProps> = (
   const [catFormOpen, setCatFormOpen] = useState(false);
   const [catForm, setCatForm] = useState({ parent_id: '', name: '', default_sensitivity: 'L3' as 'L1' | 'L2' | 'L3' | 'L4' });
 
-  // Task quick create
+  // Task Create / Edit modal state
+  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [taskForm, setTaskForm] = useState({
     name: '',
     target_engine: 'PostgreSQL / REST API',
     schedule_type: 'daily' as 'once' | 'daily' | 'weekly' | 'monthly',
+    schedule_time: '02:00',
+    schedule_cron: '0 2 * * *',
     recognition_mode: 'hybrid' as 'regex' | 'llm' | 'hybrid',
     compliance_framework: 'GB/T 43697',
+    template_id: 'tpl_gbt43697',
+    data_objects: ['db_table', 'api_endpoint', 'account_data'] as string[],
+    target_scope: '全库全表',
+    scan_mode: 'incremental' as 'incremental' | 'full',
   });
+
+  const openCreateTaskModal = () => {
+    setEditingTaskId(null);
+    setTaskForm({
+      name: '',
+      target_engine: 'PostgreSQL / REST API',
+      schedule_type: 'daily',
+      schedule_time: '02:00',
+      schedule_cron: '0 2 * * *',
+      recognition_mode: 'hybrid',
+      compliance_framework: templates[0]?.name || 'GB/T 43697',
+      template_id: templates[0]?.id || 'tpl_gbt43697',
+      data_objects: ['db_table', 'api_endpoint', 'account_data'],
+      target_scope: '全库全表',
+      scan_mode: 'incremental',
+    });
+    setTaskModalOpen(true);
+  };
+
+  const openEditTaskModal = (t: DataClassificationTask) => {
+    setEditingTaskId(t.id);
+    setTaskForm({
+      name: t.name,
+      target_engine: t.target_engine || 'ALL',
+      schedule_type: t.schedule_type || 'daily',
+      schedule_time: t.schedule_time || '02:00',
+      schedule_cron: t.schedule_cron || '0 2 * * *',
+      recognition_mode: t.recognition_mode || 'hybrid',
+      compliance_framework: t.compliance_framework || 'GB/T 43697',
+      template_id: t.template_id || 'tpl_gbt43697',
+      data_objects: Array.isArray(t.data_objects) && t.data_objects.length ? t.data_objects : ['db_table', 'api_endpoint', 'account_data'],
+      target_scope: t.target_scope || '全库全表',
+      scan_mode: t.scan_mode === 'full' ? 'full' : 'incremental',
+    });
+    setTaskModalOpen(true);
+  };
+
+  const handleSaveTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!taskForm.name.trim()) return;
+    setBusy(true);
+    try {
+      if (editingTaskId) {
+        const res = await updateClassificationTaskApi(editingTaskId, taskForm);
+        setTasks((prev) => prev.map((x) => (x.id === editingTaskId ? res.task : x)));
+        onNotice(`已更新识别任务「${res.task.name}」`);
+      } else {
+        const res = await createClassificationTaskApi(taskForm);
+        setTasks((prev) => [res.task, ...prev]);
+        onNotice(`已创建识别任务「${res.task.name}」`);
+      }
+      setTaskModalOpen(false);
+    } catch (err: any) {
+      onNotice(err?.message || '保存任务失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePauseTask = async (t: DataClassificationTask) => {
+    setBusy(true);
+    try {
+      const res = await pauseClassificationTaskApi(t.id);
+      setTasks((prev) => prev.map((x) => (x.id === t.id ? res.task : x)));
+      onNotice(`已暂停识别任务「${t.name}」`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloneTask = async (t: DataClassificationTask) => {
+    setBusy(true);
+    try {
+      const res = await cloneClassificationTaskApi(t.id);
+      setTasks((prev) => [res.task, ...prev]);
+      onNotice(`已复制生成新任务「${res.task.name}」`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Rule Create / Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -384,13 +477,14 @@ export const DataClassificationPanel: React.FC<DataClassificationPanelProps> = (
     <div className="space-y-4 text-xs">
       <RiskConfirmModal
         open={Boolean(pendingRunTask)}
-        title="敏感数据识别扫描任务风险确认"
-        description={`即将启动识别任务「${pendingRunTask?.name || ''}」（目标引擎：${pendingRunTask?.target_engine || ''}）。`}
+        title="启动分类分级识别任务 · 工作日窗口风险提示"
+        description={`即将启动识别任务「${pendingRunTask?.name || ''}」（模式：${pendingRunTask?.scan_mode === 'full' ? '全量扫描' : '增量扫描'} · 范围：${pendingRunTask?.target_scope || '全库全表'}）。`}
         impactItems={[
-          '全库表结构与内容抽样扫描可能增加目标数据库读取负载，请避开核心交易高峰',
+          '请注意工作日业务高峰窗口时间：建议避开工作日核心交易时段（09:00–18:00），优先在夜间低峰窗口（如 02:00）或使用增量扫描模式执行',
+          '表结构与内容抽样扫描会增加目标数据库读取负载，大表全量扫描前请确认业务方已报备窗口',
           '扫描结果将刷新未人工锁定的资产分类分级标签，建议先在测试沙箱验证新规则',
         ]}
-        confirmLabel="确认风险并启动扫描"
+        confirmLabel="已知晓窗口风险并开始"
         busy={busy}
         onCancel={() => setPendingRunTask(null)}
         onConfirm={executeRunTaskConfirmed}
@@ -425,30 +519,42 @@ export const DataClassificationPanel: React.FC<DataClassificationPanelProps> = (
         </div>
 
         <div className="lg:col-span-7 grid grid-cols-3 gap-3">
-          <div className="bg-white rounded-xl border border-slate-200/80 p-3.5 shadow-2xs flex flex-col justify-between">
+          <button
+            type="button"
+            onClick={() => setInnerTab('rules')}
+            className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-indigo-300 p-3.5 shadow-2xs flex flex-col justify-between cursor-pointer"
+          >
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
               <span>分类层级节点</span>
               <FolderTree className="w-3.5 h-3.5 text-indigo-600" />
             </div>
             <div className="text-xl font-extrabold font-mono text-slate-900">{categories.length} <span className="text-[11px] font-normal text-slate-400">级/类</span></div>
-            <div className="text-[10px] text-slate-400">支持最多 4 级分类体系</div>
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200/80 p-3.5 shadow-2xs flex flex-col justify-between">
+            <div className="text-[10px] text-indigo-600">点击下钻分类目录 →</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setInnerTab('rules')}
+            className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-violet-300 p-3.5 shadow-2xs flex flex-col justify-between cursor-pointer"
+          >
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
               <span>识别规则（正则/注释/AI）</span>
               <Regex className="w-3.5 h-3.5 text-violet-600" />
             </div>
             <div className="text-xl font-extrabold font-mono text-violet-700">{rules.length} <span className="text-[11px] font-normal text-slate-400">条</span></div>
             <div className="text-[10px] text-slate-400">正则 {counts.regex} · AI {counts.llm} · 混合 {counts.hybrid}</div>
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200/80 p-3.5 shadow-2xs flex flex-col justify-between">
+          </button>
+          <button
+            type="button"
+            onClick={() => setInnerTab('tasks')}
+            className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-emerald-300 p-3.5 shadow-2xs flex flex-col justify-between cursor-pointer"
+          >
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
               <span>识别任务与命中</span>
               <CalendarClock className="w-3.5 h-3.5 text-emerald-600" />
             </div>
             <div className="text-xl font-extrabold font-mono text-emerald-700">{tasks.length} <span className="text-[11px] font-normal text-slate-400">个任务</span></div>
             <div className="text-[10px] text-slate-400">累计命中敏感字段 {counts.activeHits} 处</div>
-          </div>
+          </button>
         </div>
       </div>
 
@@ -750,106 +856,308 @@ export const DataClassificationPanel: React.FC<DataClassificationPanelProps> = (
         </div>
       )}
 
-      {/* STAGE 2: 识别任务调度（单次扫描 + 周期调度） */}
+      {/* STAGE 2: 识别任务调度（支持开始/暂停/复制/编辑/删除/计划任务/模板/对象/范围/增量扫描） */}
       {innerTab === 'tasks' && (
         <div className="space-y-4">
-          <form onSubmit={handleCreateTask} className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end">
-            <label className="sm:col-span-2 space-y-1">
-              <span className="font-semibold text-slate-700">新建识别任务名称 *</span>
-              <input
-                required
-                value={taskForm.name}
-                onChange={(e) => setTaskForm((p) => ({ ...p, name: e.target.value }))}
-                placeholder="如：核心业务库每日增量敏感扫描"
-                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">目标引擎/数据源</span>
-              <select
-                value={taskForm.target_engine}
-                onChange={(e) => setTaskForm((p) => ({ ...p, target_engine: e.target.value }))}
-                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
-              >
-                <option value="PostgreSQL / REST API">PostgreSQL / API</option>
-                <option value="Hive (dw_hive_prod)">Hive 大数据数仓</option>
-                <option value="ALL">全量数据资产</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">调度周期</span>
-              <select
-                value={taskForm.schedule_type}
-                onChange={(e) => setTaskForm((p) => ({ ...p, schedule_type: e.target.value as any }))}
-                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
-              >
-                <option value="once">单次立即扫描</option>
-                <option value="daily">每日周期 (T+1)</option>
-                <option value="weekly">每周周期</option>
-                <option value="monthly">每月周期</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">识别方式</span>
-              <select
-                value={taskForm.recognition_mode}
-                onChange={(e) => setTaskForm((p) => ({ ...p, recognition_mode: e.target.value as any }))}
-                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
-              >
-                <option value="hybrid">混合引擎（正则+AI）</option>
-                <option value="regex">正则与注释规则</option>
-                <option value="llm">AI 大模型语义</option>
-              </select>
-            </label>
-            <button disabled={busy} type="submit" className="py-1.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer">
-              + 创建任务
+          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-sm text-slate-900">分类分级识别任务调度 ({tasks.length})</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                支持选择合规模板、指定数据对象与库表范围、增量/全量扫描、计划任务及开始/暂停/复制/编辑/删除；启动时将提醒避开工作日业务高峰窗口。
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={openCreateTaskModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新建识别任务
             </button>
-          </form>
+          </div>
 
           <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs divide-y divide-slate-100">
-            {tasks.map((t) => (
-              <div key={t.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900 text-sm">{t.name}</span>
-                    <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold text-[10px]">
-                      {SCHEDULE_LABEL[t.schedule_type] || t.schedule_type}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${t.status === 'completed' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
-                      {t.status === 'completed' ? '已完成' : '待执行'}
-                    </span>
+            {tasks.map((t) => {
+              const objLabels: Record<string, string> = {
+                db_table: '数据库表',
+                api_endpoint: 'API接口',
+                account_data: '账号数据',
+              };
+              const objs = Array.isArray(t.data_objects) && t.data_objects.length ? t.data_objects : ['db_table', 'api_endpoint', 'account_data'];
+              const stBadge =
+                t.status === 'completed'
+                  ? { label: '已完成', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                  : t.status === 'paused'
+                  ? { label: '已暂停', cls: 'bg-amber-50 text-amber-700 border-amber-200' }
+                  : { label: '待执行', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+              return (
+                <div key={t.id} className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/50">
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-slate-900 text-sm">{t.name}</span>
+                      <span className={`px-2 py-0.5 rounded border font-bold text-[10px] ${stBadge.cls}`}>
+                        {stBadge.label}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
+                          t.scan_mode === 'full' ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {t.scan_mode === 'full' ? '全量扫描' : '增量扫描'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold text-[10px]">
+                        {SCHEDULE_LABEL[t.schedule_type] || t.schedule_type}
+                        {t.schedule_time ? ` · ${t.schedule_time}` : ''}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-violet-50 text-violet-700 font-semibold text-[10px]">
+                        模板：{t.compliance_framework}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+                      <span>对象：<b className="text-slate-700">{objs.map((o) => objLabels[o] || o).join(' / ')}</b></span>
+                      <span>范围：<b className="font-mono text-slate-700">{t.target_scope || '全库全表'}</b></span>
+                      <span>引擎：<b className="text-slate-700">{t.target_engine}</b> ({MODE_META[t.recognition_mode]?.label || t.recognition_mode})</span>
+                      <span>已扫资产：<b className="font-mono text-slate-900">{t.scanned_assets}</b></span>
+                      <span>命中敏感字段：<b className="font-mono text-rose-600">{t.hit_fields}</b></span>
+                      {t.last_run_at && <span>最近运行：{new Date(t.last_run_at).toLocaleString()}</span>}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4">
-                    <span>目标引擎：<b className="text-slate-700">{t.target_engine}</b></span>
-                    <span>识别引擎：{MODE_META[t.recognition_mode]?.label || t.recognition_mode}</span>
-                    <span>已扫描资产：<b className="font-mono text-slate-900">{t.scanned_assets}</b></span>
-                    <span>命中敏感字段：<b className="font-mono text-rose-600">{t.hit_fields}</b></span>
-                    {t.last_run_at && <span>最近运行：{new Date(t.last_run_at).toLocaleString()}</span>}
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleRunTask(t)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Play className="w-3.5 h-3.5" /> 开始
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || t.status === 'paused'}
+                      onClick={() => handlePauseTask(t)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold cursor-pointer disabled:opacity-40"
+                    >
+                      <Pause className="w-3.5 h-3.5" /> 暂停
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleCloneTask(t)}
+                      title="复制任务"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> 复制
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditTaskModal(t)}
+                      title="编辑与计划任务设置"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-semibold cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> 编辑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!window.confirm(`确认删除识别任务「${t.name}」？`)) return;
+                        await deleteClassificationTaskApi(t.id);
+                        setTasks((prev) => prev.filter((x) => x.id !== t.id));
+                      }}
+                      title="删除任务"
+                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleRunTask(t)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    <Play className="w-3.5 h-3.5" /> 立即执行扫描
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deleteClassificationTaskApi(t.id);
-                      setTasks((prev) => prev.filter((x) => x.id !== t.id));
-                    }}
-                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-700 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
+            {tasks.length === 0 && <div className="p-8 text-center text-slate-400">暂无识别任务，请点击右上角「新建识别任务」</div>}
           </div>
+
+          {/* Create / Edit Classification Task Modal */}
+          {taskModalOpen && (
+            <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4">
+              <form onSubmit={handleSaveTask} className="w-full max-w-2xl rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                  <div className="font-bold text-sm text-slate-900">
+                    {editingTaskId ? '编辑分类分级识别任务与计划' : '新建分类分级识别任务'}
+                  </div>
+                  <button type="button" onClick={() => setTaskModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">任务名称 *</span>
+                      <input
+                        required
+                        value={taskForm.name}
+                        onChange={(e) => setTaskForm((p) => ({ ...p, name: e.target.value }))}
+                        placeholder="如：核心库每日增量敏感扫描"
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">选择合规模板</span>
+                      <select
+                        value={taskForm.template_id}
+                        onChange={(e) => {
+                          const tpl = templates.find((x) => x.id === e.target.value);
+                          setTaskForm((p) => ({
+                            ...p,
+                            template_id: e.target.value,
+                            compliance_framework: tpl?.name || e.target.value,
+                          }));
+                        }}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                      >
+                        {templates.length > 0 ? (
+                          templates.map((tpl) => (
+                            <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
+                          ))
+                        ) : (
+                          <>
+                            <option value="tpl_gbt43697">GB/T 43697 国家数据分类分级</option>
+                            <option value="tpl_jrt0197">JR/T 0197 金融数据安全分级</option>
+                            <option value="tpl_pipl">PIPL / GDPR 个人隐私合规</option>
+                          </>
+                        )}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">扫描模式</span>
+                      <select
+                        value={taskForm.scan_mode}
+                        onChange={(e) => setTaskForm((p) => ({ ...p, scan_mode: e.target.value as 'incremental' | 'full' }))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="incremental">增量扫描（推荐·仅扫新增/变更）</option>
+                        <option value="full">全量扫描（建议夜间窗口执行）</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">目标引擎</span>
+                      <select
+                        value={taskForm.target_engine}
+                        onChange={(e) => setTaskForm((p) => ({ ...p, target_engine: e.target.value }))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="PostgreSQL / REST API">PostgreSQL / API</option>
+                        <option value="Hive (dw_hive_prod)">Hive 大数据数仓</option>
+                        <option value="ALL">全量数据源</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">识别方式</span>
+                      <select
+                        value={taskForm.recognition_mode}
+                        onChange={(e) => setTaskForm((p) => ({ ...p, recognition_mode: e.target.value as any }))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="hybrid">混合引擎（正则+AI）</option>
+                        <option value="regex">正则与注释规则</option>
+                        <option value="llm">AI 大模型语义</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="font-semibold text-slate-700 block">数据对象</span>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          ['db_table', '数据库表'],
+                          ['api_endpoint', 'API 接口'],
+                          ['account_data', '账号数据'],
+                        ] as const
+                      ).map(([key, label]) => {
+                        const checked = taskForm.data_objects.includes(key);
+                        return (
+                          <label
+                            key={key}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cursor-pointer ${
+                              checked ? 'border-indigo-300 bg-indigo-50 text-indigo-700 font-semibold' : 'border-slate-200 bg-white text-slate-600'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                setTaskForm((p) => {
+                                  const next = checked
+                                    ? p.data_objects.filter((x) => x !== key)
+                                    : [...p.data_objects, key];
+                                  return { ...p, data_objects: next.length ? next : [key] };
+                                });
+                              }}
+                              className="accent-indigo-600"
+                            />
+                            {label}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">指定扫描范围（支持库/表前缀，逗号分隔，填「全库全表」表示不限）</span>
+                    <input
+                      value={taskForm.target_scope}
+                      onChange={(e) => setTaskForm((p) => ({ ...p, target_scope: e.target.value }))}
+                      placeholder="如：全库全表 或 users, orders_*, /api/auth/*"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">计划任务周期</span>
+                      <select
+                        value={taskForm.schedule_type}
+                        onChange={(e) => setTaskForm((p) => ({ ...p, schedule_type: e.target.value as any }))}
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="once">单次执行</option>
+                        <option value="daily">每日定时</option>
+                        <option value="weekly">每周定时</option>
+                        <option value="monthly">每月定时</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">执行窗口时间（避开工作日高峰）</span>
+                      <input
+                        type="time"
+                        value={taskForm.schedule_time}
+                        onChange={(e) => setTaskForm((p) => ({ ...p, schedule_time: e.target.value }))}
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white font-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">Cron 表达式</span>
+                      <input
+                        value={taskForm.schedule_cron}
+                        onChange={(e) => setTaskForm((p) => ({ ...p, schedule_cron: e.target.value }))}
+                        placeholder="0 2 * * *"
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white font-mono"
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
+                  <button type="button" onClick={() => setTaskModalOpen(false)} className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold cursor-pointer">
+                    取消
+                  </button>
+                  <button disabled={busy} type="submit" className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer">
+                    {editingTaskId ? '保存任务配置' : '创建识别任务'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
       )}
 

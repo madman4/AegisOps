@@ -211,7 +211,7 @@ export const AlertsView: React.FC = () => {
             <Bell className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-slate-900">高危漏洞预警订阅与多通道分发中心</h2>
+            <h2 className="text-sm font-bold text-slate-900">高危预警订阅</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               支持 <b>钉钉/飞书/企业微信/短信/邮件</b> 5大通道，按等级、CISA KEV、EPSS与关键组件精准订阅推送
             </p>

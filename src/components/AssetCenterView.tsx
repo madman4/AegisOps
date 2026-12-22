@@ -95,6 +95,8 @@ import { UnifiedAssetFabricPanel } from './UnifiedAssetFabricPanel';
 interface AssetCenterViewProps {
   onLaunchSoar: (cveId: string, title: string, severity?: 'critical' | 'high') => Promise<void> | void;
   onJumpToExposure?: () => void;
+  initialSearchQuery?: string;
+  initialSearchNonce?: number;
 }
 
 type AssetTab = 'hosts' | 'databases' | 'containers' | 'websites' | 'ingest' | 'unified';
@@ -256,6 +258,8 @@ function sourceBadgeMeta(src?: string): { label: string; cls: string } {
 
 export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   onLaunchSoar,
+  initialSearchQuery,
+  initialSearchNonce,
 }) => {
   const [tab, setTab] = useState<AssetTab>('hosts');
   const [hosts, setHosts] = useState<Array<Record<string, any>>>([]);
@@ -331,7 +335,14 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   const [apiPreview, setApiPreview] = useState<HostApiPreviewResult | null>(null);
   const [apiPreviewError, setApiPreviewError] = useState<string | null>(null);
   const [drawerSearch, setDrawerSearch] = useState('');
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialSearchQuery || '');
+
+  useEffect(() => {
+    if (initialSearchNonce !== undefined) {
+      setTab('hosts');
+      setQuery(initialSearchQuery || '');
+    }
+  }, [initialSearchNonce, initialSearchQuery]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1073,7 +1084,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
             },
             {
               id: 'unified' as const,
-              label: '统一底座',
+              label: '资产治理',
               count: platformHosts.length + platformDbs.length + platformWebs.length,
               sub: 'UUID · 周期 · 关系',
               icon: <Layers className="w-3.5 h-3.5" />,

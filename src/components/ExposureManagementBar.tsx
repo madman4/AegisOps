@@ -3,8 +3,8 @@ import { Globe, KeyRound, Layers, ShieldAlert, Sliders, Users } from 'lucide-rea
 import { fetchExposureManagementOverview, type ExposureManagementOverview } from '../api';
 
 interface ExposureManagementBarProps {
-  activeSection: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass';
-  onChangeSection?: (section: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass') => void;
+  activeSection: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline';
+  onChangeSection?: (section: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline') => void;
 }
 
 export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
@@ -12,7 +12,7 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
   onChangeSection,
 }) => {
   const [data, setData] = useState<ExposureManagementOverview | null>(null);
-  const [expandedPillar, setExpandedPillar] = useState<'none' | 'config' | 'identity'>('none');
+  const [expandedPillar, setExpandedPillar] = useState<'none' | 'identity'>('none');
 
   useEffect(() => {
     fetchExposureManagementOverview()
@@ -28,9 +28,9 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-indigo-600" />
-            <span className="font-bold text-sm text-slate-900">暴露面管理（EASM）</span>
-            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[10px] font-bold">
-              外部暴露 · CAASM · 漏洞管理 · 配置评估 · 身份暴露
+            <span className="font-bold text-sm text-slate-900">暴露面管理</span>
+            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
+              外部暴露 · 资产关联 · 漏洞管理 · 配置基线 · 身份暴露
             </span>
           </div>
         </div>
@@ -53,7 +53,7 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
 
           <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3">
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
-              <span>CAASM 资产关联</span>
+              <span>资产关联</span>
               <Layers className="w-3.5 h-3.5 text-indigo-600" />
             </div>
             <div className="mt-1 text-lg font-extrabold font-mono text-slate-900">
@@ -70,7 +70,7 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
             className="text-left rounded-xl border border-slate-200/80 hover:border-orange-300 bg-slate-50/50 p-3 cursor-pointer"
           >
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
-              <span>Vulnerability 漏洞管理</span>
+              <span>漏洞管理</span>
               <ShieldAlert className="w-3.5 h-3.5 text-orange-600" />
             </div>
             <div className="mt-1 text-lg font-extrabold font-mono text-orange-600">
@@ -81,20 +81,18 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
 
           <button
             type="button"
-            onClick={() => setExpandedPillar((p) => (p === 'config' ? 'none' : 'config'))}
-            className={`text-left rounded-xl border p-3 cursor-pointer ${
-              expandedPillar === 'config' ? 'border-amber-500 bg-amber-50/60' : 'border-slate-200/80 hover:border-amber-300 bg-slate-50/50'
-            }`}
+            onClick={() => onChangeSection?.('config_baseline')}
+            className="text-left rounded-xl border border-slate-200/80 hover:border-amber-300 bg-slate-50/50 p-3 cursor-pointer"
           >
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
-              <span>Configuration 配置评估</span>
+              <span>配置基线</span>
               <Sliders className="w-3.5 h-3.5 text-amber-600" />
             </div>
             <div className="mt-1 text-lg font-extrabold font-mono text-amber-700">
               {data.config_assess.acl_alerts + data.config_assess.baseline_issues} <span className="text-[10px] font-normal text-slate-400">项风险</span>
             </div>
             <div className="text-[10px] text-slate-500">
-              ACL {data.config_assess.acl_alerts} · 基线 {data.config_assess.baseline_issues}
+              网安策略 {data.config_assess.acl_alerts} · 数安基线 {data.config_assess.baseline_issues}
             </div>
           </button>
 
@@ -106,7 +104,7 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
             }`}
           >
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
-              <span>Identity 身份权限暴露</span>
+              <span>身份暴露</span>
               <Users className="w-3.5 h-3.5 text-purple-600" />
             </div>
             <div className="mt-1 text-lg font-extrabold font-mono text-purple-700">
@@ -114,29 +112,10 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
               <span className="text-[10px] font-normal text-slate-400">暴露点</span>
             </div>
             <div className="text-[10px] text-slate-500">
-              特权无MFA {data.identity_exposure.privileged_no_mfa} · 弱口令 {data.identity_exposure.weak_passwords}
+              未开双因子 {data.identity_exposure.privileged_no_mfa} · 弱口令 {data.identity_exposure.weak_passwords}
             </div>
           </button>
         </div>
-
-        {/* Drilldown for Configuration Assessment */}
-        {expandedPillar === 'config' && (
-          <div className="pt-2 border-t border-slate-100 space-y-1.5">
-            <div className="font-bold text-slate-800">配置风险评估明细（ACL 过粗策略 + 数据安全基线）</div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {data.config_assess.items.map((item) => (
-                <div key={item.id} className="p-2.5 rounded-lg bg-amber-50/50 border border-amber-200/70 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-[10px] font-bold text-amber-800 mr-1.5">{item.kind}</span>
-                    <span className="font-semibold text-slate-900">{item.title}</span>
-                    <div className="text-[10px] text-slate-500 mt-0.5">资产: {item.asset}</div>
-                  </div>
-                </div>
-              ))}
-              {data.config_assess.items.length === 0 && <div className="text-slate-400">暂无配置风险项</div>}
-            </div>
-          </div>
-        )}
 
         {/* Drilldown for Identity Exposure */}
         {expandedPillar === 'identity' && (
@@ -156,7 +135,7 @@ export const ExposureManagementBar: React.FC<ExposureManagementBarProps> = ({
                       idItem.mfa_enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                     }`}
                   >
-                    {idItem.mfa_enabled ? 'MFA已启用' : '未启用MFA'}
+                    {idItem.mfa_enabled ? '已开双因子' : '未开双因子'}
                   </span>
                 </div>
               ))}

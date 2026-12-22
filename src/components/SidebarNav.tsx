@@ -64,17 +64,18 @@ type DrawerEntry =
 export interface SidebarNavProps {
   activeTab: NavTab;
   soarSection: 'command' | 'work_orders' | 'playbooks' | 'responders';
-  exposureSection: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass';
+  exposureSection: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline';
   securityEventsSubView: SecurityEventsSubView;
   defenseRulesTab: DefenseRulesSubTab;
   dataSecSection: DataSecuritySection;
   agenticSocSection: AgenticSocSection;
   sysMetrics: SystemMetrics | null;
+  allowedModules?: string[];
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onSelectTab: (tab: NavTab) => void;
   onSelectSoar: (section: 'command' | 'work_orders' | 'playbooks' | 'responders') => void;
-  onSelectExposure: (section: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass') => void;
+  onSelectExposure: (section: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline') => void;
   onSelectSecurityEvents: (subView: SecurityEventsSubView) => void;
   onSelectDefenseRules: (subTab: DefenseRulesSubTab) => void;
   onSelectDataSecurity: (section: DataSecuritySection) => void;
@@ -82,7 +83,7 @@ export interface SidebarNavProps {
 }
 
 const RAIL_META: Array<{ id: RailId; label: string; title: string; icon: React.ReactNode; hasDrawer: boolean }> = [
-  { id: 'overview', label: '总览', title: '安全运营与应急态势大盘', icon: <LayoutDashboard className="w-[18px] h-[18px]" />, hasDrawer: false },
+  { id: 'overview', label: '总览', title: '态势大盘', icon: <LayoutDashboard className="w-[18px] h-[18px]" />, hasDrawer: false },
   { id: 'intel', label: '情报监测', title: '01 · 情报监测与预警', icon: <Flame className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'soar', label: '应急响应', title: '02 · 应急响应处置', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'assets', label: '资产中心', title: '03 · 资产治理与中心', icon: <Server className="w-[18px] h-[18px]" />, hasDrawer: false },
@@ -118,6 +119,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   dataSecSection,
   agenticSocSection,
   sysMetrics,
+  allowedModules,
   mobileOpen = false,
   onCloseMobile,
   onSelectTab,
@@ -185,8 +187,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'hot_intel',
-            label: '热点情报研判',
-            hint: '全网热度·企业组件降噪',
+            label: '热点情报',
+            hint: '全网热度·企业组件',
             isActive: () => activeTab === 'hot_intel',
             onClick: () => navigateLeaf(() => onSelectTab('hot_intel')),
           },
@@ -227,8 +229,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'alerts',
-            label: '高危预警订阅',
-            hint: '钉钉/飞书/企微/短信/邮件',
+            label: '高危预警',
+            hint: '多通道告警订阅',
             isActive: () => activeTab === 'alerts',
             onClick: () => navigateLeaf(() => onSelectTab('alerts')),
           },
@@ -239,8 +241,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'soar_command',
-            label: '安全事件作战室',
-            hint: '漏洞与SOC事件协同处置',
+            label: '事件作战室',
+            hint: '漏洞与事件协同处置',
             isActive: () => activeTab === 'soar' && soarSection === 'command',
             onClick: () => navigateLeaf(() => onSelectSoar('command')),
           },
@@ -249,8 +251,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'soar_work_orders',
-            label: '工单与历史归档',
-            hint: '全量工单查询与审计追溯',
+            label: '工单归档',
+            hint: '工单查询与历史归档',
             isActive: () => activeTab === 'soar' && soarSection === 'work_orders',
             onClick: () => navigateLeaf(() => onSelectSoar('work_orders')),
           },
@@ -259,8 +261,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'soar_playbooks',
-            label: '流程编排与集成',
-            hint: '剧本节点与外部 ITSM 下发',
+            label: '流程编排',
+            hint: '应急剧本与工单对接',
             isActive: () => activeTab === 'soar' && soarSection === 'playbooks',
             onClick: () => navigateLeaf(() => onSelectSoar('playbooks')),
           },
@@ -269,8 +271,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'soar_responders',
-            label: '人员与值班',
-            hint: '角色值班表与响应联系人',
+            label: '人员值班',
+            hint: '值班表与响应人员',
             isActive: () => activeTab === 'soar' && soarSection === 'responders',
             onClick: () => navigateLeaf(() => onSelectSoar('responders')),
           },
@@ -281,13 +283,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'group',
           group: {
             id: 'attack_surface',
-            label: '暴露面管理（EASM）',
-            hint: 'CAASM · 漏洞 · 配置 · 身份暴露',
+            label: '暴露面管理',
+            hint: '漏洞·端口·ACL·基线·弱口令',
             isActive: () => activeTab === 'edr',
             children: [
               {
                 id: 'as_vulns',
-                label: '漏洞管理 (含代码审计)',
+                label: '漏洞管理',
                 isActive: () => activeTab === 'edr' && exposureSection === 'vulns',
                 onClick: () => navigateLeaf(() => onSelectExposure('vulns')),
               },
@@ -299,13 +301,19 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               },
               {
                 id: 'as_acl',
-                label: 'ACL审计与配置评估',
+                label: 'ACL审计',
                 isActive: () => activeTab === 'edr' && exposureSection === 'acl_audit',
                 onClick: () => navigateLeaf(() => onSelectExposure('acl_audit')),
               },
               {
+                id: 'as_config_baseline',
+                label: '配置基线',
+                isActive: () => activeTab === 'edr' && exposureSection === 'config_baseline',
+                onClick: () => navigateLeaf(() => onSelectExposure('config_baseline')),
+              },
+              {
                 id: 'as_weak',
-                label: '弱口令与身份暴露',
+                label: '弱口令',
                 isActive: () => activeTab === 'edr' && exposureSection === 'weak_pass',
                 onClick: () => navigateLeaf(() => onSelectExposure('weak_pass')),
               },
@@ -317,39 +325,21 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         {
           kind: 'leaf',
           item: {
-            id: 'se_workbench',
-            label: '事件闭环工作台 (ATT&CK)',
-            hint: '归并 · 资产风险关联 · 审批处置 · 验证',
-            isActive: () => activeTab === 'security_events' && securityEventsSubView === 'workbench',
-            onClick: () => navigateLeaf(() => onSelectSecurityEvents('workbench')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
             id: 'se_duty',
-            label: '事件值守流',
-            hint: '原始告警与快速派单',
-            isActive: () => activeTab === 'security_events' && securityEventsSubView === 'duty',
+            label: '事件值守',
+            hint: 'ATT&CK 研判·SOAR处置·告警流',
+            isActive: () =>
+              activeTab === 'security_events' &&
+              (securityEventsSubView === 'duty' || securityEventsSubView === 'workbench' || securityEventsSubView === 'audit'),
             onClick: () => navigateLeaf(() => onSelectSecurityEvents('duty')),
           },
         },
         {
           kind: 'leaf',
           item: {
-            id: 'se_audit',
-            label: '统一风险审计',
-            hint: '跨网安/数安五大场景审计',
-            isActive: () => activeTab === 'security_events' && securityEventsSubView === 'audit',
-            onClick: () => navigateLeaf(() => onSelectSecurityEvents('audit')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
             id: 'se_api',
-            label: 'API对接配置',
-            hint: '多源外部告警 Webhook 接入',
+            label: 'API配置',
+            hint: '外部告警接入',
             isActive: () => activeTab === 'security_events' && securityEventsSubView === 'api',
             onClick: () => navigateLeaf(() => onSelectSecurityEvents('api')),
           },
@@ -360,8 +350,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'dr_rules',
-            label: '防护规则中心',
-            hint: '防火墙·WAF·EDR·检测模型',
+            label: '防护规则',
+            hint: '防火墙·WAF·EDR·检测',
             isActive: () => activeTab === 'defense_rules' && defenseRulesTab === 'rules',
             onClick: () => navigateLeaf(() => onSelectDefenseRules('rules')),
           },
@@ -371,7 +361,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           item: {
             id: 'dr_ai',
             label: 'AI规则工坊',
-            hint: '生成·校验·模拟测试·发布',
+            hint: '生成·校验·测试·发布',
             isActive: () => (activeTab === 'defense_rules' && defenseRulesTab === 'ai_studio') || activeTab === 'ai',
             onClick: () => navigateLeaf(() => onSelectDefenseRules('ai_studio')),
           },
@@ -380,8 +370,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'dr_conn',
-            label: 'API对接配置',
-            hint: '设备/平台下发连接器',
+            label: 'API配置',
+            hint: '设备下发连接器',
             isActive: () => activeTab === 'defense_rules' && defenseRulesTab === 'connectors',
             onClick: () => navigateLeaf(() => onSelectDefenseRules('connectors')),
           },
@@ -390,8 +380,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'dr_dispatch',
-            label: '下发审计记录',
-            hint: '规则推送与校验日志',
+            label: '下发记录',
+            hint: '推送与校验日志',
             isActive: () => activeTab === 'defense_rules' && defenseRulesTab === 'dispatches',
             onClick: () => navigateLeaf(() => onSelectDefenseRules('dispatches')),
           },
@@ -438,7 +428,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'ds_masking',
-            label: '静态加密与动态脱敏',
+            label: '加密脱敏',
             isActive: () => activeTab === 'data_security' && dataSecSection === 'masking',
             onClick: () => navigateLeaf(() => onSelectDataSecurity('masking')),
           },
@@ -447,7 +437,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'ds_baselines',
-            label: '数据安全基线',
+            label: '安全基线',
             isActive: () => activeTab === 'data_security' && dataSecSection === 'baselines',
             onClick: () => navigateLeaf(() => onSelectDataSecurity('baselines')),
           },
@@ -458,8 +448,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'sync',
-            label: '数据源配置中心',
-            hint: '7源自动同步与维护',
+            label: '数据源配置',
+            hint: '情报同步与连接器',
             isActive: () => activeTab === 'sync',
             onClick: () => navigateLeaf(() => onSelectTab('sync')),
           },
@@ -468,8 +458,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'audit',
-            label: '账号与安全审计',
-            hint: '注册登录 · 访问审计',
+            label: '账号与审计',
+            hint: '账号·登录·操作审计',
             isActive: () => activeTab === 'audit',
             onClick: () => navigateLeaf(() => onSelectTab('audit')),
           },
@@ -480,8 +470,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'group',
           group: {
             id: 'agentic_soc',
-            label: 'AgenticSOC 安全检测',
-            hint: '值守·调查·资产威胁·规则·设置',
+            label: 'AgenticSOC',
+            hint: '值守·调查·资产·规则·设置',
             isActive: () => activeTab === 'agentic_soc',
             children: [
               {
@@ -731,7 +721,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
       {/* Primary Icon + Short Label Rail */}
       <nav className="flex-1 overflow-y-auto py-2.5 px-1 space-y-1">
-        {RAIL_META.map((rail) => {
+        {RAIL_META.filter(
+          (rail) => !allowedModules || allowedModules.includes('*') || allowedModules.includes(rail.id)
+        ).map((rail) => {
           const isCurr = activeRail === rail.id;
           const isOpen = effectiveDrawerRail === rail.id;
           const highlighted = isCurr || isOpen;

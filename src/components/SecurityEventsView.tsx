@@ -34,7 +34,6 @@ import {
   type SecurityEventSource,
   type SecurityEventStatus,
 } from '../api';
-import { UnifiedRiskAuditPanel } from './UnifiedRiskAuditPanel';
 import { SecurityEventWorkbench } from './SecurityEventWorkbench';
 
 export type SecurityEventsSubView = 'workbench' | 'duty' | 'audit' | 'api';
@@ -42,6 +41,7 @@ export type SecurityEventsSubView = 'workbench' | 'duty' | 'audit' | 'api';
 interface SecurityEventsViewProps {
   onOpenCveDetail: (cveId: string) => void;
   onJumpToSoarIncident: (incidentId: string) => void;
+  onOpenAsset?: (assetKeyword?: string) => void;
   initialSubView?: SecurityEventsSubView;
   subViewNonce?: number;
   onLaunchSoar?: (cveId: string, title: string, severity?: 'critical' | 'high' | 'medium' | 'low') => Promise<void> | void;
@@ -84,16 +84,19 @@ function fmtTime(val?: string | null) {
 export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
   onOpenCveDetail,
   onJumpToSoarIncident,
+  onOpenAsset,
   initialSubView = 'duty',
   subViewNonce = 0,
   onLaunchSoar,
   commander = 'admin',
 }) => {
-  const [subView, setSubView] = useState<SecurityEventsSubView>(initialSubView);
-  const [auditOpenCount, setAuditOpenCount] = useState(0);
+  const [subView, setSubView] = useState<SecurityEventsSubView>(
+    initialSubView === 'api' ? 'api' : 'duty'
+  );
+  const [dutyMode, setDutyMode] = useState<'integrated' | 'raw_stream'>('integrated');
 
   useEffect(() => {
-    if (initialSubView) setSubView(initialSubView);
+    if (initialSubView) setSubView(initialSubView === 'api' ? 'api' : 'duty');
   }, [initialSubView, subViewNonce]);
   const [events, setEvents] = useState<SecurityEventItem[]>([]);
   const [sources, setSources] = useState<SecurityEventSource[]>([]);
@@ -144,7 +147,7 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [evRes, srcRes, auditRes] = await Promise.all([
+      const [evRes, srcRes] = await Promise.all([
         fetchSecurityEvents({
           severity: sevFilter || undefined,
           status: statusFilter || undefined,
@@ -152,12 +155,10 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
           q: q.trim() || undefined,
         }),
         fetchSecurityEventSources(),
-        fetchUnifiedAuditEvents({ status: 'open' }).catch(() => null),
       ]);
       setEvents(evRes.items || []);
       setStats(evRes.stats);
       setSources(srcRes.items || []);
-      if (auditRes?.stats) setAuditOpenCount(auditRes.stats.open ?? 0);
       if (evRes.items?.length && !selectedId) {
         setSelectedId(evRes.items[0].id);
       }
@@ -338,44 +339,19 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white border border-slate-200/80 rounded-xl px-3.5 py-2.5">
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
-            onClick={() => setSubView('workbench')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-              subView === 'workbench' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            事件闭环工作台 (ATT&CK)
-          </button>
-          <button
             onClick={() => setSubView('duty')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-              subView === 'duty' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+              subView !== 'api' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <Activity className="w-3.5 h-3.5" />
             事件值守
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                subView === 'duty' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
+                subView !== 'api' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
               }`}
             >
               {stats.open}
-            </span>
-          </button>
-          <button
-            onClick={() => setSubView('audit')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-              subView === 'audit' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            统一风险审计
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                subView === 'audit' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
-              }`}
-            >
-              {auditOpenCount}
             </span>
           </button>
           <button
@@ -385,7 +361,7 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
             }`}
           >
             <Plug className="w-3.5 h-3.5" />
-            API对接配置
+            API配置
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 subView === 'api' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
@@ -396,7 +372,29 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {(subView === 'duty' || subView === 'workbench') && (
+            <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setDutyMode('integrated')}
+                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
+                  dutyMode === 'integrated' ? 'bg-white text-indigo-600 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                研判与SOAR处置
+              </button>
+              <button
+                type="button"
+                onClick={() => setDutyMode('raw_stream')}
+                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
+                  dutyMode === 'raw_stream' ? 'bg-white text-indigo-600 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                外部告警流 ({stats.open})
+              </button>
+            </div>
+          )}
           <button
             onClick={handleSimulatePush}
             disabled={busy}
@@ -413,26 +411,34 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             刷新
           </button>
-          <button
-            disabled={!stats.earliest_open || busy}
-            onClick={() => {
-              if (!stats.earliest_open) return;
-              setSubView('duty');
-              setSelectedId(stats.earliest_open.id);
-              const found = events.find((e) => e.id === stats.earliest_open?.id);
-              if (found) handleDispatchSoar(found);
-            }}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
-          >
-            <Send className="w-3.5 h-3.5" />
-            处理最早一件
-          </button>
+          {dutyMode === 'raw_stream' && (subView === 'duty' || subView === 'workbench') && (
+            <button
+              disabled={!stats.earliest_open || busy}
+              onClick={() => {
+                if (!stats.earliest_open) return;
+                setSubView('duty');
+                setSelectedId(stats.earliest_open.id);
+                const found = events.find((e) => e.id === stats.earliest_open?.id);
+                if (found) handleDispatchSoar(found);
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+            >
+              <Send className="w-3.5 h-3.5" />
+              处理最早一件
+            </button>
+          )}
         </div>
       </div>
 
-      {subView === 'workbench' && <SecurityEventWorkbench />}
+      {(subView === 'duty' || subView === 'workbench') && dutyMode === 'integrated' && (
+        <SecurityEventWorkbench
+          onOpenAsset={onOpenAsset}
+          onJumpToSoarIncident={onJumpToSoarIncident}
+          commander={commander}
+        />
+      )}
 
-      {subView === 'duty' && (
+      {(subView === 'duty' || subView === 'workbench') && dutyMode === 'raw_stream' && (
         <>
           {/* Compact Duty-Console KPI Band */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5">
@@ -849,28 +855,6 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
             </div>
           </div>
         </>
-      )}
-
-      {subView === 'audit' && (
-        <UnifiedRiskAuditPanel
-          onLaunchSoar={async (cveId, title, severity) => {
-            if (onLaunchSoar) {
-              await onLaunchSoar(cveId, title, severity);
-              return;
-            }
-            const res = await createSoarIncident({
-              cve_id: cveId || undefined,
-              title: title || '统一风险审计处置工单',
-              severity:
-                severity === 'critical' || severity === 'high' || severity === 'medium' || severity === 'low'
-                  ? severity
-                  : 'high',
-              commander,
-              trigger_source: 'unified_risk_audit',
-            });
-            onJumpToSoarIncident(res.incident.id);
-          }}
-        />
       )}
 
       {subView === 'api' && (

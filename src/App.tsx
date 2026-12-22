@@ -53,10 +53,11 @@ import type { SecurityEventsSubView } from './components/SecurityEventsView';
 import { useI18n } from './i18n/I18nContext';
 import type { AuthUser, DashboardData, NavTab, Severity, TimeRange, VulnFilterState } from './types';
 
-const ATTACK_SURFACE_LABELS: Record<'vulns' | 'ports' | 'acl_audit' | 'weak_pass', string> = {
-  vulns: '漏洞',
+const ATTACK_SURFACE_LABELS: Record<'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline', string> = {
+  vulns: '漏洞管理',
   ports: '高危端口',
   acl_audit: 'ACL审计',
+  config_baseline: '配置基线',
   weak_pass: '弱口令',
 };
 
@@ -85,7 +86,8 @@ export default function App() {
   const [securityEventsSubView, setSecurityEventsSubView] = useState<SecurityEventsSubView>('workbench');
   const [securityEventsSubViewNonce, setSecurityEventsSubViewNonce] = useState(0);
   const [soarSection, setSoarSection] = useState<'command' | 'work_orders' | 'playbooks' | 'responders'>('command');
-  const [exposureSection, setExposureSection] = useState<'vulns' | 'ports' | 'acl_audit' | 'weak_pass'>('vulns');
+  const [exposureSection, setExposureSection] = useState<'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline'>('vulns');
+  const [assetJump, setAssetJump] = useState<{ query: string; nonce: number } | null>(null);
   const [dataSecSection, setDataSecSection] = useState<DataSecuritySection>('assets');
   const [agenticSocSection, setAgenticSocSection] = useState<AgenticSocSection>('command');
   const [agenticSocSubTab, setAgenticSocSubTab] = useState<AgenticSocSubTab | undefined>(undefined);
@@ -107,6 +109,51 @@ export default function App() {
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  const allowedModules = React.useMemo(() => {
+    if (!currentUser) return ['*'];
+    if (currentUser.role === 'admin') return ['*'];
+    return currentUser.allowed_modules && currentUser.allowed_modules.length > 0
+      ? currentUser.allowed_modules
+      : ['*'];
+  }, [currentUser]);
+
+  const tabToModule = (tab: NavTab): string => {
+    if (tab === 'dashboard') return 'overview';
+    if (tab === 'hot_intel' || tab === 'trends' || tab === 'vulnerabilities' || tab === 'exploits' || tab === 'vendors' || tab === 'alerts') return 'intel';
+    if (tab === 'soar') return 'soar';
+    if (tab === 'assets') return 'assets';
+    if (tab === 'edr') return 'detect';
+    if (tab === 'security_events') return 'events';
+    if (tab === 'defense_rules' || tab === 'ai') return 'defense';
+    if (tab === 'data_security') return 'data_sec';
+    if (tab === 'sync' || tab === 'audit') return 'system';
+    return 'other';
+  };
+
+  const moduleDefaultTab: Record<string, NavTab> = {
+    overview: 'dashboard',
+    intel: 'hot_intel',
+    soar: 'soar',
+    assets: 'assets',
+    detect: 'edr',
+    events: 'security_events',
+    defense: 'defense_rules',
+    data_sec: 'data_security',
+    system: 'audit',
+    other: 'agentic_soc',
+  };
+
+  useEffect(() => {
+    if (!currentUser || allowedModules.includes('*')) return;
+    const mod = tabToModule(activeTab);
+    if (!allowedModules.includes(mod)) {
+      const firstMod = allowedModules[0];
+      if (firstMod && moduleDefaultTab[firstMod]) {
+        setActiveTab(moduleDefaultTab[firstMod]);
+      }
+    }
+  }, [activeTab, allowedModules, currentUser]);
   const [sysMetrics, setSysMetrics] = useState<SystemMetrics | null>(null);
 
   // Poll real-time system metrics (CPU, Memory, PG Storage Size, Online Users) every 10s when authenticated
@@ -273,6 +320,7 @@ export default function App() {
         dataSecSection={dataSecSection}
         agenticSocSection={agenticSocSection}
         sysMetrics={sysMetrics}
+        allowedModules={allowedModules}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSelectTab={(tab) => setActiveTab(tab)}
@@ -499,34 +547,37 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-lg font-bold text-slate-900 tracking-tight">
-                {activeTab === 'dashboard' && '安全运营与应急态势大盘'}
+                {activeTab === 'dashboard' && '态势大盘'}
                 {activeTab === 'security_events' && '安全事件'}
-                {activeTab === 'defense_rules' && '防护规则中心'}
+                {activeTab === 'defense_rules' && '防护规则'}
                 {activeTab === 'agentic_soc' &&
                   (agenticSocSection === 'command'
-                    ? 'AgenticSOC 安全检测'
-                    : `AgenticSOC 安全检测 · ${AGENTIC_SOC_LABELS[agenticSocSection]}`)}
-                {activeTab === 'trends' && '漏洞趋势大盘'}
-                {activeTab === 'hot_intel' && '热点情报研判'}
+                    ? 'AgenticSOC'
+                    : `AgenticSOC · ${AGENTIC_SOC_LABELS[agenticSocSection]}`)}
+                {activeTab === 'trends' && '漏洞趋势'}
+                {activeTab === 'hot_intel' && '热点情报'}
                 {activeTab === 'vulnerabilities' && '漏洞情报库'}
-                {activeTab === 'exploits' && 'PoC与实战利用'}
-                {activeTab === 'vendors' && '厂商与技术生态风险'}
-                {activeTab === 'soar' && soarSection === 'command' && '安全事件作战室'}
-                {activeTab === 'soar' && soarSection === 'work_orders' && '应急响应指挥台 · 工单与历史归档'}
-                {activeTab === 'soar' && soarSection === 'playbooks' && '应急响应指挥台 · 应急流程编排与工单集成'}
-                {activeTab === 'soar' && soarSection === 'responders' && '应急响应指挥台 · 人员与值班'}
+                {activeTab === 'exploits' && 'PoC利用'}
+                {activeTab === 'vendors' && '厂商与生态'}
+                {activeTab === 'soar' && soarSection === 'command' && '事件作战室'}
+                {activeTab === 'soar' && soarSection === 'work_orders' && '工单归档'}
+                {activeTab === 'soar' && soarSection === 'playbooks' && '流程编排'}
+                {activeTab === 'soar' && soarSection === 'responders' && '人员值班'}
                 {activeTab === 'assets' && '资产中心'}
-                {activeTab === 'edr' && `攻击面治理 · ${ATTACK_SURFACE_LABELS[exposureSection]}`}
-                {activeTab === 'data_security' && dataSecSection === 'assets' && '数据安全 · 数据资产台账'}
-                {activeTab === 'data_security' && dataSecSection === 'lineage' && '数据安全 · 敏感数据血缘图谱'}
-                {activeTab === 'data_security' && dataSecSection === 'catalog' && '数据安全 · 敏感数据目录'}
-                {activeTab === 'data_security' && dataSecSection === 'classification' && '数据安全 · 智能分类分级'}
-                {activeTab === 'data_security' && dataSecSection === 'masking' && '数据安全 · 静态加密与动态脱敏'}
-                {activeTab === 'data_security' && dataSecSection === 'baselines' && '数据安全 · 数据安全基线合规'}
-                {activeTab === 'alerts' && '高危预警订阅'}
-                {activeTab === 'ai' && 'AI检测和防护规则工坊'}
-                {activeTab === 'sync' && '数据源配置中心'}
-                {activeTab === 'audit' && '账号与安全审计'}
+                {activeTab === 'edr' &&
+                  (exposureSection === 'config_baseline'
+                    ? '配置基线'
+                    : `暴露面管理 · ${ATTACK_SURFACE_LABELS[exposureSection]}`)}
+                {activeTab === 'data_security' && dataSecSection === 'assets' && '数据安全 · 数据资产'}
+                {activeTab === 'data_security' && dataSecSection === 'lineage' && '数据安全 · 数据血缘'}
+                {activeTab === 'data_security' && dataSecSection === 'catalog' && '数据安全 · 数据目录'}
+                {activeTab === 'data_security' && dataSecSection === 'classification' && '数据安全 · 分类分级'}
+                {activeTab === 'data_security' && dataSecSection === 'masking' && '数据安全 · 加密脱敏'}
+                {activeTab === 'data_security' && dataSecSection === 'baselines' && '数据安全 · 安全基线'}
+                {activeTab === 'alerts' && '高危预警'}
+                {activeTab === 'ai' && 'AI规则工坊'}
+                {activeTab === 'sync' && '数据源配置'}
+                {activeTab === 'audit' && '账号与审计'}
               </h1>
               {activeTab === 'trends' && dashboardData && (
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -718,6 +769,10 @@ export default function App() {
               initialSubView={securityEventsSubView}
               subViewNonce={securityEventsSubViewNonce}
               onOpenCveDetail={setSelectedCveId}
+              onOpenAsset={(assetKeyword) => {
+                setAssetJump({ query: assetKeyword || '', nonce: Date.now() });
+                setActiveTab('assets');
+              }}
               onJumpToSoarIncident={(incId) => {
                 setActiveSoarIncidentId(incId);
                 setSoarSection('command');
@@ -784,6 +839,8 @@ export default function App() {
 
           {activeTab === 'assets' && (
             <AssetCenterView
+              initialSearchQuery={assetJump?.query}
+              initialSearchNonce={assetJump?.nonce}
               onLaunchSoar={async (cveId, title, severity) => {
                 const res = await createSoarIncident({
                   cve_id: cveId || undefined,

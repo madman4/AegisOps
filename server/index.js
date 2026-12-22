@@ -38,6 +38,7 @@ import {
   applyAiClassificationSuggestions,
   applyApiDynamicTransform,
   applyClassificationTemplate,
+  cloneClassificationTask,
   createAuditRule,
   createClassificationCategory,
   createClassificationRule,
@@ -47,6 +48,8 @@ import {
   deleteClassificationCategory,
   deleteClassificationRule,
   deleteClassificationTask,
+  pauseClassificationTask,
+  updateClassificationTask,
   deleteMaskingPolicy,
   deleteStaticMaskingJob,
   getClassificationTemplates,
@@ -222,8 +225,11 @@ import {
   getClientMeta,
   getSessionUser,
   hashPassword,
+  MODULE_CATALOG,
+  normalizeAllowedModules,
   recordLoginAudit,
   revokeSession,
+  ROLE_PRESETS,
   sanitizeUser,
   verifyPassword,
 } from './services/authService.js';
@@ -1710,6 +1716,169 @@ app.get('/api/auth/verify-admin', requireAdminAuth, (_req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/auth/users', async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query('SELECT * FROM users ORDER BY created_at ASC');
+    res.json({
+      users: rows.map(sanitizeUser),
+      modules: MODULE_CATALOG,
+      role_presets: ROLE_PRESETS,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/auth/users', requireAdminAuth, async (req, res, next) => {
+  try {
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '');
+    const role = String(req.body?.role || 'analyst').trim();
+    const status = String(req.body?.status || 'ACTIVE').toUpperCase() === 'DISABLED' ? 'DISABLED' : 'ACTIVE';
+    if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) {
+      return res.status(400).json({ error: '用户名须为 3-32 位字母、数字、下划线或点号' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: '密码长度至少为 6 位' });
+    }
+    const allowedModules = normalizeAllowedModules(req.body?.allowed_modules, role);
+    const id = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const passwordHash = hashPassword(password);
+    const { rows } = await pool.query(
+      `INSERT INTO users (id, username, password_hash, role, allowed_modules, status)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+       RETURNING *`,
+      [id, username, passwordHash, role, JSON.stringify(allowedModules), status]
+    );
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      actorRole: req.authUser?.role || 'admin',
+      module: 'rbac_permissions',
+      action: 'create_user',
+      targetType: 'user',
+      targetId: id,
+      after: { username, role, status, allowed_modules: allowedModules },
+      detail: `创建账号 ${username}（角色：${role}，授权模块：${allowedModules.join(', ')}）`,
+    });
+    res.status(201).json({ ok: true, user: sanitizeUser(rows[0]) });
+  } catch (err) {
+    if (err?.code === '23505') {
+      return res.status(409).json({ error: '该用户名已存在' });
+    }
+    next(err);
+  }
+});
+
+app.patch('/api/auth/users/:id/permissions', requireAdminAuth, async (req, res, next) => {
+  try {
+    const userId = String(req.params.id || '').trim();
+    const { rows: existingRows } = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+    if (!existingRows.length) {
+      return res.status(404).json({ error: '账号不存在' });
+    }
+    const target = existingRows[0];
+    const nextRole = req.body?.role !== undefined ? String(req.body.role).trim() : target.role;
+    const nextStatus =
+      req.body?.status !== undefined
+        ? String(req.body.status).toUpperCase() === 'DISABLED'
+          ? 'DISABLED'
+          : 'ACTIVE'
+        : target.status;
+    const nextModules =
+      req.body?.allowed_modules !== undefined
+        ? normalizeAllowedModules(req.body.allowed_modules, nextRole)
+        : normalizeAllowedModules(target.allowed_modules, nextRole);
+
+    if (target.role === 'admin' && (nextRole !== 'admin' || nextStatus !== 'ACTIVE')) {
+      const { rows: adminCountRows } = await pool.query(
+        "SELECT COUNT(*)::int AS c FROM users WHERE role = 'admin' AND status = 'ACTIVE' AND id != $1",
+        [userId]
+      );
+      if (adminCountRows[0].c === 0) {
+        return res.status(400).json({ error: '系统至少需要保留一名启用状态的超级管理员' });
+      }
+    }
+
+    const newPassword = req.body?.new_password ? String(req.body.new_password) : '';
+    if (newPassword && newPassword.length < 6) {
+      return res.status(400).json({ error: '重置密码长度至少为 6 位' });
+    }
+
+    const { rows } = newPassword
+      ? await pool.query(
+          `UPDATE users
+           SET role = $1, allowed_modules = $2::jsonb, status = $3, password_hash = $4
+           WHERE id = $5
+           RETURNING *`,
+          [nextRole, JSON.stringify(nextModules), nextStatus, hashPassword(newPassword), userId]
+        )
+      : await pool.query(
+          `UPDATE users
+           SET role = $1, allowed_modules = $2::jsonb, status = $3
+           WHERE id = $4
+           RETURNING *`,
+          [nextRole, JSON.stringify(nextModules), nextStatus, userId]
+        );
+
+    if (nextStatus === 'DISABLED') {
+      await pool.query('DELETE FROM user_sessions WHERE user_id = $1', [userId]);
+    }
+
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      actorRole: req.authUser?.role || 'admin',
+      module: 'rbac_permissions',
+      action: 'update_permissions',
+      targetType: 'user',
+      targetId: userId,
+      before: { role: target.role, status: target.status, allowed_modules: target.allowed_modules },
+      after: { role: nextRole, status: nextStatus, allowed_modules: nextModules, password_reset: Boolean(newPassword) },
+      detail: `更新账号 ${target.username} 权限（角色：${nextRole}，状态：${nextStatus}，模块数：${nextModules.includes('*') ? '全部' : nextModules.length}）`,
+    });
+
+    res.json({ ok: true, user: sanitizeUser(rows[0]) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/auth/users/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const userId = String(req.params.id || '').trim();
+    if (req.authUser?.id && req.authUser.id === userId) {
+      return res.status(400).json({ error: '不能删除当前登录账号' });
+    }
+    const { rows: existingRows } = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+    if (!existingRows.length) {
+      return res.status(404).json({ error: '账号不存在' });
+    }
+    const target = existingRows[0];
+    if (target.role === 'admin') {
+      const { rows: adminCountRows } = await pool.query(
+        "SELECT COUNT(*)::int AS c FROM users WHERE role = 'admin' AND status = 'ACTIVE' AND id != $1",
+        [userId]
+      );
+      if (adminCountRows[0].c === 0) {
+        return res.status(400).json({ error: '不能删除最后一名超级管理员' });
+      }
+    }
+    await pool.query('DELETE FROM users WHERE id = $1', [userId]);
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      actorRole: req.authUser?.role || 'admin',
+      module: 'rbac_permissions',
+      action: 'delete_user',
+      targetType: 'user',
+      targetId: userId,
+      before: { username: target.username, role: target.role },
+      detail: `删除账号 ${target.username}`,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/auth/audit-logs', async (req, res, next) => {
   try {
     const { status = '', method = '', q = '' } = req.query;
@@ -2078,6 +2247,36 @@ app.post('/api/data-security/classification-tasks', requireAdminAuth, async (req
   try {
     if (!req.body?.name) return res.status(400).json({ error: '识别任务名称不能为空' });
     const task = await createClassificationTask(pool, req.body);
+    res.json({ ok: true, task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/data-security/classification-tasks/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const task = await updateClassificationTask(pool, req.params.id, req.body);
+    if (!task) return res.status(404).json({ error: '识别任务不存在' });
+    res.json({ ok: true, task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/classification-tasks/:id/pause', requireAdminAuth, async (req, res, next) => {
+  try {
+    const task = await pauseClassificationTask(pool, req.params.id);
+    if (!task) return res.status(404).json({ error: '识别任务不存在' });
+    res.json({ ok: true, task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/classification-tasks/:id/clone', requireAdminAuth, async (req, res, next) => {
+  try {
+    const task = await cloneClassificationTask(pool, req.params.id);
+    if (!task) return res.status(404).json({ error: '识别任务不存在' });
     res.json({ ok: true, task });
   } catch (err) {
     next(err);
@@ -3287,9 +3486,10 @@ app.get('/api/inbox/todos', async (_req, res, next) => {
   }
 });
 
-app.get('/api/ops/metrics', async (_req, res, next) => {
+app.get('/api/ops/metrics', async (req, res, next) => {
   try {
-    res.json(await getOpsMetrics(pool));
+    const granularity = String(req.query?.granularity || 'day');
+    res.json(await getOpsMetrics(pool, granularity));
   } catch (err) {
     next(err);
   }

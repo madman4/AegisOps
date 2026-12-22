@@ -1920,19 +1920,99 @@ export async function listClassificationTasks(pool) {
 
 export async function createClassificationTask(pool, payload = {}) {
   const id = `clt_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+  const dataObjects = Array.isArray(payload.data_objects) && payload.data_objects.length
+    ? payload.data_objects.map((x) => String(x))
+    : ['db_table', 'api_endpoint', 'account_data'];
+  const scanMode = payload.scan_mode === 'full' ? 'full' : 'incremental';
+  const scheduleType = ['once', 'daily', 'weekly', 'monthly'].includes(String(payload.schedule_type))
+    ? String(payload.schedule_type)
+    : 'daily';
+  const scheduleTime = String(payload.schedule_time || '02:00').trim();
+  const scheduleCron = String(payload.schedule_cron || (scheduleType === 'daily' ? '0 2 * * *' : scheduleType === 'weekly' ? '0 2 * * 0' : scheduleType === 'monthly' ? '0 2 1 * *' : '')).trim();
   const { rows } = await pool.query(
-    `INSERT INTO dsc_classification_tasks (id, name, target_engine, schedule_type, recognition_mode, compliance_framework, status)
-     VALUES ($1,$2,$3,$4,$5,$6,'ready') RETURNING *`,
+    `INSERT INTO dsc_classification_tasks
+       (id, name, target_engine, schedule_type, recognition_mode, compliance_framework,
+        template_id, data_objects, target_scope, scan_mode, schedule_time, schedule_cron, status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,'ready') RETURNING *`,
     [
       id,
       String(payload.name || '').trim(),
       String(payload.target_engine || 'ALL').trim(),
-      ['once', 'daily', 'weekly', 'monthly'].includes(String(payload.schedule_type)) ? String(payload.schedule_type) : 'daily',
+      scheduleType,
       ['regex', 'llm', 'hybrid'].includes(String(payload.recognition_mode)) ? String(payload.recognition_mode) : 'hybrid',
       String(payload.compliance_framework || 'GB/T 43697').trim(),
+      String(payload.template_id || 'tpl_gbt43697').trim(),
+      JSON.stringify(dataObjects),
+      String(payload.target_scope || '全库全表').trim(),
+      scanMode,
+      scheduleTime,
+      scheduleCron,
     ]
   );
   return rows[0];
+}
+
+export async function updateClassificationTask(pool, id, payload = {}) {
+  const { rows: curRows } = await pool.query('SELECT * FROM dsc_classification_tasks WHERE id = $1', [id]);
+  if (!curRows[0]) return null;
+  const cur = curRows[0];
+  const dataObjects = Array.isArray(payload.data_objects) && payload.data_objects.length
+    ? payload.data_objects.map((x) => String(x))
+    : Array.isArray(cur.data_objects)
+    ? cur.data_objects
+    : ['db_table', 'api_endpoint', 'account_data'];
+  const scheduleType = ['once', 'daily', 'weekly', 'monthly'].includes(String(payload.schedule_type))
+    ? String(payload.schedule_type)
+    : cur.schedule_type || 'daily';
+  const scanMode = payload.scan_mode === 'full' ? 'full' : payload.scan_mode === 'incremental' ? 'incremental' : (cur.scan_mode || 'incremental');
+  const { rows } = await pool.query(
+    `UPDATE dsc_classification_tasks
+     SET name = $1,
+         target_engine = $2,
+         schedule_type = $3,
+         recognition_mode = $4,
+         compliance_framework = $5,
+         template_id = $6,
+         data_objects = $7::jsonb,
+         target_scope = $8,
+         scan_mode = $9,
+         schedule_time = $10,
+         schedule_cron = $11
+     WHERE id = $12 RETURNING *`,
+    [
+      String(payload.name ?? cur.name).trim(),
+      String(payload.target_engine ?? cur.target_engine).trim(),
+      scheduleType,
+      ['regex', 'llm', 'hybrid'].includes(String(payload.recognition_mode)) ? String(payload.recognition_mode) : cur.recognition_mode,
+      String(payload.compliance_framework ?? cur.compliance_framework).trim(),
+      String(payload.template_id ?? cur.template_id ?? 'tpl_gbt43697').trim(),
+      JSON.stringify(dataObjects),
+      String(payload.target_scope ?? cur.target_scope ?? '全库全表').trim(),
+      scanMode,
+      String(payload.schedule_time ?? cur.schedule_time ?? '02:00').trim(),
+      String(payload.schedule_cron ?? cur.schedule_cron ?? '0 2 * * *').trim(),
+      id,
+    ]
+  );
+  return rows[0];
+}
+
+export async function pauseClassificationTask(pool, id) {
+  const { rows } = await pool.query(
+    `UPDATE dsc_classification_tasks SET status = 'paused' WHERE id = $1 RETURNING *`,
+    [id]
+  );
+  return rows[0] || null;
+}
+
+export async function cloneClassificationTask(pool, id) {
+  const { rows: curRows } = await pool.query('SELECT * FROM dsc_classification_tasks WHERE id = $1', [id]);
+  if (!curRows[0]) return null;
+  const cur = curRows[0];
+  return createClassificationTask(pool, {
+    ...cur,
+    name: `${cur.name} (副本)`,
+  });
 }
 
 export async function runClassificationTask(pool, id) {
@@ -1940,13 +2020,37 @@ export async function runClassificationTask(pool, id) {
   if (!rows[0]) return null;
   const task = rows[0];
   await seedAndDiscoverDataSecurity(pool);
-  const assetsRes = await pool.query('SELECT id, name, engine, sensitivity_level, columns_json FROM dsc_data_assets');
+  const assetsRes = await pool.query('SELECT id, name, asset_type, engine, sensitivity_level, columns_json, created_at, last_scanned_at FROM dsc_data_assets');
   const targetLow = String(task.target_engine || '').toLowerCase();
-  const matchedAssets = assetsRes.rows.filter((a) => {
-    if (!targetLow || targetLow === 'all' || targetLow.includes('postgresql')) return true;
-    if (targetLow.includes('hive')) return String(a.engine || '').toLowerCase().includes('hive') || String(a.name || '').includes('hive');
+  const objTypes = Array.isArray(task.data_objects) && task.data_objects.length ? task.data_objects : ['db_table', 'api_endpoint', 'account_data'];
+  const scopeRaw = String(task.target_scope || '').trim();
+  const scopePatterns = scopeRaw && scopeRaw !== '全库全表' && scopeRaw !== '*'
+    ? scopeRaw.split(/[,，\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+    : [];
+  const sinceMs = task.scan_mode === 'incremental'
+    ? (task.last_run_at ? new Date(task.last_run_at).getTime() : Date.now() - 7 * 86400000)
+    : 0;
+
+  let matchedAssets = assetsRes.rows.filter((a) => {
+    if (!objTypes.includes(a.asset_type)) return false;
+    if (targetLow && targetLow !== 'all' && targetLow.includes('hive')) {
+      if (!String(a.engine || '').toLowerCase().includes('hive') && !String(a.name || '').toLowerCase().includes('hive')) return false;
+    }
+    if (scopePatterns.length > 0) {
+      const hay = `${a.name || ''} ${a.engine || ''}`.toLowerCase();
+      if (!scopePatterns.some((p) => hay.includes(p.replace(/\*/g, '')))) return false;
+    }
     return true;
   });
+
+  if (task.scan_mode === 'incremental' && sinceMs > 0) {
+    const inc = matchedAssets.filter((a) => {
+      const t = new Date(a.last_scanned_at || a.created_at || Date.now()).getTime();
+      return t >= sinceMs;
+    });
+    if (inc.length > 0) matchedAssets = inc;
+  }
+
   const hitFields = matchedAssets.reduce((sum, a) => {
     if (a.sensitivity_level === 'L3' || a.sensitivity_level === 'L4') {
       return sum + Math.max(1, Array.isArray(a.columns_json) ? Math.min(4, a.columns_json.length) : 1);

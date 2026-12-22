@@ -571,7 +571,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       <div className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 transition-opacity ${loading ? 'opacity-70' : ''}`}>
         <button
           onClick={() => onNavigate('hot_intel')}
-          className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-rose-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-xl border border-rose-200/70 border-t-2 border-t-rose-500 bg-gradient-to-br from-rose-50/45 via-white to-white hover:border-rose-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">
@@ -593,7 +593,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
 
         <button
           onClick={() => onNavigate('edr')}
-          className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-amber-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-xl border border-amber-200/70 border-t-2 border-t-amber-500 bg-gradient-to-br from-amber-50/45 via-white to-white hover:border-amber-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">
@@ -620,7 +620,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
 
         <button
           onClick={() => (onOpenAgenticSoc ? onOpenAgenticSoc('command') : onNavigate('agentic_soc'))}
-          className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-indigo-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-xl border border-indigo-200/70 border-t-2 border-t-indigo-500 bg-gradient-to-br from-indigo-50/45 via-white to-white hover:border-indigo-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">
@@ -633,22 +633,17 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             <span className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums">
               {totalNetEventsCount}
             </span>
-            <span className="text-[11px] font-semibold text-slate-500">网安活跃事件</span>
-            <span className="text-slate-300">|</span>
-            <span className="text-lg font-extrabold text-amber-600 font-mono tabular-nums">
-              {unifiedAudit?.stats.open ?? 0}
-            </span>
-            <span className="text-[11px] text-slate-500">风控审计</span>
+            <span className="text-[11px] font-semibold text-slate-500">活跃安全事件</span>
           </div>
           <div className="mt-1 text-[11px] text-slate-400 truncate">
-            SOAR {soarOverview?.active_incidents ?? 0} · 攻击意图 {keptSocIntents.length} · 高危审计 {unifiedAudit?.stats.criticalOrHigh ?? 0}
+            SOAR 活跃 {soarOverview?.active_incidents ?? 0} · 年累计 {yearlyIncidents}
           </div>
         </button>
 
         <button
           onClick={() => onNavigate('trends')}
           title={`SOAR 已闭环工单 ${soarVerifiedWo}/${soarTotalWo} · 主机已治漏洞 ${edrFixedVulns}/${edrUnfixedVulns + edrFixedVulns}`}
-          className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-emerald-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-xl border border-emerald-200/70 border-t-2 border-t-emerald-500 bg-gradient-to-br from-emerald-50/45 via-white to-white hover:border-emerald-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">
@@ -693,7 +688,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
                 }`}
               >
                 <Flame className="w-3.5 h-3.5 text-rose-600" />
-                高热应急漏洞 TOP 6
+                高热漏洞 TOP 6
               </button>
               <button
                 type="button"
@@ -705,7 +700,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
                 }`}
               >
                 <Newspaper className="w-3.5 h-3.5 text-indigo-600" />
-                权威安全媒体情报 ({hotIntel?.articles?.length ?? 0})
+                安全媒体情报 ({hotIntel?.articles?.length ?? 0})
               </button>
             </div>
             <div className="flex items-center gap-2.5 text-xs">
@@ -1085,7 +1080,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
               <div className="flex items-center gap-2 flex-wrap">
                 <Radar className="w-4 h-4 text-amber-600" />
-                <span className="text-sm font-bold text-slate-900">网安 · 暴露面风险治理</span>
+                <span className="text-sm font-bold text-slate-900">暴露面风险</span>
                 <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-mono text-[10px] font-bold">
                   P0 立即治理 {p0ExposureCount} · 核心暴露 {coreExposureCount}
                 </span>
@@ -1265,17 +1260,16 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white font-mono font-bold text-[11px]">
               03 · 检测事件
             </span>
-            <span className="font-bold text-slate-800">网络入侵检测与数安跨场景风险事件审计</span>
-            <span className="text-slate-400 hidden sm:inline">联动 SOAR 应急处置、AgenticSOC 高危攻击意图研判与五类日志审计</span>
+            <span className="font-bold text-slate-800">安全事件与应急处置</span>
           </div>
           <span className="text-[11px] text-slate-400 font-mono">
-            年累计应急事件 {yearlyIncidents} · 原始日志降噪 {socNoise?.logs ?? 0} → {keptSocIntents.length} 高危意图
+            年累计应急事件 {yearlyIncidents}
           </span>
         </div>
 
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          {/* Left: Network Security Events (SOAR Active Incidents + AgenticSOC Live Detections) */}
-          <div className="xl:col-span-6 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden flex flex-col">
+          {/* Network Security Events & SOAR Active Incidents */}
+          <div className="xl:col-span-12 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden flex flex-col">
             <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Siren className="w-4 h-4 text-indigo-600" />
@@ -1337,164 +1331,6 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
                 ))
               )}
             </div>
-
-            <div className="border-t border-slate-200/80 bg-slate-50/60 px-4 py-3 space-y-2 flex-1">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-800 flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5 text-rose-600" />
-                  AgenticSOC 检出高危网络攻击意图 ({keptSocIntents.length})
-                </span>
-                <span className="text-[10px] font-mono text-slate-400">
-                  日志 {socNoise?.logs ?? 0} → {keptSocIntents.length} 条高危意图
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {keptSocIntents.slice(0, 3).map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="rounded-lg bg-white border border-slate-200/80 px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => (onOpenAgenticSoc ? onOpenAgenticSoc('command') : onNavigate('agentic_soc'))}
-                      className="min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                            ev.priority === '严重'
-                              ? 'bg-rose-100 text-rose-700'
-                              : ev.priority === '高'
-                              ? 'bg-orange-100 text-orange-700'
-                              : 'bg-sky-100 text-sky-700'
-                          }`}
-                        >
-                          {ev.priority}
-                        </span>
-                        <span className="font-semibold text-slate-800 truncate">{ev.title}</span>
-                      </div>
-                      <div className="text-[10px] text-slate-500 font-mono truncate mt-0.5">
-                        {ev.src} → {ev.asset} · 命中 {ev.hits} 次 · {ev.why}
-                      </div>
-                    </button>
-                    {onStartCustomSoarIncident && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onStartCustomSoarIncident(
-                            `[AgenticSOC] ${ev.title} (${ev.src} -> ${ev.asset})`,
-                            ev.priority === '严重' ? 'critical' : 'high'
-                          )
-                        }
-                        className="shrink-0 px-2 py-1 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[10px] font-semibold cursor-pointer transition-colors"
-                      >
-                        转SOAR
-                      </button>
-                    )}
-                  </div>
-                ))}
-                {keptSocIntents.length === 0 && (
-                  <div className="text-[11px] text-slate-400 py-2">正在同步 AgenticSOC 网络攻击意图与事件队列...</div>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Data Security & Cross-Scenario Unified Risk Events */}
-          <div className="xl:col-span-6 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden flex flex-col">
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
-                <span className="text-sm font-bold text-slate-900">数安 & 跨场景 · 统一风险事件审计</span>
-                <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-mono text-[10px] font-bold">
-                  待处置 {unifiedAudit?.stats.open ?? 0} · 高危 {unifiedAudit?.stats.criticalOrHigh ?? 0}
-                </span>
-              </div>
-              <button
-                onClick={() => (onOpenAgenticSoc ? onOpenAgenticSoc('audit') : onNavigate('security_events'))}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
-              >
-                进入统一风险审计 <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px]">
-              {(
-                [
-                  ['data_exfiltration', unifiedAudit?.scenarioCounts.data_exfiltration ?? 0],
-                  ['privilege_abuse', unifiedAudit?.scenarioCounts.privilege_abuse ?? 0],
-                  ['db_risk_op', unifiedAudit?.scenarioCounts.db_risk_op ?? 0],
-                  ['api_security', unifiedAudit?.scenarioCounts.api_security ?? 0],
-                  ['host_intrusion', unifiedAudit?.scenarioCounts.host_intrusion ?? 0],
-                ] as const
-              ).map(([sc, cnt]) => {
-                const meta = AUDIT_SCENARIO_LABELS[sc];
-                return (
-                  <button
-                    key={sc}
-                    type="button"
-                    onClick={() => (onOpenAgenticSoc ? onOpenAgenticSoc('audit') : onNavigate('security_events'))}
-                    className={`px-2 py-0.5 rounded border font-semibold cursor-pointer ${meta.cls}`}
-                  >
-                    {meta.label} <span className="font-mono font-bold ml-0.5">{cnt}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="divide-y divide-slate-100 flex-1">
-              {topAuditEvents.map((ev) => {
-                const scMeta = AUDIT_SCENARIO_LABELS[ev.scenario] || AUDIT_SCENARIO_LABELS.data_exfiltration;
-                return (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    onClick={() => (onOpenAgenticSoc ? onOpenAgenticSoc('audit') : onNavigate('security_events'))}
-                    className="w-full text-left px-4 py-2.5 hover:bg-slate-50/80 flex items-start justify-between gap-3 text-xs cursor-pointer"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${scMeta.cls}`}>
-                          {scMeta.label}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            ev.severity === 'critical' || ev.severity === 'high'
-                              ? 'bg-rose-100 text-rose-700'
-                              : ev.severity === 'medium'
-                              ? 'bg-amber-100 text-amber-700'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {ev.severity}
-                        </span>
-                        <span className="font-bold text-slate-900 truncate">{ev.event_type}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-600 truncate">
-                        <span className="font-mono text-indigo-700 font-semibold">{ev.asset_name}</span> · {ev.detail}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0 space-y-0.5">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
-                          ev.status === 'resolved'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : ev.status === 'investigating'
-                            ? 'bg-sky-50 text-sky-700'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}
-                      >
-                        {ev.status === 'resolved' ? '已闭环' : ev.status === 'investigating' ? '排查中' : '待处置'}
-                      </span>
-                      <div className="font-mono text-[10px] text-slate-400">{ev.log_source}</div>
-                    </div>
-                  </button>
-                );
-              })}
-              {topAuditEvents.length === 0 && (
-                <div className="p-8 text-center text-xs text-slate-400">正在加载统一风险审计事件流...</div>
-              )}
-            </div>
           </div>
         </div>
       </div>
@@ -1515,188 +1351,8 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          {/* Left: Interactive Dual-Curve Vulnerability Trend Chart */}
-          <div className="xl:col-span-7 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden flex flex-col">
-            <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-indigo-600" />
-                <span className="text-sm font-bold text-slate-900">近期漏洞与高危披露趋势曲线</span>
-                {dashboardData?.meta?.dynamicLabel && (
-                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                    {dashboardData.meta.dynamicLabel}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-3">
-                {dashboardData && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold ${
-                      dashboardData.kpis.periodNewDelta > 0
-                        ? 'bg-rose-50 text-rose-600'
-                        : 'bg-emerald-50 text-emerald-700'
-                    }`}
-                  >
-                    环比 {dashboardData.kpis.periodNewDelta > 0 ? '+' : ''}
-                    {dashboardData.kpis.periodNewDelta}%
-                  </span>
-                )}
-                <button
-                  onClick={() => onNavigate('trends')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
-                >
-                  查看全量趋势 <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="px-4 pt-2.5 pb-3 flex-1 flex flex-col justify-between gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-3 text-slate-500">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 inline-block" />
-                    新增 CVE
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block" />
-                    高危 / 超危
-                  </span>
-                </div>
-                {activeTrendPoint && (
-                  <div className="flex items-center gap-3 font-mono tabular-nums text-slate-600">
-                    <span className="font-semibold text-slate-800">{activeTrendPoint.label}</span>
-                    <span className="text-indigo-600 font-bold">新增 {activeTrendPoint.totalNew}</span>
-                    <span className="text-rose-600 font-bold">高危 {activeTrendPoint.highCritical}</span>
-                    <span className="text-amber-600">可利用 {activeTrendPoint.exploitable}</span>
-                  </div>
-                )}
-              </div>
-
-              {!trendChart ? (
-                <div className="h-[220px] flex items-center justify-center text-xs text-slate-400">
-                  正在加载全库 CVE 披露走势曲线...
-                </div>
-              ) : (
-                <svg
-                  viewBox={`0 0 ${trendChart.W} ${trendChart.H}`}
-                  preserveAspectRatio="xMidYMid meet"
-                  className="w-full h-[220px] select-none overflow-visible"
-                  onMouseLeave={() => setHoveredTrendIdx(null)}
-                >
-                  <defs>
-                    <linearGradient id="execTrendTotalGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.22" />
-                      <stop offset="100%" stopColor="#4f46e5" stopOpacity="0.01" />
-                    </linearGradient>
-                    <linearGradient id="execTrendHighGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#e11d48" stopOpacity="0.20" />
-                      <stop offset="100%" stopColor="#e11d48" stopOpacity="0.01" />
-                    </linearGradient>
-                  </defs>
-
-                  {trendChart.ticks.map((tick) => {
-                    const y = trendChart.yFor(tick);
-                    return (
-                      <g key={tick}>
-                        <line
-                          x1={trendChart.padL}
-                          y1={y}
-                          x2={trendChart.W - trendChart.padR}
-                          y2={y}
-                          stroke="#e2e8f0"
-                          strokeDasharray="3 3"
-                        />
-                        <text
-                          x={trendChart.padL - 8}
-                          y={y + 4}
-                          textAnchor="end"
-                          fontSize="11"
-                          fill="#94a3b8"
-                          fontFamily="ui-monospace, SFMono-Regular, monospace"
-                        >
-                          {tick}
-                        </text>
-                      </g>
-                    );
-                  })}
-
-                  {trendChart.pts.map((pt, i) => {
-                    const len = trendChart.pts.length;
-                    const step = Math.max(1, Math.floor((len - 1) / 4));
-                    if (i !== 0 && i !== len - 1 && i % step !== 0) return null;
-                    if (i !== len - 1 && len - 1 - i < Math.max(1, Math.floor(step / 2))) return null;
-                    return (
-                      <text
-                        key={`${pt.label}-${i}`}
-                        x={trendChart.xFor(i)}
-                        y={trendChart.H - 5}
-                        textAnchor={i === 0 ? 'start' : i === len - 1 ? 'end' : 'middle'}
-                        fontSize="11"
-                        fill="#94a3b8"
-                        fontFamily="ui-monospace, SFMono-Regular, monospace"
-                      >
-                        {pt.label}
-                      </text>
-                    );
-                  })}
-
-                  <path d={trendChart.totalArea} fill="url(#execTrendTotalGrad)" />
-                  <path d={trendChart.highArea} fill="url(#execTrendHighGrad)" />
-                  <path d={trendChart.totalLine} fill="none" stroke="#4f46e5" strokeWidth="2.4" strokeLinecap="round" />
-                  <path d={trendChart.highLine} fill="none" stroke="#e11d48" strokeWidth="2.1" strokeLinecap="round" />
-
-                  {activeTrendIdx !== null && (
-                    <g>
-                      <line
-                        x1={trendChart.xFor(activeTrendIdx)}
-                        y1={trendChart.padT}
-                        x2={trendChart.xFor(activeTrendIdx)}
-                        y2={trendChart.padT + trendChart.plotH}
-                        stroke="#94a3b8"
-                        strokeDasharray="3 3"
-                      />
-                      <circle
-                        cx={trendChart.totalCoords[activeTrendIdx].x}
-                        cy={trendChart.totalCoords[activeTrendIdx].y}
-                        r="4"
-                        fill="#4f46e5"
-                        stroke="#ffffff"
-                        strokeWidth="2"
-                      />
-                      <circle
-                        cx={trendChart.highCoords[activeTrendIdx].x}
-                        cy={trendChart.highCoords[activeTrendIdx].y}
-                        r="4"
-                        fill="#e11d48"
-                        stroke="#ffffff"
-                        strokeWidth="2"
-                      />
-                    </g>
-                  )}
-
-                  {trendChart.pts.map((pt, i) => {
-                    const segW = trendChart.plotW / Math.max(1, trendChart.pts.length - 1);
-                    const rx = Math.max(trendChart.padL, trendChart.xFor(i) - segW / 2);
-                    const rw = i === 0 || i === trendChart.pts.length - 1 ? segW / 2 : segW;
-                    return (
-                      <rect
-                        key={`hit-${pt.label}-${i}`}
-                        x={rx}
-                        y={trendChart.padT}
-                        width={rw}
-                        height={trendChart.plotH}
-                        fill="transparent"
-                        className="cursor-crosshair"
-                        onMouseEnter={() => setHoveredTrendIdx(i)}
-                      />
-                    );
-                  })}
-                </svg>
-              )}
-            </div>
-          </div>
-
-          {/* Right: Defense Rules + Data Encryption/Masking + Remediation Quality + Sources */}
-          <div className="xl:col-span-5 bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3.5 flex flex-col justify-between">
+          {/* Defense Rules + Data Encryption/Masking + Remediation Quality + Sources */}
+          <div className="xl:col-span-12 bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3.5 flex flex-col justify-between">
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-emerald-600" />

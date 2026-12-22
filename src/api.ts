@@ -1635,6 +1635,12 @@ export interface DataClassificationTask {
   schedule_type: 'once' | 'daily' | 'weekly' | 'monthly';
   recognition_mode: 'regex' | 'llm' | 'hybrid';
   compliance_framework: string;
+  template_id?: string;
+  data_objects?: string[];
+  target_scope?: string;
+  scan_mode?: 'incremental' | 'full';
+  schedule_time?: string;
+  schedule_cron?: string;
   status: string;
   scanned_assets: number;
   hit_fields: number;
@@ -1932,12 +1938,49 @@ export function createClassificationTaskApi(payload: {
   schedule_type: 'once' | 'daily' | 'weekly' | 'monthly';
   recognition_mode: 'regex' | 'llm' | 'hybrid';
   compliance_framework: string;
+  template_id?: string;
+  data_objects?: string[];
+  target_scope?: string;
+  scan_mode?: 'incremental' | 'full';
+  schedule_time?: string;
+  schedule_cron?: string;
 }): Promise<{ ok: boolean; task: DataClassificationTask }> {
   return fetchJson('/api/data-security/classification-tasks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+export function updateClassificationTaskApi(
+  id: string,
+  payload: Partial<{
+    name: string;
+    target_engine: string;
+    schedule_type: 'once' | 'daily' | 'weekly' | 'monthly';
+    recognition_mode: 'regex' | 'llm' | 'hybrid';
+    compliance_framework: string;
+    template_id: string;
+    data_objects: string[];
+    target_scope: string;
+    scan_mode: 'incremental' | 'full';
+    schedule_time: string;
+    schedule_cron: string;
+  }>
+): Promise<{ ok: boolean; task: DataClassificationTask }> {
+  return fetchJson(`/api/data-security/classification-tasks/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function pauseClassificationTaskApi(id: string): Promise<{ ok: boolean; task: DataClassificationTask }> {
+  return fetchJson(`/api/data-security/classification-tasks/${encodeURIComponent(id)}/pause`, { method: 'POST' });
+}
+
+export function cloneClassificationTaskApi(id: string): Promise<{ ok: boolean; task: DataClassificationTask }> {
+  return fetchJson(`/api/data-security/classification-tasks/${encodeURIComponent(id)}/clone`, { method: 'POST' });
 }
 
 export function runClassificationTaskApi(id: string): Promise<{ ok: boolean; task: DataClassificationTask }> {
@@ -2566,7 +2609,7 @@ export function deleteAssetBusinessProfile(assetKey: string): Promise<{ ok: bool
 // =========================================================================
 // Attack Surface Governance (Vulns / High-Risk Ports & ACL / Weak Passwords)
 // =========================================================================
-export type AttackSurfaceCategory = 'vuln' | 'port_acl' | 'weak_pass';
+export type AttackSurfaceCategory = 'vuln' | 'port_acl' | 'weak_pass' | 'config_baseline';
 
 export interface AttackSurfaceFinding {
   id: string;
@@ -3315,6 +3358,15 @@ export interface OpsMetricItem {
   data_quality: 'real' | 'unknown';
 }
 
+export type OpsTrendGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year';
+
+export interface OpsTrendPoint {
+  label: string;
+  core_risks: number;
+  todos: number;
+  handled: number;
+}
+
 export interface PlatformAuditLogItem {
   id: string;
   actor: string;
@@ -3488,8 +3540,13 @@ export function fetchUnifiedInboxTodos(): Promise<{
   return fetchJson('/api/inbox/todos');
 }
 
-export function fetchOpsMetrics(): Promise<{ generated_at: string; metrics: OpsMetricItem[] }> {
-  return fetchJson('/api/ops/metrics');
+export function fetchOpsMetrics(granularity: OpsTrendGranularity = 'day'): Promise<{
+  generated_at: string;
+  granularity?: OpsTrendGranularity;
+  metrics: OpsMetricItem[];
+  ops_trend?: OpsTrendPoint[];
+}> {
+  return fetchJson(`/api/ops/metrics?granularity=${encodeURIComponent(granularity)}`);
 }
 
 export function fetchPlatformAuditLogs(params?: { module?: string; actor?: string; result?: string; limit?: number }): Promise<{ items: PlatformAuditLogItem[] }> {
@@ -3740,4 +3797,56 @@ export function addUnifiedAssetRelationApi(payload: {
 
 export function fetchExposureManagementOverview(): Promise<ExposureManagementOverview> {
   return fetchJson('/api/exposure-management/overview');
+}
+
+export interface ModuleCatalogItem {
+  key: string;
+  label: string;
+  desc: string;
+}
+
+export interface AuthUsersResponse {
+  users: AuthUser[];
+  modules: ModuleCatalogItem[];
+  role_presets: Record<string, { label: string; modules: string[] }>;
+}
+
+export function fetchAuthUsers(): Promise<AuthUsersResponse> {
+  return fetchJson('/api/auth/users');
+}
+
+export function createAuthUser(payload: {
+  username: string;
+  password: string;
+  role: string;
+  status?: 'ACTIVE' | 'DISABLED';
+  allowed_modules: string[];
+}): Promise<{ ok: boolean; user: AuthUser }> {
+  return fetchJson('/api/auth/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateUserPermissions(
+  userId: string,
+  payload: {
+    role?: string;
+    status?: 'ACTIVE' | 'DISABLED';
+    allowed_modules?: string[];
+    new_password?: string;
+  }
+): Promise<{ ok: boolean; user: AuthUser }> {
+  return fetchJson(`/api/auth/users/${encodeURIComponent(userId)}/permissions`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAuthUser(userId: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/auth/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
 }

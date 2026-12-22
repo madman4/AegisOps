@@ -505,7 +505,7 @@ export async function getUnifiedInboxTodos(pool) {
     ...approvalsRes.rows.map((a) => ({
       id: a.id,
       category: 'high_risk_approval',
-      category_label: '高风险审批',
+      category_label: '风险审批',
       title: `${ACTION_LABELS[a.action_name] || a.action_name}（申请人: ${a.requester}）`,
       severity: 'critical',
       target_id: a.id,
@@ -515,7 +515,7 @@ export async function getUnifiedInboxTodos(pool) {
     ...risksRes.rows.map((r) => ({
       id: r.risk_id,
       category: 'risk_remediation',
-      category_label: '高危风险修复',
+      category_label: '风险修复',
       title: r.title,
       severity: r.risk_level,
       target_id: r.risk_id,
@@ -535,7 +535,7 @@ export async function getUnifiedInboxTodos(pool) {
     ...unownedRes.rows.map((u) => ({
       id: u.asset_uuid,
       category: 'asset_ownership',
-      category_label: '资产归属确认',
+      category_label: '资产归属',
       title: `补全资产归属：${u.display_name}`,
       severity: u.criticality === 'P0' || u.criticality === 'P1' ? 'high' : 'medium',
       target_id: u.asset_uuid,
@@ -545,7 +545,7 @@ export async function getUnifiedInboxTodos(pool) {
     ...dataBaselinesRes.rows.map((d) => ({
       id: d.id,
       category: 'data_security',
-      category_label: '数据安全处置',
+      category_label: '数安处置',
       title: d.title,
       severity: d.risk_level || 'medium',
       target_id: d.id,
@@ -779,12 +779,17 @@ export async function verifyAlertAttackStopped(pool, alertId, { verification_not
   return { alert: updated[0], closed_risks: closedRisks };
 }
 
-export async function getOpsMetrics(pool) {
-  const [assetsRes, risksRes, alertsRes, incidentsRes] = await Promise.all([
+export async function getOpsMetrics(pool, granularityRaw = 'day') {
+  const granularity = ['day', 'week', 'month', 'quarter', 'year'].includes(String(granularityRaw))
+    ? String(granularityRaw)
+    : 'day';
+  const [assetsRes, risksRes, alertsRes, incidentsRes, approvalsRes, runsRes] = await Promise.all([
     pool.query('SELECT lifecycle_status FROM unified_assets').catch(() => ({ rows: [] })),
-    pool.query('SELECT status, risk_level, due_at, verification_evidence_json FROM unified_risks').catch(() => ({ rows: [] })),
+    pool.query('SELECT status, risk_level, due_at, verification_evidence_json, created_at, closed_at, updated_at FROM unified_risks').catch(() => ({ rows: [] })),
     pool.query('SELECT triage_status, first_seen_at, last_seen_at, updated_at FROM unified_alerts').catch(() => ({ rows: [] })),
     pool.query('SELECT status, created_at, closed_at, updated_at FROM incidents').catch(() => ({ rows: [] })),
+    pool.query('SELECT status, created_at, decided_at FROM approval_records').catch(() => ({ rows: [] })),
+    pool.query('SELECT status, started_at, finished_at FROM workflow_action_runs').catch(() => ({ rows: [] })),
   ]);
 
   const totalAssets = assetsRes.rows.length;
@@ -818,8 +823,106 @@ export async function getOpsMetrics(pool) {
     mttdValue = avgMins >= 60 ? `${(avgMins / 60).toFixed(1)}h` : `${avgMins}m`;
   }
 
+  // Real multi-granularity trend buckets: day(30d) / week(12w) / month(12m) / quarter(8q) / year(5y)
+  const now = new Date();
+  const buckets = [];
+  if (granularity === 'day') {
+    for (let offset = 29; offset >= 0; offset -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+      const endMs = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime();
+      const label = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      buckets.push({ label, endMs });
+    }
+  } else if (granularity === 'week') {
+    for (let offset = 11; offset >= 0; offset -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset * 7);
+      const endMs = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime();
+      const label = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+      buckets.push({ label, endMs });
+    }
+  } else if (granularity === 'month') {
+    for (let offset = 11; offset >= 0; offset -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth() - offset + 1, 0, 23, 59, 59, 999);
+      const label = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      buckets.push({ label, endMs: d.getTime() });
+    }
+  } else if (granularity === 'quarter') {
+    const currQ = Math.floor(now.getMonth() / 3);
+    for (let offset = 7; offset >= 0; offset -= 1) {
+      const totalQ = now.getFullYear() * 4 + currQ - offset;
+      const y = Math.floor(totalQ / 4);
+      const q = totalQ % 4;
+      const d = new Date(y, (q + 1) * 3, 0, 23, 59, 59, 999);
+      buckets.push({ label: `${y}Q${q + 1}`, endMs: d.getTime() });
+    }
+  } else {
+    for (let offset = 4; offset >= 0; offset -= 1) {
+      const y = now.getFullYear() - offset;
+      const d = new Date(y, 11, 31, 23, 59, 59, 999);
+      buckets.push({ label: `${y}`, endMs: d.getTime() });
+    }
+  }
+
+  const opsTrend = buckets.map(({ label, endMs }) => {
+    const openRisks = risksRes.rows.filter((r) => {
+      if (r.status === 'accepted_exception') return false;
+      const created = r.created_at ? new Date(r.created_at).getTime() : 0;
+      if (created > endMs) return false;
+      if (r.status === 'closed') {
+        const closed = r.closed_at ? new Date(r.closed_at).getTime() : (r.updated_at ? new Date(r.updated_at).getTime() : 0);
+        return closed > endMs;
+      }
+      return true;
+    }).length;
+
+    const pendingApprovals = approvalsRes.rows.filter((a) => {
+      const created = a.created_at ? new Date(a.created_at).getTime() : 0;
+      if (created > endMs) return false;
+      if (a.status !== 'pending' && a.decided_at) {
+        return new Date(a.decided_at).getTime() > endMs;
+      }
+      return a.status === 'pending';
+    }).length;
+
+    const newAlerts = alertsRes.rows.filter((a) => {
+      const first = a.first_seen_at ? new Date(a.first_seen_at).getTime() : 0;
+      if (first > endMs) return false;
+      if (a.triage_status === 'closed' || a.triage_status === 'false_positive') {
+        const upd = a.updated_at ? new Date(a.updated_at).getTime() : 0;
+        return upd > endMs;
+      }
+      return true;
+    }).length;
+
+    const handledRisks = risksRes.rows.filter((r) => {
+      if (r.status !== 'closed') return false;
+      const closed = r.closed_at ? new Date(r.closed_at).getTime() : (r.updated_at ? new Date(r.updated_at).getTime() : 0);
+      return closed <= endMs;
+    }).length;
+
+    const handledIncidents = closedIncidents.filter((i) => {
+      const closed = i.closed_at ? new Date(i.closed_at).getTime() : (i.updated_at ? new Date(i.updated_at).getTime() : 0);
+      return closed <= endMs;
+    }).length;
+
+    const handledActions = runsRes.rows.filter((r) => {
+      if (r.status !== 'succeeded' && r.status !== 'rolled_back') return false;
+      const fin = r.finished_at ? new Date(r.finished_at).getTime() : (r.started_at ? new Date(r.started_at).getTime() : 0);
+      return fin <= endMs;
+    }).length;
+
+    return {
+      label,
+      core_risks: openRisks,
+      todos: pendingApprovals + newAlerts + openRisks,
+      handled: handledRisks + handledIncidents + handledActions,
+    };
+  });
+
   return {
     generated_at: new Date().toISOString(),
+    granularity,
+    ops_trend: opsTrend,
     metrics: [
       {
         key: 'asset_coverage',
@@ -832,7 +935,7 @@ export async function getOpsMetrics(pool) {
       },
       {
         key: 'risk_closure_rate',
-        label: '风险验证闭环率',
+        label: '风险闭环率',
         value: dueRisks ? `${Math.round((closedVerifiedRisks / dueRisks) * 100)}%` : '未知',
         numerator: closedVerifiedRisks,
         denominator: dueRisks,

@@ -206,11 +206,13 @@ export async function initSchema() {
       wechat_nickname TEXT,
       password_hash TEXT NOT NULL,
       role TEXT DEFAULT 'analyst',
+      allowed_modules JSONB DEFAULT '["*"]'::jsonb,
       mfa_sms_enabled BOOLEAN DEFAULT FALSE,
       status TEXT DEFAULT 'ACTIVE',
       last_login_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS allowed_modules JSONB DEFAULT '["*"]'::jsonb;
 
     CREATE TABLE IF NOT EXISTS user_sessions (
       token_hash TEXT PRIMARY KEY,
@@ -412,12 +414,24 @@ export async function initSchema() {
       schedule_type TEXT NOT NULL DEFAULT 'daily',
       recognition_mode TEXT NOT NULL DEFAULT 'hybrid',
       compliance_framework TEXT NOT NULL DEFAULT 'GB/T 43697',
+      template_id TEXT DEFAULT 'tpl_gbt43697',
+      data_objects JSONB DEFAULT '["db_table","api_endpoint","account_data"]'::jsonb,
+      target_scope TEXT DEFAULT '全库全表',
+      scan_mode TEXT DEFAULT 'incremental',
+      schedule_time TEXT DEFAULT '02:00',
+      schedule_cron TEXT DEFAULT '0 2 * * *',
       status TEXT NOT NULL DEFAULT 'ready',
       scanned_assets INTEGER NOT NULL DEFAULT 0,
       hit_fields INTEGER NOT NULL DEFAULT 0,
       last_run_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+    ALTER TABLE dsc_classification_tasks ADD COLUMN IF NOT EXISTS template_id TEXT DEFAULT 'tpl_gbt43697';
+    ALTER TABLE dsc_classification_tasks ADD COLUMN IF NOT EXISTS data_objects JSONB DEFAULT '["db_table","api_endpoint","account_data"]'::jsonb;
+    ALTER TABLE dsc_classification_tasks ADD COLUMN IF NOT EXISTS target_scope TEXT DEFAULT '全库全表';
+    ALTER TABLE dsc_classification_tasks ADD COLUMN IF NOT EXISTS scan_mode TEXT DEFAULT 'incremental';
+    ALTER TABLE dsc_classification_tasks ADD COLUMN IF NOT EXISTS schedule_time TEXT DEFAULT '02:00';
+    ALTER TABLE dsc_classification_tasks ADD COLUMN IF NOT EXISTS schedule_cron TEXT DEFAULT '0 2 * * *';
 
     CREATE TABLE IF NOT EXISTS dsc_static_masking_jobs (
       id TEXT PRIMARY KEY,

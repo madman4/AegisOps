@@ -250,7 +250,7 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
               sectionTab === 'connectors' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            <KeyRound className="w-3.5 h-3.5" /> 统一连接器中心
+            <KeyRound className="w-3.5 h-3.5" /> 连接器管理
           </button>
         </div>
         {toast && (
@@ -433,7 +433,7 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
               <KeyRound className="w-3.5 h-3.5" />
               全量持久化存储 · 零API Key · 支持自定义数据源维护
             </div>
-            <h2 className="text-lg font-bold">多源漏洞情报配置与增量同步中心</h2>
+            <h2 className="text-lg font-bold">多源漏洞情报与同步配置</h2>
             <p className="text-xs text-indigo-100/90 leading-relaxed">
               支持维护Git仓库、静态JSON/CSV直链及自定义威胁情报源；配置Cron定时调度周期、启停状态，并通过CVE-ID主键自动关联入库。
             </p>

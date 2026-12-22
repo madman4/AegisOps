@@ -307,6 +307,7 @@ export interface AuthUser {
   wechat_bound: boolean;
   wechat_nickname: string | null;
   role: string;
+  allowed_modules?: string[];
   mfa_sms_enabled: boolean;
   status: string;
   last_login_at: string | null;

@@ -44,9 +44,9 @@ import {
   evaluateVulnRisk,
 } from '../utils/exposureScoring';
 import { AclAuditPanel } from './AclAuditPanel';
-import { ExposureManagementBar } from './ExposureManagementBar';
+import { ConfigBaselinePanel } from './ConfigBaselinePanel';
 
-export type AttackSurfaceSection = 'vulns' | 'ports' | 'acl_audit' | 'weak_pass';
+export type AttackSurfaceSection = 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline';
 
 interface EdrGovernanceViewProps {
   activeSection: AttackSurfaceSection;
@@ -67,6 +67,7 @@ const SECTION_TO_CATEGORY: Record<AttackSurfaceSection, AttackSurfaceCategory> =
   vulns: 'vuln',
   ports: 'port_acl',
   acl_audit: 'port_acl',
+  config_baseline: 'port_acl',
   weak_pass: 'weak_pass',
 };
 
@@ -74,6 +75,7 @@ const SECTION_LABELS: Record<AttackSurfaceSection, string> = {
   vulns: '漏洞',
   ports: '高危端口',
   acl_audit: 'ACL审计',
+  config_baseline: '配置基线',
   weak_pass: '弱口令',
 };
 
@@ -548,13 +550,17 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
       {/* Dedicated ACL Audit Submenu (strictly ACL-only metrics & rules) */}
       {activeSection === 'acl_audit' && <AclAuditPanel onLaunchSoar={onLaunchSoar} />}
 
-      {/* Exposure Management Overview Strip (hidden on dedicated ACL Audit view) */}
-      {activeSection !== 'acl_audit' && (
-        <ExposureManagementBar activeSection={activeSection} onChangeSection={onChangeSection} />
+      {/* Dedicated Config & Security Baseline Submenu (NetSec + DataSec Baselines) */}
+      {activeSection === 'config_baseline' && (
+        <ConfigBaselinePanel
+          onLaunchSoar={(title, sev) =>
+            onLaunchSoar(title, title, sev as 'critical' | 'high' | 'medium' | 'low')
+          }
+        />
       )}
 
-      {/* Active Submenu Summary & Source Filter Bar (for vulns / ports / weak_pass) */}
-      {activeSection !== 'acl_audit' && (
+      {/* Active Submenu Summary & Source Filter Bar (strictly scoped to vulns / ports / weak_pass) */}
+      {activeSection !== 'acl_audit' && activeSection !== 'config_baseline' && (
       <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-700 font-semibold">

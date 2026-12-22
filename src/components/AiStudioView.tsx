@@ -476,7 +476,7 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({
         <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold shrink-0">
-              <Sparkles className="w-3.5 h-3.5" /> AI检测和防护规则工坊
+              <Sparkles className="w-3.5 h-3.5" /> AI规则工坊
             </span>
             <span className="text-slate-500 truncate">辅助管理员生成、语法校验与报文模拟测试规则，一键发布至规则库</span>
           </div>
@@ -508,7 +508,7 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
               AI安全规则与自动化巡检工坊
             </div>
-            <h2 className="text-lg font-bold">基于漏洞情报与PoC自动生成检测/防护规则与脚本</h2>
+            <h2 className="text-lg font-bold">AI 检测与防护规则生成</h2>
             <p className="text-xs text-indigo-100/85 leading-relaxed">
               支持对接DeepSeek/OpenAI/通义千问/本地Ollama等OpenAI兼容大模型通道，自动输出ModSecurity WAF虚拟补丁、Suricata IDS规则、Nuclei无害检测模板、Sigma日志规则及Python合规巡检脚本，生成结果自动归档至本地规则库，支持一键导出与复用。
             </p>
