@@ -249,72 +249,85 @@ INITIAL_RESPONDERS = [
     ("周磊", "安全负责人", "安全中心", "13800001006", "zhoulei@corp.local", "ou_zhoulei", True),
 ]
 
-DEFAULT_PLAYBOOK_STEPS = [
+VULN_DEFAULT_PLAYBOOK_STEPS = [
     {
-        "id": "step_l1_triage",
-        "name": "一线值班初判与受影响资产核查",
-        "type": "role_assign",
-        "target_role": "一线值班",
-        "assignees": [],
-        "enabled": True,
-        "config": {"task_note": "请在15分钟内确认告警真实性、核对暴露面并同步二线安全"},
-    },
-    {
-        "id": "step_asset",
-        "name": "企业资产台账自动碰撞与业务运维派单",
+        "id": "step_vuln_l1_asset",
+        "name": "[L1] 初级安全工程师：资产指纹碰撞与暴露面核查",
         "type": "asset_match",
-        "target_role": "业务运维",
+        "target_role": "L1 初级安全工程师",
         "assignees": [],
         "enabled": True,
-        "config": {"auto_assign_on_call": True},
+        "config": {"auto_assign_on_call": True, "tier": "L1"},
     },
     {
-        "id": "step_ai_rules",
-        "name": "二线安全关联检测/防护/监控AI规则",
+        "id": "step_vuln_l2_rule",
+        "name": "[L2] 应急响应工程师：关联检测/防护AI规则与虚拟补丁",
         "type": "ai_rule_bind",
-        "target_role": "二线安全",
+        "target_role": "L2 应急响应工程师",
         "assignees": [],
         "enabled": True,
-        "config": {"apply_waf_patch": True},
+        "config": {"apply_waf_patch": True, "tier": "L2"},
     },
     {
-        "id": "step_dev_fix",
-        "name": "业务开发与产研漏洞补丁修复派单",
+        "id": "step_vuln_l3_fix",
+        "name": "[L3] 安全架构与研发专家：补丁修复、配置加固与复测验收",
         "type": "role_assign",
-        "target_role": "业务开发",
+        "target_role": "L3 安全架构与研发专家",
         "assignees": [],
         "enabled": True,
-        "config": {"task_note": "请评估受影响组件版本并安排补丁升级或配置加固"},
+        "config": {"task_note": "L3 专家评估核心业务影响面，安排补丁升级并复测闭环", "tier": "L3"},
     },
     {
-        "id": "step_im_push",
-        "name": "推送应急通知至IM群Webhook并@相关人员",
+        "id": "step_vuln_l3_im",
+        "name": "[L3] 安全负责人：推送漏洞应急战报至IM作战群",
         "type": "im_webhook",
-        "target_role": "安全负责人",
+        "target_role": "L3 安全负责人",
         "assignees": [],
         "enabled": True,
-        "config": {
-            "platform": "feishu",
-            "webhook_url": "",
-            "secret": "",
-            "mention_all": False,
-        },
-    },
-    {
-        "id": "step_http_api",
-        "name": "回调外部工单/WAF自动化接口",
-        "type": "http_callback",
-        "target_role": "",
-        "assignees": [],
-        "enabled": False,
-        "config": {
-            "method": "POST",
-            "url": "",
-            "headers": {"Content-Type": "application/json"},
-            "body_template": "{\"incident_no\":\"{{incident_no}}\",\"cve_id\":\"{{cve_id}}\",\"severity\":\"{{severity}}\",\"title\":\"{{title}}\",\"commander\":\"{{commander}}\",\"target_role\":\"{{target_role}}\",\"assignees\":\"{{assignees}}\"}",
-        },
+        "config": {"platform": "feishu", "webhook_url": "", "secret": "", "mention_all": False, "tier": "L3"},
     },
 ]
+
+SOC_DEFAULT_PLAYBOOK_STEPS = [
+    {
+        "id": "step_soc_l1_triage",
+        "name": "[L1] SOC值守分析师：告警归并、ATT&CK战术研判与只读取证",
+        "type": "role_assign",
+        "target_role": "L1 SOC值守分析师",
+        "assignees": [],
+        "enabled": True,
+        "config": {"task_note": "15分钟内完成告警真实性研判、提取攻击源IP与受害主机上下文", "tier": "L1"},
+    },
+    {
+        "id": "step_soc_l2_asset",
+        "name": "[L2] SOC处置工程师：受影响资产定位与遏制工单派发",
+        "type": "asset_match",
+        "target_role": "L2 SOC处置工程师",
+        "assignees": [],
+        "enabled": True,
+        "config": {"auto_assign_on_call": True, "tier": "L2"},
+    },
+    {
+        "id": "step_soc_l2_rule",
+        "name": "[L2] 规则防护工程师：联动WAF/FW封禁攻击源与检测规则同步",
+        "type": "ai_rule_bind",
+        "target_role": "L2 规则防护工程师",
+        "assignees": [],
+        "enabled": True,
+        "config": {"apply_waf_patch": True, "tier": "L2"},
+    },
+    {
+        "id": "step_soc_l3_hunt",
+        "name": "[L3] 威胁狩猎专家：横向移动排查、效果验证与根因复盘",
+        "type": "role_assign",
+        "target_role": "L3 威胁狩猎专家",
+        "assignees": [],
+        "enabled": True,
+        "config": {"task_note": "排查同网段横向渗透痕迹，验证攻击完全停止后留存证据结案", "tier": "L3"},
+    },
+]
+
+DEFAULT_PLAYBOOK_STEPS = VULN_DEFAULT_PLAYBOOK_STEPS
 
 
 async def create_schema() -> None:
@@ -389,18 +402,49 @@ async def create_schema() -> None:
                         on_call=True,
                     )
                 )
-        existing_pb = await session.scalar(select(func.count()).select_from(SoarPlaybook))
-        if not existing_pb:
+        # Unify & simplify built-in playbook names on existing DBs
+        await session.execute(
+            text(
+                "UPDATE soar_playbooks SET name = '漏洞标准应急编排流程' "
+                "WHERE name IN ('P0/高危漏洞标准应急编排流程', '[漏洞应急] L1→L2→L3 分级漏洞应急编排')"
+            )
+        )
+        await session.execute(
+            text(
+                "UPDATE soar_playbooks SET name = '安全事件标准应急编排流程' "
+                "WHERE name IN ('[SOC安全事件] L1→L2→L3 分级入侵响应编排')"
+            )
+        )
+        has_vuln_pb = await session.scalar(
+            select(func.count()).select_from(SoarPlaybook).where(SoarPlaybook.name.like("%漏洞%"))
+        )
+        if not has_vuln_pb:
             session.add(
                 SoarPlaybook(
-                    name="P0/高危漏洞标准应急编排流程",
-                    description="自动碰撞企业资产并指派值班负责人 → 关联AI检测/防护/监控规则 → 实时推送IM作战群Webhook → 可选回调外部工单/WAF接口",
+                    name="漏洞标准应急编排流程",
+                    description="L1 资产碰撞核查 → L2 规则关联与虚拟补丁 → L3 架构研发修复与战报推送",
                     enabled=True,
                     is_default=True,
                     trigger_severities=["critical", "high"],
                     commander_name="张伟",
                     sla_hours=4,
-                    steps_json=DEFAULT_PLAYBOOK_STEPS,
+                    steps_json=VULN_DEFAULT_PLAYBOOK_STEPS,
+                )
+            )
+        has_soc_pb = await session.scalar(
+            select(func.count()).select_from(SoarPlaybook).where(SoarPlaybook.name.like("%安全事件%"))
+        )
+        if not has_soc_pb:
+            session.add(
+                SoarPlaybook(
+                    name="安全事件标准应急编排流程",
+                    description="L1 告警研判取证 → L2 资产定位与规则封禁 → L3 威胁狩猎与验证结案",
+                    enabled=True,
+                    is_default=False,
+                    trigger_severities=["critical", "high", "medium"],
+                    commander_name="李明",
+                    sla_hours=2,
+                    steps_json=SOC_DEFAULT_PLAYBOOK_STEPS,
                 )
             )
         await session.commit()

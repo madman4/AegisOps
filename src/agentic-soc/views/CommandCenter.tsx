@@ -175,41 +175,34 @@ export default function CommandCenter() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto">
-      <PageHeader
-        compact
-        kicker="运营"
-        title="值守台"
-        action={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <div className="flex rounded-full border border-line bg-panel p-0.5">
-              {(["day", "week", "month"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setRange(key)}
-                  className={`rounded-full px-2.5 py-0.5 text-[12px] ${
-                    range === key ? "bg-primary text-white" : "text-ink hover:bg-hover"
-                  }`}
-                >
-                  {DUTY_RANGE_META[key].label}
-                </button>
-              ))}
-            </div>
-            <span className="hidden rounded-full bg-panel-2 px-2 py-0.5 text-[11px] text-dim lg:inline">
-              {range === "day" ? "今日实时" : `近 ${meta.days} 日`} · 环比{prev}
-            </span>
-            <Btn
-              tone="primary"
-              disabled={!board?.earliest}
-              onClick={() => {
-                if (board?.earliest) openDisposition(board.earliest.id);
-              }}
+      <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+        <div className="flex rounded-full border border-line bg-panel p-0.5">
+          {(["day", "week", "month"] as const).map((key) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setRange(key)}
+              className={`rounded-full px-2.5 py-0.5 text-[12px] ${
+                range === key ? "bg-primary text-white" : "text-ink hover:bg-hover"
+              }`}
             >
-              处理最早一件
-            </Btn>
-          </div>
-        }
-      />
+              {DUTY_RANGE_META[key].label}
+            </button>
+          ))}
+        </div>
+        <span className="hidden rounded-full bg-panel-2 px-2 py-0.5 text-[11px] text-dim lg:inline">
+          {range === "day" ? "今日" : `近 ${meta.days} 日`} · 环比{prev}
+        </span>
+        <Btn
+          tone="primary"
+          disabled={!board?.earliest}
+          onClick={() => {
+            if (board?.earliest) openDisposition(board.earliest.id);
+          }}
+        >
+          处理最早一件
+        </Btn>
+      </div>
 
       <div className="mb-2 shrink-0 grid grid-cols-1 gap-2 xl:grid-cols-12">
         <div className="xl:col-span-7">
@@ -217,14 +210,14 @@ export default function CommandCenter() {
         </div>
         <section className="xl:col-span-5 card px-2.5 py-2 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-semibold">运营核心指标 <span className="font-normal text-[11px] text-dim">· 当前案例及配置</span></h2>
+            <h2 className="text-xs font-semibold">核心指标</h2>
           </div>
           <dl className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
             {[
-              {label:"高危未闭环", value:String(highOpenCount), note:"当前高危与严重案例", action:()=>drill({label:"高危未闭环事件"})},
-              {label:"误报率", value:percentage(falsePositiveCount, casesCount), note:`已标记 ${falsePositiveCount} / 案例 ${casesCount}`, action:()=>dispatch({type:"goto",page:"cases"})},
-              {label:"风险闭环率", value:percentage(closedCount, casesCount), note:`已关闭 ${closedCount} / 案例 ${casesCount}`, action:()=>drill({label:"已闭环事件",statuses:CLOSED_STATUSES})},
-              {label:"数据源连接率", value:percentage(connectedCount, sourceList.length), note:`已验证 ${connectedCount} / ${sourceList.length}`, action:()=>dispatch({type:"goto",page:"data"})},
+              {label:"高危未闭环", value:String(highOpenCount), note:"高危/严重", action:()=>drill({label:"高危未闭环事件"})},
+              {label:"误报率", value:percentage(falsePositiveCount, casesCount), note:`${falsePositiveCount}/${casesCount}`, action:()=>dispatch({type:"goto",page:"cases"})},
+              {label:"风险闭环率", value:percentage(closedCount, casesCount), note:`${closedCount}/${casesCount}`, action:()=>drill({label:"已闭环事件",statuses:CLOSED_STATUSES})},
+              {label:"数据源连接率", value:percentage(connectedCount, sourceList.length), note:`${connectedCount}/${sourceList.length}`, action:()=>dispatch({type:"goto",page:"data"})},
             ].map(({label,value,note,action}) => (
               <button
                 type="button"

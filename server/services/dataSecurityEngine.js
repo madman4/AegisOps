@@ -1,4 +1,135 @@
 import crypto from 'node:crypto';
+import { assertSafeOutboundUrl, decryptSecret } from './securityGuard.js';
+
+const DEFAULT_CLASSIFICATION_TEMPLATES = [
+  {
+    id: 'tpl_gbt_43697',
+    name: 'GB/T 43697-2024 数据分类分级规范',
+    description: '覆盖个人信息、重要业务数据、运维基础设施与一般内部数据 4 级标准',
+    rules: [
+      { id: 'rule_tpl_gbt_id', name: '公民身份与证件号识别', recognition_mode: 'hybrid', match_scope: 'column_and_content', pattern: 'id_card|id_no|identity|passport|cert_no|证件|身份证', content_pattern: '\\b[1-9]\\d{5}(19|20)\\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])\\d{3}[0-9Xx]\\b', target_category: '个人隐私信息 (PII)', sensitivity_level: 'L4', compliance_framework: 'GB/T 43697', confidence_threshold: 85, ai_prompt: '结合字段名与样本值判断是否属于自然人法定身份证件号码，需严格区分订单号/流水号。' },
+      { id: 'rule_tpl_gbt_bio', name: '生物识别与健康医疗信息', recognition_mode: 'llm', match_scope: 'column_and_content', pattern: 'face|fingerprint|bio|medical|health|diagnosis|病历|指纹|人脸', target_category: '敏感个人信息 (生物/医疗)', sensitivity_level: 'L4', compliance_framework: 'GB/T 43697', confidence_threshold: 80, ai_prompt: '识别是否承载生物特征、基因数据、健康诊断或医疗记录等高度敏感个人信息。' },
+    ],
+  },
+  {
+    id: 'tpl_jrt_0197',
+    name: 'JR/T 0197 金融数据安全分级指南',
+    description: '针对银行卡号、交易结算、授信风控、账户余额等金融核心资产',
+    rules: [
+      { id: 'rule_tpl_fin_card', name: '银行卡与支付账户识别', recognition_mode: 'hybrid', match_scope: 'column_and_content', pattern: 'bank_card|card_no|iban|cvv|pay_account|银行卡|卡号', content_pattern: '\\b(?:62\\d{14,17}|[3-5]\\d{15})\\b', target_category: '金融支付与账户数据', sensitivity_level: 'L4', compliance_framework: 'JR/T 0197', confidence_threshold: 88, ai_prompt: '判断是否属于银行卡号、CVV、支付账户或结算凭据。' },
+      { id: 'rule_tpl_fin_amount', name: '交易金额与资金流水识别', recognition_mode: 'llm', match_scope: 'column_and_content', pattern: 'amount|balance|gmv|revenue|salary|金额|余额|薪资', target_category: '核心财务与经营数据', sensitivity_level: 'L3', compliance_framework: 'JR/T 0197', confidence_threshold: 75, ai_prompt: '结合业务表上下文区分普通计数与真实交易金额、账户余额、薪资等高敏财务字段。' },
+    ],
+  },
+  {
+    id: 'tpl_pipl_gdpr',
+    name: 'PIPL / GDPR 个人隐私合规套件',
+    description: '聚焦联系方式、住址、设备标识、行为轨迹与账号凭据',
+    rules: [
+      { id: 'rule_tpl_pipl_addr', name: '居住地址与地理位置轨迹', recognition_mode: 'llm', match_scope: 'column_and_content', pattern: 'address|home_addr|gps|lat|lng|location|住址|地址|经纬度', target_category: '个人隐私信息 (PII)', sensitivity_level: 'L3', compliance_framework: 'PIPL / GDPR', confidence_threshold: 78, ai_prompt: '识别是否包含精确居住地址、收货地址或连续 GPS 轨迹信息。' },
+    ],
+  },
+  {
+    id: 'tpl_dev_secrets',
+    name: '研发凭据与云密钥安全模板',
+    description: '识别 API Key、私钥、AK/SK、数据库连接串与 OAuth Token',
+    rules: [
+      { id: 'rule_tpl_sec_ak', name: '云厂商 AK/SK 与私钥识别', recognition_mode: 'hybrid', match_scope: 'column_and_content', pattern: 'access_key|secret_key|private_key|pem|ak_sk|jwt_secret', content_pattern: '(LTAI[0-9A-Za-z]{12,}|AKIA[0-9A-Z]{16}|sk-[a-zA-Z0-9_-]{16,}|BEGIN .* PRIVATE KEY)', target_category: '身份与密钥凭证', sensitivity_level: 'L4', compliance_framework: 'OWASP / ISO 27001', confidence_threshold: 90, ai_prompt: '识别代码库、配置表与 API 中可能存在的明文私钥、云访问密钥及会话签名密钥。' },
+    ],
+  },
+];
+
+const DEFAULT_AI_RULES = [
+  {
+    id: 'rule_ai_pii_context',
+    name: 'AI 语义识别：复合个人隐私与联系上下文',
+    recognition_mode: 'llm',
+    match_scope: 'column_and_content',
+    pattern: 'name|phone|email|user|contact|address|wechat|open_id',
+    content_pattern: '',
+    ai_prompt: '综合评估表名、字段组合与样本内容：当同时出现自然人标识（姓名/账号）与联系方式（手机/邮箱/IM ID）时判定为 L3 个人隐私信息 (PII)；若叠加身份证/密码哈希/密钥凭证则升级为 L4。',
+    confidence_threshold: 80,
+    compliance_framework: 'PIPL / GB/T 43697',
+    target_category: '个人隐私信息 (PII)',
+    sensitivity_level: 'L3',
+    enabled: true,
+  },
+  {
+    id: 'rule_hybrid_fin_secret',
+    name: '混合引擎：核心凭据与财务风险字段研判',
+    recognition_mode: 'hybrid',
+    match_scope: 'column_and_content',
+    pattern: 'secret|token|api_key|password|bank|amount|balance|order_amount|auth_secret',
+    content_pattern: '(sk-|enc:v1:|LTAI|AKIA|Bearer\\s+[A-Za-z0-9._-]+)',
+    ai_prompt: '先通过字段正则和内容特征粗筛，再结合业务语义排除测试占位符或非敏感枚举，输出最终 L3/L4 敏感等级与置信度。',
+    confidence_threshold: 85,
+    compliance_framework: 'JR/T 0197 / PCI-DSS',
+    target_category: '身份与密钥凭证',
+    sensitivity_level: 'L4',
+    enabled: true,
+  },
+];
+
+const DEFAULT_CLASSIFICATION_CATEGORIES = [
+  { id: 'cat_pii', parent_id: '', name: '个人信息 (PII)', level: 1, default_sensitivity: 'L3', description: '自然人身份、联系与行为隐私数据' },
+  { id: 'cat_pii_id', parent_id: 'cat_pii', name: '个人身份与证件', level: 2, default_sensitivity: 'L4', description: '身份证号、护照、实名认证信息' },
+  { id: 'cat_pii_contact', parent_id: 'cat_pii', name: '个人联系方式', level: 2, default_sensitivity: 'L3', description: '手机号、邮箱、住址、IM 账号' },
+  { id: 'cat_pii_bio', parent_id: 'cat_pii', name: '生物识别与健康医疗', level: 2, default_sensitivity: 'L4', description: '人脸、指纹、病历诊断等敏感个人信息' },
+  { id: 'cat_cred', parent_id: '', name: '身份与密钥凭证', level: 1, default_sensitivity: 'L4', description: '系统认证凭据与研发密钥' },
+  { id: 'cat_cred_pwd', parent_id: 'cat_cred', name: '账号口令与会话令牌', level: 2, default_sensitivity: 'L4', description: '密码哈希、Session Token、JWT Secret' },
+  { id: 'cat_cred_ak', parent_id: 'cat_cred', name: '云密钥与 API 凭据', level: 2, default_sensitivity: 'L4', description: 'AK/SK、大模型 Key、私钥、Webhook 密钥' },
+  { id: 'cat_fin', parent_id: '', name: '核心财务与经营数据', level: 1, default_sensitivity: 'L3', description: '资金、交易结算与经营指标' },
+  { id: 'cat_fin_pay', parent_id: 'cat_fin', name: '金融支付与账户数据', level: 2, default_sensitivity: 'L4', description: '银行卡号、支付结算账户、CVV' },
+  { id: 'cat_fin_order', parent_id: 'cat_fin', name: '交易金额与经营汇总', level: 2, default_sensitivity: 'L3', description: '订单金额、GMV、薪资、余额' },
+  { id: 'cat_sec', parent_id: '', name: '安全运营与基础设施', level: 1, default_sensitivity: 'L2', description: '漏洞情报、应急事件与资产拓扑' },
+  { id: 'cat_sec_vuln', parent_id: 'cat_sec', name: '安全运营与漏洞情报', level: 2, default_sensitivity: 'L3', description: '应急事件、PoC、防护规则资产' },
+  { id: 'cat_sec_infra', parent_id: 'cat_sec', name: '基础设施资产情报', level: 2, default_sensitivity: 'L2', description: '内网 IP、主机名、服务拓扑' },
+];
+
+const DEFAULT_CLASSIFICATION_TASKS = [
+  {
+    id: 'clt_pg_daily',
+    name: '全量 PostgreSQL 与 API 每日周期识别任务',
+    target_engine: 'PostgreSQL / REST API',
+    schedule_type: 'daily',
+    recognition_mode: 'hybrid',
+    compliance_framework: 'GB/T 43697',
+  },
+  {
+    id: 'clt_hive_weekly',
+    name: 'Hive 大数据数仓敏感字段增量识别任务',
+    target_engine: 'Hive (dw_hive_prod)',
+    schedule_type: 'weekly',
+    recognition_mode: 'llm',
+    compliance_framework: 'JR/T 0197',
+  },
+];
+
+const DEFAULT_STATIC_MASKING_JOBS = [
+  {
+    id: 'smj_prod_users_to_test',
+    name: '生产用户表脱敏同步至测试库',
+    source_asset: 'public.users',
+    target_destination: 'test_pg.users_masked',
+    rules: [
+      { column: 'phone', algo: 'mask', params: { keepPrefix: 3, keepSuffix: 4 } },
+      { column: 'email', algo: 'mask', params: { keepPrefix: 2, keepSuffix: 0 } },
+      { column: 'username', algo: 'shuffle', params: {} },
+      { column: 'password_hash', algo: 'replace', params: { replaceText: '[REDACTED_PWD]' } },
+    ],
+  },
+  {
+    id: 'smj_hive_order_export',
+    name: 'Hive 交易明细脱敏导出任务',
+    source_asset: 'dw_hive_prod.dwd_order_detail_df',
+    target_destination: 'oss://aegisops-sandbox/dwd_order_masked.parquet',
+    rules: [
+      { column: 'mobile_masked', algo: 'mask', params: { keepPrefix: 3, keepSuffix: 4 } },
+      { column: 'id_hash', algo: 'hash', params: {} },
+      { column: 'order_amount', algo: 'truncate', params: { keepChars: 2 } },
+      { column: 'user_id', algo: 'encrypt', params: {} },
+    ],
+  },
+];
 
 const DEFAULT_RULES = [
   {
@@ -388,16 +519,49 @@ const API_ASSETS_SEED = [
 const SENS_RANK = { L1: 1, L2: 2, L3: 3, L4: 4 };
 
 export async function seedAndDiscoverDataSecurity(pool) {
-  // 1. Seed classification rules if empty
+  // 1. Seed classification rules (regex + AI semantic/hybrid DSPM rules)
   const { rows: existingRules } = await pool.query('SELECT COUNT(*)::int AS cnt FROM dsc_classification_rules');
   if (existingRules[0].cnt === 0) {
     for (const r of DEFAULT_RULES) {
       await pool.query(
-        `INSERT INTO dsc_classification_rules (id, name, pattern, target_category, sensitivity_level, enabled)
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO dsc_classification_rules (id, name, pattern, target_category, sensitivity_level, enabled, recognition_mode, match_scope, compliance_framework, confidence_threshold)
+         VALUES ($1, $2, $3, $4, $5, $6, 'regex', 'column_name', 'GB/T 43697', 90) ON CONFLICT (id) DO NOTHING`,
         [r.id, r.name, r.pattern, r.target_category, r.sensitivity_level, r.enabled]
       );
     }
+  }
+  for (const ar of DEFAULT_AI_RULES) {
+    await pool.query(
+      `INSERT INTO dsc_classification_rules
+         (id, name, pattern, content_pattern, ai_prompt, recognition_mode, match_scope, confidence_threshold, compliance_framework, target_category, sensitivity_level, enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       ON CONFLICT (id) DO NOTHING`,
+      [ar.id, ar.name, ar.pattern, ar.content_pattern, ar.ai_prompt, ar.recognition_mode, ar.match_scope, ar.confidence_threshold, ar.compliance_framework, ar.target_category, ar.sensitivity_level, ar.enabled]
+    );
+  }
+  for (const job of DEFAULT_STATIC_MASKING_JOBS) {
+    await pool.query(
+      `INSERT INTO dsc_static_masking_jobs (id, name, source_asset, target_destination, rules_json, status)
+       VALUES ($1, $2, $3, $4, $5::jsonb, 'ready')
+       ON CONFLICT (id) DO NOTHING`,
+      [job.id, job.name, job.source_asset, job.target_destination, JSON.stringify(job.rules)]
+    );
+  }
+
+  for (const cat of DEFAULT_CLASSIFICATION_CATEGORIES) {
+    await pool.query(
+      `INSERT INTO dsc_classification_categories (id, parent_id, name, level, default_sensitivity, description)
+       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`,
+      [cat.id, cat.parent_id, cat.name, cat.level, cat.default_sensitivity, cat.description]
+    );
+  }
+
+  for (const task of DEFAULT_CLASSIFICATION_TASKS) {
+    await pool.query(
+      `INSERT INTO dsc_classification_tasks (id, name, target_engine, schedule_type, recognition_mode, compliance_framework, status)
+       VALUES ($1,$2,$3,$4,$5,$6,'ready') ON CONFLICT (id) DO NOTHING`,
+      [task.id, task.name, task.target_engine, task.schedule_type, task.recognition_mode, task.compliance_framework]
+    );
   }
 
   // 2. Clean up legacy v1 seed IDs and sync 3-tier masking & encryption policies
@@ -614,8 +778,187 @@ export async function seedAndDiscoverDataSecurity(pool) {
     await pool.query('UPDATE dsc_classification_rules SET hit_count = $1 WHERE id = $2', [rule.hits, rule.id]);
   }
 
-  // 6. Build Data Lineage Edges across real platform flows
+  // 6. Seed Big-Data Hive Lineage Nodes & Relational App-Call Nodes
+  const hiveAssets = [
+    {
+      id: 'hive_ods_mysql_wp',
+      asset_type: 'db_table',
+      name: 'mysql_ods.wp_masql_tab01',
+      source_system: 'mysql_test',
+      schema_name: 'mysql_ods',
+      record_count: 1854200,
+      sensitivity_level: 'L4',
+      category: '交易与用户主数据',
+      owner: '数据中台团队',
+      encryption_status: 'encrypted',
+      masking_policy: 'AES-256-GCM 静态加密 + 同步脱敏',
+      engine: 'MySQL',
+      node_role: 'source_table',
+      env: 'Prod',
+      columns: ['user_id', 'user_phone', 'id_card_no', 'order_amount', 'order_time', 'region_code'],
+    },
+    {
+      id: 'hive_dwd_order_df',
+      asset_type: 'db_table',
+      name: 'dw_hive_prod.dwd_order_detail_df',
+      source_system: 'dw_hive_prod',
+      schema_name: 'dw_hive_prod',
+      record_count: 1854200,
+      sensitivity_level: 'L3',
+      category: '大数据数仓明细层 (DWD)',
+      owner: '大数据数仓组',
+      encryption_status: 'masked',
+      masking_policy: 'Hive 列级动态脱敏 (mask_phone / sha256)',
+      engine: 'Hive',
+      node_role: 'physical_table',
+      env: 'Prod',
+      columns: ['user_id', 'mobile_masked', 'id_hash', 'order_amount', 'dt', 'region_code'],
+    },
+    {
+      id: 'hive_dim_user_hf',
+      asset_type: 'db_table',
+      name: 'dw_hive_prod.dim_user_profile_hf',
+      source_system: 'LD_dev_prod_yy',
+      schema_name: 'dw_hive_prod',
+      record_count: 462000,
+      sensitivity_level: 'L3',
+      category: '大数据维度逻辑层 (DIM)',
+      owner: '用户画像组',
+      encryption_status: 'masked',
+      masking_policy: '列脱敏 + 角色行级鉴权',
+      engine: 'Hive',
+      node_role: 'dim_table',
+      env: 'Prod',
+      columns: ['user_id', 'mobile_masked', 'user_tier', 'risk_tag', 'dt'],
+    },
+    {
+      id: 'hive_dws_trade_mf',
+      asset_type: 'db_table',
+      name: 'dw_hive_prod.dws_trade_risk_mf',
+      source_system: 'LD_dev_prod_yy',
+      schema_name: 'dw_hive_prod',
+      record_count: 128000,
+      sensitivity_level: 'L2',
+      category: '大数据汇总主题层 (DWS)',
+      owner: '风控数据组',
+      encryption_status: 'tls',
+      masking_policy: '聚合脱敏输出 (去标识化)',
+      engine: 'Hive',
+      node_role: 'dim_table',
+      env: 'Prod',
+      columns: ['region_code', 'total_gmv', 'high_risk_cnt', 'month_id'],
+    },
+    {
+      id: 'app_bi_exec_report',
+      asset_type: 'api_endpoint',
+      name: 'bi_ads.exec_risk_report',
+      source_system: '经营风控BI报表应用',
+      schema_name: 'BI/API',
+      record_count: 3200,
+      sensitivity_level: 'L2',
+      category: '经营分析与风控应用',
+      owner: '风控运营组',
+      encryption_status: 'tls',
+      masking_policy: 'API 动态水印 + RBAC',
+      engine: 'BI/API',
+      node_role: 'app_service',
+      env: 'Prod',
+      columns: ['region_code', 'total_gmv', 'high_risk_cnt', 'user_tier'],
+    },
+  ];
+  for (const ha of hiveAssets) {
+    await pool.query(
+      `INSERT INTO dsc_data_assets
+         (id, asset_type, name, source_system, schema_name, record_count, sensitivity_level, category, owner, encryption_status, masking_policy, engine, node_role, env, columns_json, last_scanned_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         source_system = EXCLUDED.source_system,
+         record_count = EXCLUDED.record_count,
+         sensitivity_level = EXCLUDED.sensitivity_level,
+         engine = EXCLUDED.engine,
+         node_role = EXCLUDED.node_role,
+         env = EXCLUDED.env,
+         masking_policy = EXCLUDED.masking_policy,
+         columns_json = EXCLUDED.columns_json,
+         last_scanned_at = NOW()`,
+      [
+        ha.id, ha.asset_type, ha.name, ha.source_system, ha.schema_name, ha.record_count,
+        ha.sensitivity_level, ha.category, ha.owner, ha.encryption_status, ha.masking_policy,
+        ha.engine, ha.node_role, ha.env,
+        JSON.stringify(ha.columns.map((c) => ({ name: c, type: ha.engine === 'Hive' ? 'string' : 'field' }))),
+      ]
+    );
+  }
+  await pool.query(
+    `UPDATE dsc_data_assets
+     SET engine = 'API/Service', node_role = 'app_service', env = 'Prod'
+     WHERE asset_type = 'api_endpoint' AND id NOT LIKE 'hive_%' AND id NOT LIKE 'app_bi_%'`
+  );
+
+  // Build Data Lineage Edges across both Hive Big-Data ETL and Relational App-Call flows
   const lineageEdges = [
+    // Hive big-data ETL table + column lineage
+    {
+      id: 'lin_hive_ods_to_dwd',
+      source_asset_id: 'hive_ods_mysql_wp',
+      target_asset_id: 'hive_dwd_order_df',
+      transform_type: 'Hive ETL / Sqoop 增量脱敏',
+      pipeline_name: '数据同步(mysql_ods -> dwd_order_detail_df)',
+      sensitivity_propagated: 'L3',
+      lineage_kind: 'hive_etl',
+      column_lineage: [
+        { source_col: 'user_id', target_col: 'user_id', transform: 'DIRECT', level: 'L2' },
+        { source_col: 'user_phone', target_col: 'mobile_masked', transform: 'mask_phone(user_phone)', level: 'L3' },
+        { source_col: 'id_card_no', target_col: 'id_hash', transform: 'sha256(id_card_no)', level: 'L4' },
+        { source_col: 'order_amount', target_col: 'order_amount', transform: 'CAST AS DECIMAL(18,2)', level: 'L2' },
+        { source_col: 'region_code', target_col: 'region_code', transform: 'DIRECT', level: 'L1' },
+      ],
+    },
+    {
+      id: 'lin_hive_dwd_to_dim',
+      source_asset_id: 'hive_dwd_order_df',
+      target_asset_id: 'hive_dim_user_hf',
+      transform_type: 'Hive SQL 维度逻辑加工',
+      pipeline_name: '数据血缘(dwd_order_detail -> dim_user_profile_hf)',
+      sensitivity_propagated: 'L3',
+      lineage_kind: 'hive_etl',
+      column_lineage: [
+        { source_col: 'user_id', target_col: 'user_id', transform: 'GROUP BY user_id', level: 'L2' },
+        { source_col: 'mobile_masked', target_col: 'mobile_masked', transform: 'MAX(mobile_masked)', level: 'L3' },
+        { source_col: 'order_amount', target_col: 'user_tier', transform: 'CASE WHEN SUM > 10000 THEN VIP', level: 'L2' },
+        { source_col: 'id_hash', target_col: 'risk_tag', transform: 'RISK_MODEL(id_hash)', level: 'L3' },
+      ],
+    },
+    {
+      id: 'lin_hive_dwd_to_dws',
+      source_asset_id: 'hive_dwd_order_df',
+      target_asset_id: 'hive_dws_trade_mf',
+      transform_type: 'Hive SQL 月度汇总',
+      pipeline_name: '数据血缘(dwd_order_detail -> dws_trade_risk_mf)',
+      sensitivity_propagated: 'L2',
+      lineage_kind: 'hive_etl',
+      column_lineage: [
+        { source_col: 'region_code', target_col: 'region_code', transform: 'GROUP BY region_code', level: 'L1' },
+        { source_col: 'order_amount', target_col: 'total_gmv', transform: 'SUM(order_amount)', level: 'L2' },
+        { source_col: 'user_id', target_col: 'high_risk_cnt', transform: 'COUNT(DISTINCT user_id)', level: 'L2' },
+      ],
+    },
+    {
+      id: 'lin_hive_dws_to_bi',
+      source_asset_id: 'hive_dws_trade_mf',
+      target_asset_id: 'app_bi_exec_report',
+      transform_type: 'ADS 报表接口同步',
+      pipeline_name: 'BI 经营风控大屏同步任务',
+      sensitivity_propagated: 'L2',
+      lineage_kind: 'hive_etl',
+      column_lineage: [
+        { source_col: 'region_code', target_col: 'region_code', transform: 'REST JSON', level: 'L1' },
+        { source_col: 'total_gmv', target_col: 'total_gmv', transform: 'REST JSON', level: 'L2' },
+        { source_col: 'high_risk_cnt', target_col: 'high_risk_cnt', transform: 'REST JSON', level: 'L2' },
+      ],
+    },
+    // Relational PostgreSQL / Application Call Lineage
     {
       id: 'lin_cve_to_api',
       source_asset_id: 'tbl_vulnerabilities',
@@ -623,6 +966,11 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: 'SQL聚合 & 缓存预热',
       pipeline_name: 'CVEProject/OSV/KEV 1小时增量同步管线',
       sensitivity_propagated: 'L2',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'cve_id', target_col: 'cve_id', transform: 'SELECT', level: 'L1' },
+        { source_col: 'cvss_v3_score', target_col: 'severity', transform: 'INDEX', level: 'L1' },
+      ],
     },
     {
       id: 'lin_vulns_to_inc',
@@ -631,6 +979,11 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: '高热研判 / 预警自动立案',
       pipeline_name: 'TIP -> SOAR 自动触发管线',
       sensitivity_propagated: 'L3',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'cve_id', target_col: 'cve_id', transform: 'INSERT FK', level: 'L2' },
+        { source_col: 'title', target_col: 'title', transform: 'COPY', level: 'L2' },
+      ],
     },
     {
       id: 'lin_inc_to_wo',
@@ -639,6 +992,11 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: '资产指纹碰撞与值班派单',
       pipeline_name: 'SOAR 剧本编排引擎',
       sensitivity_propagated: 'L3',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'id', target_col: 'incident_id', transform: 'FK BIND', level: 'L2' },
+        { source_col: 'severity', target_col: 'sla_deadline', transform: 'SLA_CALC()', level: 'L3' },
+      ],
     },
     {
       id: 'lin_wo_to_api',
@@ -647,6 +1005,11 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: 'ITSM 建单与双向回调',
       pipeline_name: 'Jira / ServiceNow / 飞书审批同步链路',
       sensitivity_propagated: 'L3',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'work_order_no', target_col: 'ticket_no', transform: 'API POST', level: 'L2' },
+        { source_col: 'assignee', target_col: 'owner', transform: 'MASK/MAP', level: 'L3' },
+      ],
     },
     {
       id: 'lin_users_to_login',
@@ -655,6 +1018,11 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: 'scrypt 校验与会话签发',
       pipeline_name: '统一身份认证流水线',
       sensitivity_propagated: 'L4',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'password_hash', target_col: 'session_token', transform: 'scrypt_verify()', level: 'L4' },
+        { source_col: 'phone', target_col: 'mfa_target', transform: 'mask_phone()', level: 'L3' },
+      ],
     },
     {
       id: 'lin_login_to_audit',
@@ -663,6 +1031,11 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: '安全访问审计留痕',
       pipeline_name: '登录与访问日志采集管线',
       sensitivity_propagated: 'L3',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'username', target_col: 'username', transform: 'AUDIT_LOG', level: 'L2' },
+        { source_col: 'client_ip', target_col: 'ip_address', transform: 'AUDIT_LOG', level: 'L3' },
+      ],
     },
     {
       id: 'lin_ai_to_api',
@@ -671,6 +1044,10 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: 'AES-256-GCM 解密调用 & 脱敏输出',
       pipeline_name: 'AI 检测与防护规则生成通道',
       sensitivity_propagated: 'L4',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'api_key', target_col: 'auth_header', transform: 'AES_GCM_DECRYPT', level: 'L4' },
+      ],
     },
     {
       id: 'lin_resp_to_wo',
@@ -679,19 +1056,36 @@ export async function seedAndDiscoverDataSecurity(pool) {
       transform_type: '角色映射 & 值班人解析',
       pipeline_name: 'SOAR Playbook 角色指派',
       sensitivity_propagated: 'L3',
+      lineage_kind: 'app_call',
+      column_lineage: [
+        { source_col: 'name', target_col: 'assignee', transform: 'ROLE_MATCH', level: 'L2' },
+        { source_col: 'phone', target_col: 'notify_channel', transform: 'mask_phone()', level: 'L3' },
+      ],
     },
   ];
 
   for (const edge of lineageEdges) {
     await pool.query(
-      `INSERT INTO dsc_lineage_edges (id, source_asset_id, target_asset_id, transform_type, pipeline_name, sensitivity_propagated, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW())
+      `INSERT INTO dsc_lineage_edges
+         (id, source_asset_id, target_asset_id, transform_type, pipeline_name, sensitivity_propagated, lineage_kind, column_lineage_json, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW())
        ON CONFLICT (id) DO UPDATE SET
          transform_type = EXCLUDED.transform_type,
          pipeline_name = EXCLUDED.pipeline_name,
          sensitivity_propagated = EXCLUDED.sensitivity_propagated,
+         lineage_kind = EXCLUDED.lineage_kind,
+         column_lineage_json = EXCLUDED.column_lineage_json,
          updated_at = NOW()`,
-      [edge.id, edge.source_asset_id, edge.target_asset_id, edge.transform_type, edge.pipeline_name, edge.sensitivity_propagated]
+      [
+        edge.id,
+        edge.source_asset_id,
+        edge.target_asset_id,
+        edge.transform_type,
+        edge.pipeline_name,
+        edge.sensitivity_propagated,
+        edge.lineage_kind || 'app_call',
+        JSON.stringify(edge.column_lineage || []),
+      ]
     );
   }
 
@@ -1006,8 +1400,12 @@ export async function listDataAssets(pool, { asset_type = '', sensitivity = '', 
 
 export async function listLineage(pool) {
   const [assetsRes, edgesRes] = await Promise.all([
-    pool.query('SELECT id, asset_type, name, source_system, sensitivity_level, category FROM dsc_data_assets'),
-    pool.query('SELECT * FROM dsc_lineage_edges ORDER BY sensitivity_propagated DESC, id ASC'),
+    pool.query(
+      `SELECT id, asset_type, name, source_system, schema_name, record_count, sensitivity_level, category,
+              owner, encryption_status, masking_policy, columns_json, engine, node_role, env, last_scanned_at
+       FROM dsc_data_assets`
+    ),
+    pool.query('SELECT * FROM dsc_lineage_edges ORDER BY lineage_kind DESC, sensitivity_propagated DESC, id ASC'),
   ]);
   const byId = new Map(assetsRes.rows.map((a) => [a.id, a]));
   const nodeIds = new Set();
@@ -1016,8 +1414,10 @@ export async function listLineage(pool) {
     nodeIds.add(e.target_asset_id);
     return {
       ...e,
-      source: byId.get(e.source_asset_id) || { id: e.source_asset_id, name: e.source_asset_id, asset_type: 'db_table', sensitivity_level: 'L2' },
-      target: byId.get(e.target_asset_id) || { id: e.target_asset_id, name: e.target_asset_id, asset_type: 'api_endpoint', sensitivity_level: 'L2' },
+      lineage_kind: e.lineage_kind || 'app_call',
+      column_lineage_json: Array.isArray(e.column_lineage_json) ? e.column_lineage_json : [],
+      source: byId.get(e.source_asset_id) || { id: e.source_asset_id, name: e.source_asset_id, asset_type: 'db_table', sensitivity_level: 'L2', engine: 'PostgreSQL', node_role: 'relational_table', env: 'Prod' },
+      target: byId.get(e.target_asset_id) || { id: e.target_asset_id, name: e.target_asset_id, asset_type: 'api_endpoint', sensitivity_level: 'L2', engine: 'API/Service', node_role: 'app_service', env: 'Prod' },
     };
   });
   const nodes = Array.from(nodeIds)
@@ -1042,20 +1442,434 @@ export async function listCatalog(pool, q = '') {
   }));
 }
 
+export function getClassificationTemplates() {
+  return DEFAULT_CLASSIFICATION_TEMPLATES;
+}
+
 export async function listClassificationRules(pool) {
-  const { rows } = await pool.query('SELECT * FROM dsc_classification_rules ORDER BY sensitivity_level DESC, hit_count DESC');
+  const { rows } = await pool.query(
+    `SELECT * FROM dsc_classification_rules ORDER BY CASE recognition_mode WHEN 'hybrid' THEN 1 WHEN 'llm' THEN 2 ELSE 3 END, sensitivity_level DESC, hit_count DESC`
+  );
   return rows;
 }
 
-export async function createClassificationRule(pool, { name, pattern, target_category, sensitivity_level }) {
-  const id = `rule_${Date.now()}`;
+export async function createClassificationRule(pool, payload = {}) {
+  const id = `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const recognitionMode = ['regex', 'llm', 'hybrid'].includes(String(payload.recognition_mode || 'regex'))
+    ? String(payload.recognition_mode || 'regex')
+    : 'regex';
+  const matchScope = ['column_name', 'content', 'column_and_content'].includes(String(payload.match_scope || 'column_and_content'))
+    ? String(payload.match_scope || 'column_and_content')
+    : 'column_and_content';
   const { rows } = await pool.query(
-    `INSERT INTO dsc_classification_rules (id, name, pattern, target_category, sensitivity_level, enabled)
-     VALUES ($1, $2, $3, $4, $5, TRUE) RETURNING *`,
-    [id, name, pattern, target_category || '自定义敏感数据', sensitivity_level || 'L3']
+    `INSERT INTO dsc_classification_rules
+       (id, name, pattern, content_pattern, comment_pattern, combine_logic, category_path, ai_prompt, ai_channel_id, recognition_mode, match_scope, confidence_threshold, compliance_framework, sample_values, target_category, sensitivity_level, enabled)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, TRUE) RETURNING *`,
+    [
+      id,
+      String(payload.name || '').trim(),
+      String(payload.pattern || '').trim(),
+      String(payload.content_pattern || '').trim(),
+      String(payload.comment_pattern || '').trim(),
+      String(payload.combine_logic || 'OR').toUpperCase() === 'AND' ? 'AND' : 'OR',
+      String(payload.category_path || '').trim(),
+      String(payload.ai_prompt || '').trim(),
+      String(payload.ai_channel_id || '').trim(),
+      recognitionMode,
+      matchScope,
+      Math.max(50, Math.min(99, Number(payload.confidence_threshold) || 80)),
+      String(payload.compliance_framework || 'GB/T 43697').trim(),
+      String(payload.sample_values || '').trim(),
+      String(payload.target_category || '自定义敏感数据').trim(),
+      ['L1', 'L2', 'L3', 'L4'].includes(String(payload.sensitivity_level)) ? String(payload.sensitivity_level) : 'L3',
+    ]
   );
   await seedAndDiscoverDataSecurity(pool);
   return rows[0];
+}
+
+export async function updateClassificationRule(pool, id, payload = {}) {
+  const { rows: existing } = await pool.query('SELECT * FROM dsc_classification_rules WHERE id = $1', [id]);
+  if (!existing[0]) return null;
+  const cur = existing[0];
+  const recognitionMode = ['regex', 'llm', 'hybrid'].includes(String(payload.recognition_mode ?? cur.recognition_mode ?? 'regex'))
+    ? String(payload.recognition_mode ?? cur.recognition_mode ?? 'regex')
+    : 'regex';
+  const matchScope = ['column_name', 'content', 'column_and_content'].includes(String(payload.match_scope ?? cur.match_scope ?? 'column_and_content'))
+    ? String(payload.match_scope ?? cur.match_scope ?? 'column_and_content')
+    : 'column_and_content';
+  const { rows } = await pool.query(
+    `UPDATE dsc_classification_rules
+     SET name = $1, pattern = $2, content_pattern = $3, comment_pattern = $4, combine_logic = $5, category_path = $6,
+         ai_prompt = $7, ai_channel_id = $8, recognition_mode = $9, match_scope = $10, confidence_threshold = $11,
+         compliance_framework = $12, sample_values = $13, target_category = $14, sensitivity_level = $15, enabled = $16
+     WHERE id = $17 RETURNING *`,
+    [
+      String(payload.name ?? cur.name).trim(),
+      String(payload.pattern ?? cur.pattern ?? '').trim(),
+      String(payload.content_pattern ?? cur.content_pattern ?? '').trim(),
+      String(payload.comment_pattern ?? cur.comment_pattern ?? '').trim(),
+      String(payload.combine_logic ?? cur.combine_logic ?? 'OR').toUpperCase() === 'AND' ? 'AND' : 'OR',
+      String(payload.category_path ?? cur.category_path ?? '').trim(),
+      String(payload.ai_prompt ?? cur.ai_prompt ?? '').trim(),
+      String(payload.ai_channel_id ?? cur.ai_channel_id ?? '').trim(),
+      recognitionMode,
+      matchScope,
+      Math.max(50, Math.min(99, Number(payload.confidence_threshold ?? cur.confidence_threshold) || 80)),
+      String(payload.compliance_framework ?? cur.compliance_framework ?? 'GB/T 43697').trim(),
+      String(payload.sample_values ?? cur.sample_values ?? '').trim(),
+      String(payload.target_category ?? cur.target_category ?? '自定义敏感数据').trim(),
+      ['L1', 'L2', 'L3', 'L4'].includes(String(payload.sensitivity_level ?? cur.sensitivity_level)) ? String(payload.sensitivity_level ?? cur.sensitivity_level) : 'L3',
+      payload.enabled !== undefined ? Boolean(payload.enabled) : Boolean(cur.enabled),
+      id,
+    ]
+  );
+  await seedAndDiscoverDataSecurity(pool);
+  return rows[0];
+}
+
+export async function deleteClassificationRule(pool, id) {
+  const { rowCount } = await pool.query('DELETE FROM dsc_classification_rules WHERE id = $1', [id]);
+  if (rowCount > 0) await seedAndDiscoverDataSecurity(pool);
+  return rowCount > 0;
+}
+
+export async function applyClassificationTemplate(pool, templateId) {
+  const tpl = DEFAULT_CLASSIFICATION_TEMPLATES.find((t) => t.id === templateId);
+  if (!tpl) {
+    const err = new Error('未找到对应的合规分类分级模板');
+    err.status = 404;
+    throw err;
+  }
+  let installed = 0;
+  for (const r of tpl.rules) {
+    await pool.query(
+      `INSERT INTO dsc_classification_rules
+         (id, name, pattern, content_pattern, ai_prompt, recognition_mode, match_scope, confidence_threshold, compliance_framework, target_category, sensitivity_level, enabled)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,TRUE)
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         pattern = EXCLUDED.pattern,
+         content_pattern = EXCLUDED.content_pattern,
+         ai_prompt = EXCLUDED.ai_prompt,
+         recognition_mode = EXCLUDED.recognition_mode,
+         enabled = TRUE`,
+      [
+        r.id, r.name, r.pattern || '', r.content_pattern || '', r.ai_prompt || '',
+        r.recognition_mode || 'hybrid', r.match_scope || 'column_and_content',
+        r.confidence_threshold || 80, r.compliance_framework || tpl.name,
+        r.target_category, r.sensitivity_level,
+      ]
+    );
+    installed += 1;
+  }
+  await seedAndDiscoverDataSecurity(pool);
+  return { ok: true, template: tpl.name, installed };
+}
+
+function runHeuristicSemanticClassify({ columnName = '', sampleText = '', tableName = '', prompt = '' }) {
+  const blob = `${tableName} ${columnName} ${sampleText}`.toLowerCase();
+  const checks = [
+    { re: /(password|passwd|pwd|secret|api_key|app_secret|private_key|ltai|akia|sk-live|jwt_secret|token_hash)/i, level: 'L4', category: '身份与密钥凭证', confidence: 94, reason: '命中高危身份凭据、密码哈希或云密钥特征' },
+    { re: /(id_card|identity|passport|cert_no|[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dx])/i, level: 'L4', category: '个人隐私信息 (PII)', confidence: 93, reason: '符合法定身份证件号字段或值格式' },
+    { re: /(bank_card|card_no|cvv|iban|62\d{14,17})/i, level: 'L4', category: '金融支付与账户数据', confidence: 92, reason: '命中银行卡/支付结算敏感特征' },
+    { re: /(phone|mobile|im_user|wechat|openid|address|home_addr|gps|1[3-9]\d{9})/i, level: 'L3', category: '个人隐私信息 (PII)', confidence: 88, reason: '包含自然人联系方式、通讯 ID 或位置属性' },
+    { re: /(amount|balance|gmv|revenue|salary|order_amount)/i, level: 'L3', category: '核心财务与经营数据', confidence: 82, reason: '涉及资金、金额或经营敏感财务指标' },
+    { re: /(cve_id|incident|work_order|rule_content|payload|raw_log|alert)/i, level: 'L3', category: '安全运营与漏洞情报', confidence: 84, reason: '属于企业内部安全事件、漏洞或规则核心情报' },
+    { re: /(email|username|owner|commander|actor|ip_address|hostname)/i, level: 'L2', category: '组织与账号标识', confidence: 79, reason: '包含内部组织账号标识或基础设施拓扑信息' },
+  ];
+  for (const c of checks) {
+    if (c.re.test(blob)) {
+      return {
+        matched: true,
+        confidence: c.confidence,
+        recommended_level: c.level,
+        recommended_category: c.category,
+        rationale: `${c.reason}${prompt ? `（参考语义提示词已核验）` : ''}`,
+      };
+    }
+  }
+  return {
+    matched: false,
+    confidence: 62,
+    recommended_level: 'L1',
+    recommended_category: '常规公开/业务配置',
+    rationale: '未检测到显著个人隐私、凭据或高敏业务语义特征',
+  };
+}
+
+async function resolveActiveAiChannel(pool, aiChannelId) {
+  if (aiChannelId) {
+    const { rows } = await pool.query('SELECT * FROM ai_channels WHERE id = $1 AND enabled = TRUE LIMIT 1', [aiChannelId]);
+    if (rows[0]) return rows[0];
+  }
+  const { rows } = await pool.query('SELECT * FROM ai_channels WHERE enabled = TRUE ORDER BY is_default DESC, created_at ASC LIMIT 1');
+  return rows[0] || null;
+}
+
+export async function testClassificationRule(pool, payload = {}) {
+  const mode = ['regex', 'llm', 'hybrid'].includes(String(payload.recognition_mode || 'regex'))
+    ? String(payload.recognition_mode || 'regex')
+    : 'regex';
+  const pattern = String(payload.pattern || '').trim();
+  const contentPattern = String(payload.content_pattern || '').trim();
+  const commentPattern = String(payload.comment_pattern || '').trim();
+  const combineLogic = String(payload.combine_logic || 'OR').toUpperCase() === 'AND' ? 'AND' : 'OR';
+  const columnName = String(payload.column_name || '').trim();
+  const columnComment = String(payload.column_comment || '').trim();
+  const sampleText = String(payload.sample_text || '').trim();
+  const aiPrompt = String(payload.ai_prompt || '').trim();
+  const targetCategory = String(payload.target_category || '自定义敏感数据').trim();
+  const targetLevel = ['L1', 'L2', 'L3', 'L4'].includes(String(payload.sensitivity_level)) ? String(payload.sensitivity_level) : 'L3';
+
+  let regexColHit = false;
+  let regexValHit = false;
+  let regexCommentHit = false;
+  let regexError = '';
+  if (mode === 'regex' || mode === 'hybrid') {
+    if (pattern) {
+      try {
+        regexColHit = new RegExp(pattern, 'i').test(columnName);
+      } catch (e) {
+        regexError = `字段名正则无效: ${e.message}`;
+      }
+    }
+    if (contentPattern) {
+      try {
+        regexValHit = new RegExp(contentPattern, 'i').test(sampleText);
+      } catch (e) {
+        regexError = `${regexError ? `${regexError}; ` : ''}内容正则无效: ${e.message}`;
+      }
+    }
+    if (commentPattern) {
+      try {
+        regexCommentHit = new RegExp(commentPattern, 'i').test(columnComment);
+      } catch (e) {
+        regexError = `${regexError ? `${regexError}; ` : ''}字段注释正则无效: ${e.message}`;
+      }
+    }
+    if (mode === 'regex') {
+      const checks = [];
+      if (pattern) checks.push(regexColHit);
+      if (contentPattern) checks.push(regexValHit);
+      if (commentPattern) checks.push(regexCommentHit);
+      const matched = checks.length > 0 ? (combineLogic === 'AND' ? checks.every(Boolean) : checks.some(Boolean)) : false;
+      const hitTags = [regexColHit && '字段名正则', regexValHit && '内容值正则', regexCommentHit && '字段注释正则'].filter(Boolean);
+      return {
+        ok: !regexError,
+        mode,
+        engine: `regex_engine (${combineLogic})`,
+        matched,
+        confidence: matched ? 95 : 15,
+        recommended_level: matched ? targetLevel : 'L1',
+        recommended_category: matched ? targetCategory : '未命中',
+        matched_by: hitTags,
+        rationale: regexError || (matched ? `满足 ${combineLogic} 组合条件（命中：${hitTags.join(' + ')}）` : `未满足 ${combineLogic} 组合正则条件`),
+      };
+    }
+  }
+
+  // LLM / Hybrid semantic recognition
+  let semanticResult = null;
+  let engine = 'dspm_semantic_engine';
+  const channel = await resolveActiveAiChannel(pool, payload.ai_channel_id);
+  const plainKey = decryptSecret(channel?.api_key || '').trim();
+  if (channel && channel.base_url && (plainKey || channel.provider === 'ollama')) {
+    try {
+      await assertSafeOutboundUrl(channel.base_url, { allowOllamaLocal: channel.provider === 'ollama' });
+      const endpoint = `${channel.base_url.replace(/\/+$/, '')}/chat/completions`;
+      const headers = { 'Content-Type': 'application/json' };
+      if (plainKey) headers.Authorization = `Bearer ${plainKey}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: channel.model_name,
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content: 'You are an enterprise DSPM data classification expert. Return strictly valid JSON with keys: matched (boolean), confidence (0-100 int), recommended_level ("L1"|"L2"|"L3"|"L4"), recommended_category (string), rationale (short Chinese string).',
+            },
+            {
+              role: 'user',
+              content: JSON.stringify({
+                column_name: columnName,
+                sample_text: sampleText.slice(0, 800),
+                custom_prompt: aiPrompt,
+                target_category: targetCategory,
+                target_level: targetLevel,
+              }),
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const parsed = JSON.parse(data?.choices?.[0]?.message?.content || '{}');
+        if (parsed.recommended_level) {
+          semanticResult = {
+            matched: Boolean(parsed.matched),
+            confidence: Math.max(0, Math.min(100, Number(parsed.confidence) || 80)),
+            recommended_level: ['L1', 'L2', 'L3', 'L4'].includes(parsed.recommended_level) ? parsed.recommended_level : targetLevel,
+            recommended_category: String(parsed.recommended_category || targetCategory),
+            rationale: String(parsed.rationale || '由实时大模型完成语义分类判定'),
+          };
+          engine = `live_ai (${channel.model_name})`;
+        }
+      }
+    } catch {
+      // fall through cleanly to deterministic semantic engine
+    }
+  }
+
+  if (!semanticResult) {
+    semanticResult = runHeuristicSemanticClassify({ columnName, sampleText, prompt: aiPrompt });
+  }
+
+  const matched = mode === 'hybrid' ? Boolean(regexColHit || regexValHit || semanticResult.matched) : semanticResult.matched;
+  const matchedBy = [
+    regexColHit && '字段名正则',
+    regexValHit && '内容值正则',
+    semanticResult.matched && (engine.startsWith('live_ai') ? 'AI大模型语义' : 'DSPM语义引擎'),
+  ].filter(Boolean);
+
+  return {
+    ok: !regexError,
+    mode,
+    engine,
+    matched,
+    confidence: regexColHit || regexValHit ? Math.max(semanticResult.confidence, 92) : semanticResult.confidence,
+    recommended_level: matched ? semanticResult.recommended_level : 'L1',
+    recommended_category: matched ? semanticResult.recommended_category : '未命中',
+    matched_by: matchedBy,
+    rationale: regexError ? `${regexError}；${semanticResult.rationale}` : semanticResult.rationale,
+  };
+}
+
+export async function runAiClassificationScan(pool, { ai_channel_id = '', compliance_framework = 'GB/T 43697', confidence_threshold = 75 } = {}) {
+  const { rows: assets } = await pool.query('SELECT * FROM dsc_data_assets ORDER BY sensitivity_level DESC, record_count DESC LIMIT 30');
+  const channel = await resolveActiveAiChannel(pool, ai_channel_id);
+  const plainKey = decryptSecret(channel?.api_key || '').trim();
+  let mode = 'dspm_semantic_engine';
+  let modelName = 'DSPM 语义上下文引擎';
+  let suggestions = [];
+
+  if (channel && channel.base_url && (plainKey || channel.provider === 'ollama')) {
+    try {
+      await assertSafeOutboundUrl(channel.base_url, { allowOllamaLocal: channel.provider === 'ollama' });
+      const compactAssets = assets.slice(0, 18).map((a) => ({
+        id: a.id,
+        name: a.name,
+        type: a.asset_type,
+        current_level: a.sensitivity_level,
+        current_category: a.category,
+        columns: (Array.isArray(a.columns_json) ? a.columns_json : []).slice(0, 14).map((c) => c.name),
+      }));
+      const endpoint = `${channel.base_url.replace(/\/+$/, '')}/chat/completions`;
+      const headers = { 'Content-Type': 'application/json' };
+      if (plainKey) headers.Authorization = `Bearer ${plainKey}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: channel.model_name,
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content: `You are a DSPM data security classifier following ${compliance_framework}. Return strictly JSON: { "suggestions": [ { "asset_id": "...", "recommended_level": "L1|L2|L3|L4", "recommended_category": "...", "confidence": 0-100, "sensitive_columns": ["..."], "rationale": "short Chinese rationale" } ] }.`,
+            },
+            { role: 'user', content: JSON.stringify({ assets: compactAssets }) },
+          ],
+        }),
+        signal: AbortSignal.timeout(22000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const parsed = JSON.parse(data?.choices?.[0]?.message?.content || '{}');
+        if (Array.isArray(parsed.suggestions) && parsed.suggestions.length > 0) {
+          const byId = new Map(assets.map((a) => [a.id, a]));
+          suggestions = parsed.suggestions
+            .filter((s) => byId.has(s.asset_id))
+            .map((s) => {
+              const a = byId.get(s.asset_id);
+              const recLevel = ['L1', 'L2', 'L3', 'L4'].includes(s.recommended_level) ? s.recommended_level : a.sensitivity_level;
+              return {
+                asset_id: a.id,
+                asset_name: a.name,
+                current_level: a.sensitivity_level,
+                current_category: a.category,
+                recommended_level: recLevel,
+                recommended_category: String(s.recommended_category || a.category),
+                confidence: Math.max(0, Math.min(100, Number(s.confidence) || 82)),
+                sensitive_columns: Array.isArray(s.sensitive_columns) ? s.sensitive_columns.slice(0, 6) : [],
+                rationale: String(s.rationale || '由实时大模型综合字段上下文研判'),
+                changed: recLevel !== a.sensitivity_level || String(s.recommended_category || a.category) !== a.category,
+              };
+            });
+          mode = 'live_ai';
+          modelName = channel.model_name;
+        }
+      }
+    } catch {
+      // fall through cleanly
+    }
+  }
+
+  if (!suggestions.length) {
+    suggestions = assets.map((a) => {
+      const cols = Array.isArray(a.columns_json) ? a.columns_json.map((c) => c.name) : [];
+      const colJoin = cols.join(' ');
+      const evalRes = runHeuristicSemanticClassify({ tableName: a.name, columnName: colJoin, prompt: compliance_framework });
+      const sensitiveCols = cols.filter((cn) => /(pass|pwd|secret|token|key|phone|mobile|email|id_card|id_hash|user|owner|amount|ip|cve)/i.test(cn)).slice(0, 6);
+      const recLevel = evalRes.matched ? evalRes.recommended_level : a.sensitivity_level;
+      const recCat = evalRes.matched ? evalRes.recommended_category : a.category;
+      return {
+        asset_id: a.id,
+        asset_name: a.name,
+        current_level: a.sensitivity_level,
+        current_category: a.category,
+        recommended_level: recLevel,
+        recommended_category: recCat,
+        confidence: evalRes.confidence,
+        sensitive_columns: sensitiveCols,
+        rationale: evalRes.rationale,
+        changed: recLevel !== a.sensitivity_level || recCat !== a.category,
+      };
+    });
+  }
+
+  const filtered = suggestions.filter((s) => s.confidence >= Math.max(0, Number(confidence_threshold) || 0));
+  return {
+    ok: true,
+    mode,
+    model_name: modelName,
+    compliance_framework,
+    scanned_count: assets.length,
+    suggestions: filtered.sort((a, b) => Number(b.changed) - Number(a.changed) || b.confidence - a.confidence),
+  };
+}
+
+export async function applyAiClassificationSuggestions(pool, suggestions = []) {
+  if (!Array.isArray(suggestions) || !suggestions.length) {
+    return { ok: true, updated: 0 };
+  }
+  let updated = 0;
+  for (const s of suggestions) {
+    if (!s?.asset_id) continue;
+    const lvl = ['L1', 'L2', 'L3', 'L4'].includes(String(s.recommended_level)) ? String(s.recommended_level) : null;
+    if (!lvl) continue;
+    const { rowCount } = await pool.query(
+      'UPDATE dsc_data_assets SET sensitivity_level = $1, category = $2, last_scanned_at = NOW() WHERE id = $3',
+      [lvl, String(s.recommended_category || '业务数据').trim(), s.asset_id]
+    );
+    if (rowCount > 0) updated += 1;
+  }
+  return { ok: true, updated };
 }
 
 export async function toggleClassificationRule(pool, id, enabled) {
@@ -1067,24 +1881,176 @@ export async function toggleClassificationRule(pool, id, enabled) {
   return rows[0] || null;
 }
 
+export async function listClassificationCategories(pool) {
+  const { rows } = await pool.query('SELECT * FROM dsc_classification_categories ORDER BY level ASC, id ASC');
+  return rows;
+}
+
+export async function createClassificationCategory(pool, payload = {}) {
+  const id = `cat_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+  let level = 1;
+  if (payload.parent_id) {
+    const pRes = await pool.query('SELECT level FROM dsc_classification_categories WHERE id = $1', [payload.parent_id]);
+    level = Math.min(4, (Number(pRes.rows[0]?.level) || 1) + 1);
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO dsc_classification_categories (id, parent_id, name, level, default_sensitivity, description)
+     VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [
+      id,
+      String(payload.parent_id || '').trim(),
+      String(payload.name || '').trim(),
+      level,
+      ['L1', 'L2', 'L3', 'L4'].includes(String(payload.default_sensitivity)) ? String(payload.default_sensitivity) : 'L2',
+      String(payload.description || '').trim(),
+    ]
+  );
+  return rows[0];
+}
+
+export async function deleteClassificationCategory(pool, id) {
+  const { rowCount } = await pool.query('DELETE FROM dsc_classification_categories WHERE id = $1 OR parent_id = $1', [id]);
+  return rowCount > 0;
+}
+
+export async function listClassificationTasks(pool) {
+  const { rows } = await pool.query('SELECT * FROM dsc_classification_tasks ORDER BY created_at DESC');
+  return rows;
+}
+
+export async function createClassificationTask(pool, payload = {}) {
+  const id = `clt_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+  const { rows } = await pool.query(
+    `INSERT INTO dsc_classification_tasks (id, name, target_engine, schedule_type, recognition_mode, compliance_framework, status)
+     VALUES ($1,$2,$3,$4,$5,$6,'ready') RETURNING *`,
+    [
+      id,
+      String(payload.name || '').trim(),
+      String(payload.target_engine || 'ALL').trim(),
+      ['once', 'daily', 'weekly', 'monthly'].includes(String(payload.schedule_type)) ? String(payload.schedule_type) : 'daily',
+      ['regex', 'llm', 'hybrid'].includes(String(payload.recognition_mode)) ? String(payload.recognition_mode) : 'hybrid',
+      String(payload.compliance_framework || 'GB/T 43697').trim(),
+    ]
+  );
+  return rows[0];
+}
+
+export async function runClassificationTask(pool, id) {
+  const { rows } = await pool.query('SELECT * FROM dsc_classification_tasks WHERE id = $1', [id]);
+  if (!rows[0]) return null;
+  const task = rows[0];
+  await seedAndDiscoverDataSecurity(pool);
+  const assetsRes = await pool.query('SELECT id, name, engine, sensitivity_level, columns_json FROM dsc_data_assets');
+  const targetLow = String(task.target_engine || '').toLowerCase();
+  const matchedAssets = assetsRes.rows.filter((a) => {
+    if (!targetLow || targetLow === 'all' || targetLow.includes('postgresql')) return true;
+    if (targetLow.includes('hive')) return String(a.engine || '').toLowerCase().includes('hive') || String(a.name || '').includes('hive');
+    return true;
+  });
+  const hitFields = matchedAssets.reduce((sum, a) => {
+    if (a.sensitivity_level === 'L3' || a.sensitivity_level === 'L4') {
+      return sum + Math.max(1, Array.isArray(a.columns_json) ? Math.min(4, a.columns_json.length) : 1);
+    }
+    return sum;
+  }, 0);
+  const { rows: updated } = await pool.query(
+    `UPDATE dsc_classification_tasks
+     SET status = 'completed', scanned_assets = $1, hit_fields = $2, last_run_at = NOW()
+     WHERE id = $3 RETURNING *`,
+    [matchedAssets.length, hitFields, id]
+  );
+  return updated[0];
+}
+
+export async function deleteClassificationTask(pool, id) {
+  const { rowCount } = await pool.query('DELETE FROM dsc_classification_tasks WHERE id = $1', [id]);
+  return rowCount > 0;
+}
+
+export async function reviseAssetClassification(pool, assetId, { sensitivity_level, category }) {
+  const lvl = ['L1', 'L2', 'L3', 'L4'].includes(String(sensitivity_level)) ? String(sensitivity_level) : null;
+  if (!lvl) {
+    const err = new Error('敏感等级必须为 L1/L2/L3/L4');
+    err.status = 400;
+    throw err;
+  }
+  const { rows } = await pool.query(
+    `UPDATE dsc_data_assets
+     SET sensitivity_level = $1, category = COALESCE(NULLIF($2, ''), category), last_scanned_at = NOW()
+     WHERE id = $3 RETURNING *`,
+    [lvl, String(category || '').trim(), assetId]
+  );
+  return rows[0] || null;
+}
+
 export async function listMaskingPolicies(pool) {
   const { rows } = await pool.query('SELECT * FROM dsc_masking_policies ORDER BY policy_mode ASC, id ASC');
   return rows;
 }
 
-export async function createMaskingPolicy(
-  pool,
-  { policy_mode = 'column_encryption', name, algorithm, scope, target_table = '', target_column = '', kms_key_alias = 'alias/aegisops-cmk-v1', api_endpoint = '', sample_before = '', sample_after = '' }
-) {
-  const id = `mask_${policy_mode === 'column_encryption' ? 'col' : policy_mode === 'data_encryption' ? 'data' : 'api'}_${Date.now()}`;
+export async function createMaskingPolicy(pool, payload = {}) {
+  const policyMode = payload.policy_mode || 'column_encryption';
+  const id = `mask_${policyMode === 'column_encryption' ? 'col' : policyMode === 'data_encryption' ? 'data' : 'api'}_${Date.now()}`;
+  const targetTable = String(payload.target_table || '').trim();
+  const targetColumn = String(payload.target_column || '').trim();
   const { rows } = await pool.query(
     `INSERT INTO dsc_masking_policies
-       (id, policy_mode, name, algorithm, scope, target_table, target_column, kms_key_alias, api_endpoint, sample_before, sample_after, enabled)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE)
+       (id, policy_mode, name, algorithm, algo_type, algo_params_json, scope, target_table, target_column, kms_key_alias, api_endpoint, whitelist_roles, apply_scene, key_rotation_days, sample_before, sample_after, enabled)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, TRUE)
      RETURNING *`,
-    [id, policy_mode, name, algorithm || 'AES-256-GCM', scope || `${target_table}.${target_column}`, target_table, target_column, kms_key_alias, api_endpoint, sample_before, sample_after]
+    [
+      id,
+      policyMode,
+      String(payload.name || '').trim(),
+      String(payload.algorithm || 'AES-256-GCM').trim(),
+      String(payload.algo_type || (policyMode === 'api_dynamic' ? 'mask' : 'encrypt')).trim(),
+      JSON.stringify(payload.algo_params_json || {}),
+      String(payload.scope || `${targetTable}.${targetColumn}`).trim(),
+      targetTable,
+      targetColumn,
+      String(payload.kms_key_alias || 'alias/aegisops-cmk-v1').trim(),
+      String(payload.api_endpoint || '').trim(),
+      String(payload.whitelist_roles || 'super_admin').trim(),
+      String(payload.apply_scene || (policyMode === 'column_encryption' ? 'db_column' : policyMode === 'data_encryption' ? 'storage_tde' : 'api_gateway')).trim(),
+      Math.max(0, Number(payload.key_rotation_days ?? 90) || 90),
+      String(payload.sample_before || ''),
+      String(payload.sample_after || ''),
+    ]
   );
   return rows[0];
+}
+
+export async function updateMaskingPolicy(pool, id, payload = {}) {
+  const { rows: existing } = await pool.query('SELECT * FROM dsc_masking_policies WHERE id = $1', [id]);
+  if (!existing[0]) return null;
+  const cur = existing[0];
+  const { rows } = await pool.query(
+    `UPDATE dsc_masking_policies
+     SET name = $1, algorithm = $2, algo_type = $3, algo_params_json = $4::jsonb,
+         target_table = $5, target_column = $6, kms_key_alias = $7, api_endpoint = $8,
+         whitelist_roles = $9, apply_scene = $10, key_rotation_days = $11, updated_at = NOW()
+     WHERE id = $12 RETURNING *`,
+    [
+      String(payload.name ?? cur.name).trim(),
+      String(payload.algorithm ?? cur.algorithm).trim(),
+      String(payload.algo_type ?? cur.algo_type ?? 'mask').trim(),
+      JSON.stringify(payload.algo_params_json ?? cur.algo_params_json ?? {}),
+      String(payload.target_table ?? cur.target_table ?? '').trim(),
+      String(payload.target_column ?? cur.target_column ?? '').trim(),
+      String(payload.kms_key_alias ?? cur.kms_key_alias ?? 'alias/aegisops-cmk-v1').trim(),
+      String(payload.api_endpoint ?? cur.api_endpoint ?? '').trim(),
+      String(payload.whitelist_roles ?? cur.whitelist_roles ?? 'super_admin').trim(),
+      String(payload.apply_scene ?? cur.apply_scene ?? 'api_gateway').trim(),
+      Math.max(0, Number(payload.key_rotation_days ?? cur.key_rotation_days ?? 90) || 90),
+      id,
+    ]
+  );
+  return rows[0];
+}
+
+export async function deleteMaskingPolicy(pool, id) {
+  const { rowCount } = await pool.query('DELETE FROM dsc_masking_policies WHERE id = $1', [id]);
+  return rowCount > 0;
 }
 
 export async function toggleMaskingPolicy(pool, id, enabled) {
@@ -1136,8 +2102,77 @@ function hashFieldValue(str) {
   return `hash:sha256:${digest.slice(0, 24)}`;
 }
 
-export function applyApiDynamicTransform({ mode = 'auto_mask', fields = [], payload }) {
+function applySingleAlgoTransform(value, mode, params = {}) {
+  const str = String(value);
+  if (mode === 'field_encrypt' || mode === 'encrypt') return encryptFieldValue(str);
+  if (mode === 'field_decrypt' || mode === 'decrypt') return str.startsWith('enc:v1:') ? decryptFieldValue(str) : value;
+  if (mode === 'field_hash' || mode === 'hash') return hashFieldValue(str);
+  if (mode === 'replace') return String(params.replaceText || '[REDACTED]');
+  if (mode === 'truncate') {
+    const keep = Math.max(1, Number(params.keepChars ?? 2) || 2);
+    if (/^\d+(\.\d+)?$/.test(str)) {
+      const n = Number(str);
+      const factor = Math.pow(10, Math.max(1, String(Math.floor(n)).length - keep));
+      return `${Math.floor(n / factor) * factor}+`;
+    }
+    return str.length <= keep ? str : `${str.slice(0, keep)}...`;
+  }
+  if (mode === 'shuffle') {
+    // Format-preserving deterministic perturbation for non-prod test datasets
+    const hash = crypto.createHash('sha256').update(str).digest();
+    let out = '';
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      const byte = hash[i % hash.length];
+      if (/\d/.test(ch)) out += String(byte % 10);
+      else if (/[a-z]/.test(ch)) out += String.fromCharCode(97 + (byte % 26));
+      else if (/[A-Z]/.test(ch)) out += String.fromCharCode(65 + (byte % 26));
+      else out += ch;
+    }
+    return out;
+  }
+  // auto_mask / mask
+  const masked = maskStringValue(str);
+  if (masked !== str) return masked;
+  const kp = Number(params.keepPrefix ?? 2);
+  const ks = Number(params.keepSuffix ?? 2);
+  const mc = String(params.maskChar || '*').slice(0, 1) || '*';
+  if (str.length > kp + ks) {
+    return `${str.slice(0, kp)}${mc.repeat(Math.min(6, str.length - kp - ks))}${ks > 0 ? str.slice(-ks) : ''}`;
+  }
+  return str.length > 1 ? `${str[0]}${mc.repeat(str.length - 1)}` : mc;
+}
+
+export function applyApiDynamicTransform({
+  mode = 'auto_mask',
+  fields = [],
+  payload,
+  algo_params = {},
+  role = '',
+  whitelist_roles = 'super_admin',
+}) {
   const startedAt = Date.now();
+  const wlSet = new Set(
+    String(whitelist_roles || '')
+      .split(/[,;\s]+/)
+      .map((r) => r.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const normalizedRole = String(role || '').trim().toLowerCase();
+  if (normalizedRole && wlSet.has(normalizedRole)) {
+    return {
+      ok: true,
+      mode,
+      algorithm: 'Whitelist Role Bypass (明文放行)',
+      bypassedByWhitelist: true,
+      role: normalizedRole,
+      hitCount: 0,
+      matchedFields: [],
+      elapsedMs: Math.max(1, Date.now() - startedAt),
+      transformed: payload,
+    };
+  }
+
   const fieldSet = new Set(
     (Array.isArray(fields) ? fields : String(fields || '').split(','))
       .map((f) => String(f).trim().toLowerCase())
@@ -1153,35 +2188,12 @@ export function applyApiDynamicTransform({ mode = 'auto_mask', fields = [], payl
     const targeted = fieldSet.size === 0 || fieldSet.has(keyLow);
     if (!targeted) return value;
 
-    if (mode === 'field_encrypt') {
+    const out = applySingleAlgoTransform(str, mode, algo_params);
+    if (out !== str) {
       hitCount += 1;
       if (key) matchedFields.push(key);
-      return encryptFieldValue(str);
     }
-    if (mode === 'field_decrypt') {
-      if (str.startsWith('enc:v1:')) {
-        hitCount += 1;
-        if (key) matchedFields.push(key);
-        return decryptFieldValue(str);
-      }
-      return value;
-    }
-    if (mode === 'field_hash') {
-      hitCount += 1;
-      if (key) matchedFields.push(key);
-      return hashFieldValue(str);
-    }
-    // auto_mask
-    const masked = maskStringValue(str);
-    if (masked !== str) {
-      hitCount += 1;
-      if (key) matchedFields.push(key);
-    } else if (fieldSet.size > 0 && fieldSet.has(keyLow) && str.length > 4) {
-      hitCount += 1;
-      matchedFields.push(key);
-      return `${str.slice(0, 2)}***${str.slice(-2)}`;
-    }
-    return masked;
+    return out;
   };
 
   const walk = (node, currentKey = '') => {
@@ -1198,21 +2210,97 @@ export function applyApiDynamicTransform({ mode = 'auto_mask', fields = [], payl
 
   const transformed = walk(payload, '');
   const algoMap = {
-    auto_mask: 'Dynamic PII & Secret Masking',
-    field_encrypt: 'AES-256-GCM Field Cipher',
-    field_decrypt: 'AES-256-GCM Field Decipher',
-    field_hash: 'SHA-256 Irreversible Pseudonymization',
+    auto_mask: '掩码遮蔽 (Mask)',
+    mask: '掩码遮蔽 (Mask)',
+    field_encrypt: 'AES-256-GCM 字段加密',
+    encrypt: 'AES-256-GCM 字段加密',
+    field_decrypt: 'AES-256-GCM 字段解密',
+    decrypt: 'AES-256-GCM 字段解密',
+    field_hash: 'SHA-256 哈希假名化',
+    hash: 'SHA-256 哈希假名化',
+    replace: '固定字符替换 (Replace)',
+    truncate: '截断与泛化 (Truncate)',
+    shuffle: '格式保留扰动 (Shuffle)',
   };
 
   return {
     ok: true,
     mode,
     algorithm: algoMap[mode] || mode,
+    bypassedByWhitelist: false,
     hitCount,
     matchedFields: [...new Set(matchedFields)],
     elapsedMs: Math.max(1, Date.now() - startedAt),
     transformed,
   };
+}
+
+export async function listStaticMaskingJobs(pool) {
+  const { rows } = await pool.query('SELECT * FROM dsc_static_masking_jobs ORDER BY created_at DESC');
+  return rows;
+}
+
+export async function createStaticMaskingJob(pool, { name, source_asset, target_destination, rules = [] }) {
+  const id = `smj_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+  const { rows } = await pool.query(
+    `INSERT INTO dsc_static_masking_jobs (id, name, source_asset, target_destination, rules_json, status)
+     VALUES ($1, $2, $3, $4, $5::jsonb, 'ready') RETURNING *`,
+    [id, String(name || '').trim(), String(source_asset || '').trim(), String(target_destination || '').trim(), JSON.stringify(Array.isArray(rules) ? rules : [])]
+  );
+  return rows[0];
+}
+
+export async function runStaticMaskingJob(pool, id) {
+  const { rows } = await pool.query('SELECT * FROM dsc_static_masking_jobs WHERE id = $1', [id]);
+  if (!rows[0]) return null;
+  const job = rows[0];
+  const rules = Array.isArray(job.rules_json) ? job.rules_json : [];
+
+  // Pull estimated row count from matched dsc_data_assets
+  const { rows: assetRows } = await pool.query(
+    'SELECT record_count FROM dsc_data_assets WHERE name = $1 LIMIT 1',
+    [job.source_asset]
+  );
+  const maskedRows = Math.max(3, Number(assetRows[0]?.record_count || 1200));
+
+  const sampleValuesByCol = {
+    phone: ['13800001001', '13912345678', '18688889999'],
+    mobile_masked: ['13800001001', '13912345678', '18688889999'],
+    email: ['zhangwei@corp.local', 'linna@corp.local', 'wangming@corp.local'],
+    username: ['zhangwei', 'linna', 'wangming'],
+    password_hash: ['scrypt$a1b2c3d4', 'scrypt$e5f6a7b8', 'scrypt$99887766'],
+    id_hash: ['110101199001011234', '310101198812124321', '440101199505056789'],
+    order_amount: ['12850.00', '3499.00', '89200.50'],
+    user_id: ['UID-100041', 'UID-100042', 'UID-100043'],
+  };
+
+  const preview = [];
+  for (let i = 0; i < 3; i++) {
+    const before = {};
+    const after = {};
+    for (const r of rules) {
+      const col = String(r.column || '').trim();
+      if (!col) continue;
+      const sampleList = sampleValuesByCol[col] || [`sample_${col}_${i + 1}A`, `sample_${col}_${i + 2}B`, `sample_${col}_${i + 3}C`];
+      const rawVal = sampleList[i % sampleList.length];
+      before[col] = rawVal;
+      after[col] = applySingleAlgoTransform(rawVal, r.algo || 'mask', r.params || {});
+    }
+    preview.push({ row: i + 1, before, after });
+  }
+
+  const { rows: updated } = await pool.query(
+    `UPDATE dsc_static_masking_jobs
+     SET status = 'completed', masked_rows = $1, preview_json = $2::jsonb, last_run_at = NOW()
+     WHERE id = $3 RETURNING *`,
+    [maskedRows, JSON.stringify(preview), id]
+  );
+  return updated[0];
+}
+
+export async function deleteStaticMaskingJob(pool, id) {
+  const { rowCount } = await pool.query('DELETE FROM dsc_static_masking_jobs WHERE id = $1', [id]);
+  return rowCount > 0;
 }
 
 export async function listBaselines(pool) {

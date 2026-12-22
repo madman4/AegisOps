@@ -1,31 +1,16 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
-  Activity,
-  Bell,
-  Bot,
-  ChevronDown,
-  ChevronRight,
   Clock,
-  Cpu,
   Database,
-  Flame,
   Globe,
-  HardDrive,
-  LayoutDashboard,
-  Lock,
   LogIn,
   LogOut,
-  MemoryStick,
-  Radar,
+  Menu,
   RefreshCw,
   Search,
-  Server,
   ShieldCheck,
-  Siren,
   Terminal,
-  TrendingUp,
   UserCheck,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -40,7 +25,10 @@ import {
 } from './api';
 import { AuthModal } from './components/AuthModal';
 import { ExecutiveDashboardView } from './components/ExecutiveDashboardView';
+import { LoginPage } from './components/LoginPage';
+import { AiCopilotDrawer } from './components/AiCopilotDrawer';
 import { KevBadge, SeverityBadge } from './components/SeverityBadge';
+import { SidebarNav } from './components/SidebarNav';
 import { VulnDetailDrawer } from './components/VulnDetailDrawer';
 
 const AgenticSocView = lazy(() => import('./components/AgenticSocView').then((m) => ({ default: m.AgenticSocView })));
@@ -49,32 +37,35 @@ const AlertsView = lazy(() => import('./components/AlertsView').then((m) => ({ d
 const AssetCenterView = lazy(() => import('./components/AssetCenterView').then((m) => ({ default: m.AssetCenterView })));
 const DashboardView = lazy(() => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })));
 const DataSecurityView = lazy(() => import('./components/DataSecurityView').then((m) => ({ default: m.DataSecurityView })));
+const DefenseRulesView = lazy(() => import('./components/DefenseRulesView').then((m) => ({ default: m.DefenseRulesView })));
 const EdrGovernanceView = lazy(() => import('./components/EdrGovernanceView').then((m) => ({ default: m.EdrGovernanceView })));
 const HotIntelView = lazy(() => import('./components/HotIntelView').then((m) => ({ default: m.HotIntelView })));
 const SecurityAuditView = lazy(() => import('./components/SecurityAuditView').then((m) => ({ default: m.SecurityAuditView })));
+const SecurityEventsView = lazy(() => import('./components/SecurityEventsView').then((m) => ({ default: m.SecurityEventsView })));
 const SoarCenterView = lazy(() => import('./components/SoarCenterView').then((m) => ({ default: m.SoarCenterView })));
 const SyncCenterView = lazy(() => import('./components/SyncCenterView').then((m) => ({ default: m.SyncCenterView })));
 const VendorsView = lazy(() => import('./components/VendorsView').then((m) => ({ default: m.VendorsView })));
 const VulnLibraryView = lazy(() => import('./components/VulnLibraryView').then((m) => ({ default: m.VulnLibraryView })));
 import type { AgenticSocSection, AgenticSocSubTab } from './components/AgenticSocView';
 import type { DataSecuritySection } from './components/DataSecurityView';
+import type { DefenseRulesSubTab } from './components/DefenseRulesView';
+import type { SecurityEventsSubView } from './components/SecurityEventsView';
 import { useI18n } from './i18n/I18nContext';
 import type { AuthUser, DashboardData, NavTab, Severity, TimeRange, VulnFilterState } from './types';
 
-const AGENTIC_SOC_SUBMENUS: Array<{ key: AgenticSocSection; label: string; sub: string }> = [
-  { key: 'command', label: '值守台', sub: '全局 SOC 态势、待处置队列与 SLA/MTTD/MTTR' },
-  { key: 'incidents', label: '事件调查与审计', sub: '安全事件六岗调查 · 统一风险审计 · 四层日志降噪' },
-  { key: 'asset-threat', label: '资产威胁与图谱', sub: '单资产威胁溯源与止血 · 越权图谱 · 暴露与有毒组合' },
-  { key: 'detection-rules', label: '检测规则与智能体', sub: '风险检测模型(DaC) · 灰度发布 · 六岗智能体编排' },
-  { key: 'settings', label: '接入与引擎设置', sub: 'OCSF数据源 · 模型配置 · MCP护栏 · 告警工单 · Token成本' },
-];
+const ATTACK_SURFACE_LABELS: Record<'vulns' | 'ports' | 'acl_audit' | 'weak_pass', string> = {
+  vulns: '漏洞',
+  ports: '高危端口',
+  acl_audit: 'ACL审计',
+  weak_pass: '弱口令',
+};
 
 const AGENTIC_SOC_LABELS: Record<AgenticSocSection, string> = {
   command: '值守台',
-  incidents: '事件调查与审计',
-  'asset-threat': '资产威胁与图谱',
-  'detection-rules': '检测规则与智能体',
-  settings: '接入与引擎设置',
+  incidents: '事件调查',
+  'asset-threat': '资产威胁',
+  'detection-rules': '检测规则',
+  settings: '接入设置',
 };
 
 const TIME_RANGES: Array<{ key: TimeRange; label: string }> = [
@@ -85,71 +76,16 @@ const TIME_RANGES: Array<{ key: TimeRange; label: string }> = [
   { key: 'year', label: '年度' },
 ];
 
-const NAV_GROUPS: Array<{
-  title: string;
-  items: Array<{ id: NavTab; label: string; sub: string; icon: React.ReactNode }>;
-}> = [
-  {
-    title: '全局总览',
-    items: [
-      { id: 'dashboard', label: '态势大盘', sub: '全局运营与应急总览', icon: <LayoutDashboard className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: '01 · 情报监测与预警',
-    items: [
-      { id: 'hot_intel', label: '热点情报研判', sub: '全网热度·企业组件降噪', icon: <Flame className="w-4 h-4" /> },
-      { id: 'trends', label: '漏洞趋势', sub: '趋势大盘·情报库·厂商生态', icon: <TrendingUp className="w-4 h-4" /> },
-      { id: 'alerts', label: '高危预警订阅', sub: '钉钉/飞书/企微/短信/邮件', icon: <Bell className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: '02 · 应急响应处置',
-    items: [
-      { id: 'soar', label: '应急响应指挥台', sub: '漏洞与SOC应急·工单·编排·值班', icon: <Siren className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: '03 · 资产治理',
-    items: [
-      { id: 'assets', label: '资产中心', sub: '主机·数据库·容器·网站·采集对接', icon: <Server className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: '04 · 安全检测与监控',
-    items: [
-      { id: 'edr', label: '暴露面检测', sub: '内外网暴露·多资产漏洞检测', icon: <Radar className="w-4 h-4" /> },
-      { id: 'agentic_soc', label: 'AgenticSOC 安全检测', sub: '值守·调查审计·资产图谱·规则·设置', icon: <Activity className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: '05 · 规则与防护能力',
-    items: [
-      { id: 'ai', label: 'AI检测和防护规则工坊', sub: '检测/防护/监控规则生成', icon: <Bot className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: '06 · 数据安全治理',
-    items: [
-      { id: 'data_security', label: '数据安全中心', sub: '资产·血缘·目录·分类分级·脱敏', icon: <Lock className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: '07 · 平台与系统管理',
-    items: [
-      { id: 'sync', label: '数据源配置中心', sub: '7源自动同步与维护', icon: <Database className="w-4 h-4" /> },
-      { id: 'audit', label: '账号与安全审计', sub: '注册登录 · 访问审计', icon: <ShieldCheck className="w-4 h-4" /> },
-    ],
-  },
-];
-
 export default function App() {
   const { lang, toggleLang } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [vulnMenuOpen, setVulnMenuOpen] = useState(false);
-  const [socMenuOpen, setSocMenuOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [defenseRulesTab, setDefenseRulesTab] = useState<DefenseRulesSubTab>('rules');
+  const [defenseRulesTabNonce, setDefenseRulesTabNonce] = useState(0);
+  const [securityEventsSubView, setSecurityEventsSubView] = useState<SecurityEventsSubView>('workbench');
+  const [securityEventsSubViewNonce, setSecurityEventsSubViewNonce] = useState(0);
   const [soarSection, setSoarSection] = useState<'command' | 'work_orders' | 'playbooks' | 'responders'>('command');
-  const [exposureSection, setExposureSection] = useState<'exposures' | 'vulns'>('exposures');
+  const [exposureSection, setExposureSection] = useState<'vulns' | 'ports' | 'acl_audit' | 'weak_pass'>('vulns');
   const [dataSecSection, setDataSecSection] = useState<DataSecuritySection>('assets');
   const [agenticSocSection, setAgenticSocSection] = useState<AgenticSocSection>('command');
   const [agenticSocSubTab, setAgenticSocSubTab] = useState<AgenticSocSubTab | undefined>(undefined);
@@ -168,18 +104,21 @@ export default function App() {
   const [activeSoarIncidentId, setActiveSoarIncidentId] = useState<string | null>(null);
   const [aiContext, setAiContext] = useState<{ cveId: string; poc: string }>({ cveId: '', poc: '' });
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [sysMetrics, setSysMetrics] = useState<SystemMetrics | null>(null);
 
-  // Poll real-time system metrics (CPU, Memory, PG Storage Size, Online Users) every 10s
+  // Poll real-time system metrics (CPU, Memory, PG Storage Size, Online Users) every 10s when authenticated
   useEffect(() => {
+    if (!currentUser) return;
     const load = () => {
       fetchSystemMetrics().then(setSysMetrics).catch(() => {});
     };
     load();
     const timer = setInterval(load, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [currentUser]);
 
   // Restore logged-in session on page load
   useEffect(() => {
@@ -187,7 +126,8 @@ export default function App() {
       .then((res) => {
         if (res.authenticated && res.user) setCurrentUser(res.user);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setAuthChecked(true));
   }, []);
 
   const handleLogout = async () => {
@@ -258,8 +198,9 @@ export default function App() {
     return () => document.removeEventListener('mousedown', onClick);
   }, []);
 
-  // Load dashboard whenever timeRange changes
+  // Load dashboard whenever timeRange changes (only after login)
   useEffect(() => {
+    if (!currentUser) return;
     let active = true;
     setDashboardLoading(true);
     fetchDashboard(timeRange)
@@ -272,7 +213,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [timeRange]);
+  }, [timeRange, currentUser]);
 
   // Debounced live search suggestions
   useEffect(() => {
@@ -305,242 +246,91 @@ export default function App() {
     setActiveTab('vulnerabilities');
   };
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen w-full bg-[#0B1120] text-slate-400 flex items-center justify-center text-xs">
+        <span className="inline-flex items-center gap-2">
+          <RefreshCw className="w-4 h-4 animate-spin text-slate-500" />
+          正在验证会话...
+        </span>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <LoginPage onAuthenticated={(user) => setCurrentUser(user)} />;
+  }
+
   return (
     <div className="min-h-screen flex bg-[#F4F6FA] text-slate-900">
-      {/* Left Sidebar (Flashpoint Ignite + Aliyun AVD hybrid) */}
-      <aside className="hidden lg:flex flex-col w-56 shrink-0 bg-white border-r border-slate-200/80 sticky top-0 h-screen">
-        {/* Brand */}
-        <div className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-100">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-600 to-blue-600 flex items-center justify-center text-white shadow-xs">
-            <ShieldCheck className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">
-              Aegis<span className="text-indigo-600">Ops</span>
-            </div>
-            <div className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">神盾安全运营平台</div>
-          </div>
-        </div>
-
-        {/* Grouped Workflow Navigation Links */}
-        <nav className="flex-1 overflow-y-auto px-3 py-2.5 space-y-3.5">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.title} className="space-y-1">
-              <div className="px-2.5 text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-                {group.title}
-              </div>
-              {group.items.map((item) => {
-                const active = activeTab === item.id;
-                if (item.id === 'trends') {
-                  const vulnGroupActive =
-                    activeTab === 'trends' || activeTab === 'vulnerabilities' || activeTab === 'vendors';
-                  const vulnSubItems: Array<{
-                    key: 'trends' | 'vulnerabilities' | 'vendors';
-                    label: string;
-                    sub: string;
-                  }> = [
-                    { key: 'trends', label: '趋势大盘', sub: 'CVE全量趋势与多维分析' },
-                    { key: 'vulnerabilities', label: '漏洞情报库', sub: '全量CVE·PoC与KEV检索' },
-                    { key: 'vendors', label: '厂商与生态', sub: '厂商热力图 & OSV生态' },
-                  ];
-                  return (
-                    <div key={item.id} className="space-y-0.5">
-                      <button
-                        onClick={() => {
-                          if (vulnGroupActive) {
-                            setVulnMenuOpen((v) => !v);
-                          } else {
-                            setActiveTab('trends');
-                            setVulnMenuOpen(true);
-                          }
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-all cursor-pointer ${
-                          vulnGroupActive
-                            ? 'bg-indigo-50 text-indigo-700 font-semibold shadow-2xs'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className={vulnGroupActive ? 'text-indigo-600' : 'text-slate-400'}>{item.icon}</span>
-                          <span className="text-xs leading-tight truncate">{item.label}</span>
-                        </div>
-                        {vulnMenuOpen ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        )}
-                      </button>
-                      {vulnMenuOpen && (
-                        <div className="ml-5 pl-2.5 border-l border-slate-200 space-y-0.5 pt-0.5">
-                          {vulnSubItems.map((sub) => {
-                            const subActive = activeTab === sub.key;
-                            return (
-                              <button
-                                key={sub.key}
-                                onClick={() => {
-                                  setActiveTab(sub.key);
-                                  setVulnMenuOpen(true);
-                                }}
-                                title={sub.sub}
-                                className={`w-full text-left px-2.5 py-1.5 rounded-md transition-colors cursor-pointer text-[11px] leading-tight ${
-                                  subActive
-                                    ? 'bg-indigo-600 text-white font-semibold'
-                                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                                }`}
-                              >
-                                {sub.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-                if (item.id === 'agentic_soc') {
-                  const socActive = activeTab === 'agentic_soc';
-                  return (
-                    <div key={item.id} className="space-y-0.5">
-                      <button
-                        onClick={() => {
-                          if (socActive) {
-                            setSocMenuOpen((v) => !v);
-                          } else {
-                            setActiveTab('agentic_soc');
-                            setSocMenuOpen(true);
-                          }
-                        }}
-                        title={item.sub}
-                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-all cursor-pointer ${
-                          socActive
-                            ? 'bg-indigo-50 text-indigo-700 font-semibold shadow-2xs'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className={socActive ? 'text-indigo-600' : 'text-slate-400'}>{item.icon}</span>
-                          <span className="text-xs leading-tight truncate">{item.label}</span>
-                        </div>
-                        {socMenuOpen ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        )}
-                      </button>
-                      {socMenuOpen && (
-                        <div className="ml-5 pl-2.5 border-l border-slate-200 space-y-0.5 pt-0.5">
-                          {AGENTIC_SOC_SUBMENUS.map((sub) => {
-                            const subActive = socActive && agenticSocSection === sub.key;
-                            return (
-                              <button
-                                key={sub.key}
-                                onClick={() => {
-                                  setAgenticSocSection(sub.key);
-                                  setAgenticSocSubTab(undefined);
-                                  setActiveTab('agentic_soc');
-                                  setSocMenuOpen(true);
-                                }}
-                                title={sub.sub}
-                                className={`w-full text-left px-2.5 py-1.5 rounded-md transition-colors cursor-pointer text-[11px] leading-tight ${
-                                  subActive
-                                    ? 'bg-indigo-600 text-white font-semibold'
-                                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                                }`}
-                              >
-                                {sub.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => setActiveTab(item.id)}
-                    title={item.sub}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-all cursor-pointer ${
-                      active
-                        ? 'bg-indigo-50 text-indigo-700 font-semibold shadow-2xs'
-                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                    }`}
-                  >
-                    <span className={active ? 'text-indigo-600' : 'text-slate-400'}>{item.icon}</span>
-                    <span className="text-xs leading-tight truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
-
-        {/* Bottom Real-Time System Metrics Widget (CPU / Memory / DB Storage / Online Users) */}
-        <div className="p-3 m-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] text-slate-500">
-                <span className="inline-flex items-center gap-1">
-                  <Cpu className="w-3 h-3 text-indigo-500" /> CPU
-                </span>
-                <span className="font-mono font-bold text-slate-800">
-                  {sysMetrics ? `${sysMetrics.cpuPct}%` : '—'}
-                </span>
-              </div>
-              <div className="h-1 bg-slate-200 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-indigo-500 rounded-full transition-all"
-                  style={{ width: `${sysMetrics?.cpuPct ?? 0}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] text-slate-500">
-                <span className="inline-flex items-center gap-1">
-                  <MemoryStick className="w-3 h-3 text-sky-500" /> 内存
-                </span>
-                <span className="font-mono font-bold text-slate-800">
-                  {sysMetrics ? `${sysMetrics.memPct}%` : '—'}
-                </span>
-              </div>
-              <div className="h-1 bg-slate-200 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-sky-500 rounded-full transition-all"
-                  style={{ width: `${sysMetrics?.memPct ?? 0}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between text-[11px]">
-            <span className="inline-flex items-center gap-1 text-slate-500" title="数据库实时存储占用">
-              <HardDrive className="w-3 h-3 text-slate-400" />
-              <span className="font-mono font-semibold text-slate-700">
-                {sysMetrics?.dbSize ?? '—'}
-              </span>
-            </span>
-            <span className="inline-flex items-center gap-1 text-slate-500" title="当前在线人数">
-              <Users className="w-3 h-3 text-emerald-500" />
-              <span className="font-mono font-semibold text-emerald-700">
-                {sysMetrics ? `${sysMetrics.onlineUsers} 在线` : '—'}
-              </span>
-            </span>
-          </div>
-        </div>
-      </aside>
+      {/* Alibaba Cloud-style Narrow Primary Icon Rail + 2nd/3rd-Level Drawer */}
+      <SidebarNav
+        activeTab={activeTab}
+        soarSection={soarSection}
+        exposureSection={exposureSection}
+        securityEventsSubView={securityEventsSubView}
+        defenseRulesTab={defenseRulesTab}
+        dataSecSection={dataSecSection}
+        agenticSocSection={agenticSocSection}
+        sysMetrics={sysMetrics}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectSoar={(sec) => {
+          setSoarSection(sec);
+          setActiveTab('soar');
+        }}
+        onSelectExposure={(sec) => {
+          setExposureSection(sec);
+          setActiveTab('edr');
+        }}
+        onSelectSecurityEvents={(sub) => {
+          setSecurityEventsSubView(sub);
+          setSecurityEventsSubViewNonce((n) => n + 1);
+          setActiveTab('security_events');
+        }}
+        onSelectDefenseRules={(sub) => {
+          setDefenseRulesTab(sub);
+          setDefenseRulesTabNonce((n) => n + 1);
+          setActiveTab('defense_rules');
+        }}
+        onSelectDataSecurity={(sec) => {
+          setDataSecSection(sec);
+          setActiveTab('data_security');
+        }}
+        onSelectAgenticSoc={(sec, subTab) => {
+          setAgenticSocSection(sec);
+          setAgenticSocSubTab(subTab);
+          setActiveTab('agentic_soc');
+        }}
+      />
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Global Header Bar */}
         <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-4 flex items-center justify-between gap-4">
-          {/* Mobile brand */}
-          <div className="lg:hidden flex items-center gap-2 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center text-white">
-              <ShieldCheck className="w-4 h-4" />
+          {/* Brand title + mobile menu toggle */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+              title="打开菜单"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="hidden lg:flex flex-col pr-2 border-r border-slate-200/80">
+              <div className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">
+                Aegis<span className="text-indigo-600">Ops</span>
+              </div>
+              <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">神盾安全运营平台</div>
             </div>
-            <span className="font-bold text-sm">AegisOps</span>
+            <div className="lg:hidden flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center text-white">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <span className="font-bold text-sm">AegisOps</span>
+            </div>
           </div>
 
           {/* Global Instant Search Box + Full Data Span Badge */}
@@ -650,6 +440,15 @@ export default function App() {
               <span>{lang === 'zh' ? 'EN' : '中文'}</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setCopilotOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-700 text-[11px] font-bold shadow-2xs transition-colors cursor-pointer"
+              title="打开 AegisOps AI Security Copilot（证据驱动·人工审批）"
+            >
+              <span>AI Copilot</span>
+            </button>
+
             <div
               className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-slate-700 text-[11px] font-mono font-medium tabular-nums shadow-2xs"
               title="当前系统自然时间"
@@ -694,25 +493,30 @@ export default function App() {
         </header>
 
         {/* Main Workspace Container — Full-Width Edge-to-Edge */}
+        <AiCopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
         <main className="flex-1 px-4 py-3.5 w-full space-y-3.5">
           {/* Page Title Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-lg font-bold text-slate-900 tracking-tight">
                 {activeTab === 'dashboard' && '安全运营与应急态势大盘'}
-                {activeTab === 'agentic_soc' && `AgenticSOC 安全检测 · ${AGENTIC_SOC_LABELS[agenticSocSection]}`}
+                {activeTab === 'security_events' && '安全事件'}
+                {activeTab === 'defense_rules' && '防护规则中心'}
+                {activeTab === 'agentic_soc' &&
+                  (agenticSocSection === 'command'
+                    ? 'AgenticSOC 安全检测'
+                    : `AgenticSOC 安全检测 · ${AGENTIC_SOC_LABELS[agenticSocSection]}`)}
                 {activeTab === 'trends' && '漏洞趋势大盘'}
                 {activeTab === 'hot_intel' && '热点情报研判'}
                 {activeTab === 'vulnerabilities' && '漏洞情报库'}
                 {activeTab === 'exploits' && 'PoC与实战利用'}
                 {activeTab === 'vendors' && '厂商与技术生态风险'}
-                {activeTab === 'soar' && soarSection === 'command' && '应急响应指挥台 · 事件作战室'}
+                {activeTab === 'soar' && soarSection === 'command' && '安全事件作战室'}
                 {activeTab === 'soar' && soarSection === 'work_orders' && '应急响应指挥台 · 工单与历史归档'}
                 {activeTab === 'soar' && soarSection === 'playbooks' && '应急响应指挥台 · 应急流程编排与工单集成'}
                 {activeTab === 'soar' && soarSection === 'responders' && '应急响应指挥台 · 人员与值班'}
-                {activeTab === 'assets' && '资产中心（主机 · 数据库 · 容器 · 网站全栈指纹）'}
-                {activeTab === 'edr' && exposureSection === 'exposures' && '暴露面检测 · 内外网暴露与弱口令'}
-                {activeTab === 'edr' && exposureSection === 'vulns' && '暴露面检测 · 多资产漏洞检测与修复'}
+                {activeTab === 'assets' && '资产中心'}
+                {activeTab === 'edr' && `攻击面治理 · ${ATTACK_SURFACE_LABELS[exposureSection]}`}
                 {activeTab === 'data_security' && dataSecSection === 'assets' && '数据安全 · 数据资产台账'}
                 {activeTab === 'data_security' && dataSecSection === 'lineage' && '数据安全 · 敏感数据血缘图谱'}
                 {activeTab === 'data_security' && dataSecSection === 'catalog' && '数据安全 · 敏感数据目录'}
@@ -772,6 +576,12 @@ export default function App() {
                 if (tab === 'soar') {
                   setSoarSection('command');
                 }
+                if (tab === 'ai') {
+                  setDefenseRulesTab('ai_studio');
+                  setDefenseRulesTabNonce((n) => n + 1);
+                  setActiveTab('defense_rules');
+                  return;
+                }
                 setActiveTab(tab);
               }}
               onOpenDataSecurity={(sec) => {
@@ -780,13 +590,13 @@ export default function App() {
               }}
               onOpenAgenticSoc={(tab) => {
                 if (tab === 'audit') {
-                  setAgenticSocSection('incidents');
-                  setAgenticSocSubTab('audit');
-                } else {
-                  setAgenticSocSection('command');
-                  setAgenticSocSubTab(undefined);
+                  setSecurityEventsSubView('audit');
+                  setSecurityEventsSubViewNonce((n) => n + 1);
+                  setActiveTab('security_events');
+                  return;
                 }
-                setSocMenuOpen(true);
+                setAgenticSocSection('command');
+                setAgenticSocSubTab(undefined);
                 setActiveTab('agentic_soc');
               }}
               onOpenMediaConfig={() => {
@@ -798,6 +608,15 @@ export default function App() {
                 setActiveSoarIncidentId(incId);
                 setSoarSection('command');
                 setActiveTab('soar');
+              }}
+              onOpenSoarWorkOrders={() => {
+                setSoarSection('work_orders');
+                setActiveTab('soar');
+              }}
+              onOpenSecurityEvents={(sub) => {
+                setSecurityEventsSubView(sub);
+                setSecurityEventsSubViewNonce((n) => n + 1);
+                setActiveTab('security_events');
               }}
               onStartSoarIncident={async (cveId) => {
                 const res = await createSoarIncident({
@@ -878,7 +697,9 @@ export default function App() {
               onOpenCveDetail={setSelectedCveId}
               onJumpToAiStudio={(cveId) => {
                 setAiContext({ cveId, poc: '' });
-                setActiveTab('ai');
+                setDefenseRulesTab('ai_studio');
+                setDefenseRulesTabNonce((n) => n + 1);
+                setActiveTab('defense_rules');
               }}
               onJumpToEdr={() => {
                 setActiveTab('assets');
@@ -886,9 +707,50 @@ export default function App() {
               onJumpToAgenticSoc={() => {
                 setAgenticSocSection('incidents');
                 setAgenticSocSubTab('cases');
-                setSocMenuOpen(true);
                 setActiveTab('agentic_soc');
               }}
+            />
+          )}
+
+          {activeTab === 'security_events' && (
+            <SecurityEventsView
+              commander={currentUser?.username || 'admin'}
+              initialSubView={securityEventsSubView}
+              subViewNonce={securityEventsSubViewNonce}
+              onOpenCveDetail={setSelectedCveId}
+              onJumpToSoarIncident={(incId) => {
+                setActiveSoarIncidentId(incId);
+                setSoarSection('command');
+                setActiveTab('soar');
+              }}
+              onLaunchSoar={async (cveId, title, severity) => {
+                const res = await createSoarIncident({
+                  cve_id: cveId || undefined,
+                  title: title || '统一风险审计处置工单',
+                  severity: severity || 'high',
+                  commander: currentUser?.username || 'admin',
+                  trigger_source: 'unified_risk_audit',
+                });
+                setActiveSoarIncidentId(res.incident.id);
+                setSoarSection('command');
+                setActiveTab('soar');
+              }}
+            />
+          )}
+
+          {activeTab === 'defense_rules' && (
+            <DefenseRulesView
+              operator={currentUser?.username || 'admin'}
+              initialSubTab={defenseRulesTab}
+              tabNonce={defenseRulesTabNonce}
+              initialAiCveId={aiContext.cveId}
+              initialAiPoc={aiContext.poc}
+              onOpenCveDetail={setSelectedCveId}
+              onJumpToAiStudio={() => {
+                setDefenseRulesTab('ai_studio');
+                setDefenseRulesTabNonce((n) => n + 1);
+              }}
+              onJumpToSecurityEvents={() => setActiveTab('security_events')}
             />
           )}
 
@@ -902,7 +764,7 @@ export default function App() {
               }}
               onJumpToAssets={() => setActiveTab('assets')}
               onJumpToExposure={() => {
-                setExposureSection('exposures');
+                setExposureSection('ports');
                 setActiveTab('edr');
               }}
               onLaunchSoar={async (cveId, title, severity) => {
@@ -922,10 +784,6 @@ export default function App() {
 
           {activeTab === 'assets' && (
             <AssetCenterView
-              onJumpToExposure={() => {
-                setExposureSection('vulns');
-                setActiveTab('edr');
-              }}
               onLaunchSoar={async (cveId, title, severity) => {
                 const res = await createSoarIncident({
                   cve_id: cveId || undefined,
@@ -965,11 +823,11 @@ export default function App() {
             <DataSecurityView
               activeSection={dataSecSection}
               onChangeSection={setDataSecSection}
+              hideInPageTabs
               onOpenAgenticSocAudit={() => {
-                setAgenticSocSection('incidents');
-                setAgenticSocSubTab('audit');
-                setSocMenuOpen(true);
-                setActiveTab('agentic_soc');
+                setSecurityEventsSubView('audit');
+                setSecurityEventsSubViewNonce((n) => n + 1);
+                setActiveTab('security_events');
               }}
               onLaunchSoar={async (cveId, title, severity) => {
                 const res = await createSoarIncident({
@@ -989,7 +847,19 @@ export default function App() {
           {activeTab === 'alerts' && <AlertsView />}
 
           {activeTab === 'ai' && (
-            <AiStudioView initialCveId={aiContext.cveId} initialPoc={aiContext.poc} />
+            <DefenseRulesView
+              operator={currentUser?.username || 'admin'}
+              initialSubTab="ai_studio"
+              tabNonce={defenseRulesTabNonce}
+              initialAiCveId={aiContext.cveId}
+              initialAiPoc={aiContext.poc}
+              onOpenCveDetail={setSelectedCveId}
+              onJumpToAiStudio={() => {
+                setDefenseRulesTab('ai_studio');
+                setDefenseRulesTabNonce((n) => n + 1);
+              }}
+              onJumpToSecurityEvents={() => setActiveTab('security_events')}
+            />
           )}
 
           {activeTab === 'sync' && <SyncCenterView initialTab={syncInitialTab} />}
@@ -1023,7 +893,9 @@ export default function App() {
         onGenerateAiRule={(cveId, poc) => {
           setSelectedCveId(null);
           setAiContext({ cveId, poc });
-          setActiveTab('ai');
+          setDefenseRulesTab('ai_studio');
+          setDefenseRulesTabNonce((n) => n + 1);
+          setActiveTab('defense_rules');
         }}
       />
 

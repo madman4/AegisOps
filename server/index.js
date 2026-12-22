@@ -11,7 +11,7 @@ import {
   runAllEnabledSubscriptionsDispatch,
   runSubscriptionDispatch,
 } from './services/alertEngine.js';
-import { generateSecurityRule } from './services/aiRuleEngine.js';
+import { generateSecurityRule, validateAndTestSecurityRule } from './services/aiRuleEngine.js';
 import {
   analyzeHotspotWithAi,
   broadcastHotIntelEvent,
@@ -35,47 +35,176 @@ import {
 } from './services/hotIntelEngine.js';
 import { extractExactCveId, fetchAndIngestLiveCve } from './services/liveCveLookup.js';
 import {
+  applyAiClassificationSuggestions,
   applyApiDynamicTransform,
+  applyClassificationTemplate,
   createAuditRule,
+  createClassificationCategory,
   createClassificationRule,
+  createClassificationTask,
   createMaskingPolicy,
+  createStaticMaskingJob,
+  deleteClassificationCategory,
+  deleteClassificationRule,
+  deleteClassificationTask,
+  deleteMaskingPolicy,
+  deleteStaticMaskingJob,
+  getClassificationTemplates,
   getDataSecurityOverview,
   ingestAuditLog,
   listAuditRules,
   listBaselines,
   listCatalog,
+  listClassificationCategories,
   listClassificationRules,
+  listClassificationTasks,
   listDataAssets,
   listLineage,
   listMaskingPolicies,
   listRiskEvents,
+  listStaticMaskingJobs,
   listUnifiedAuditEvents,
+  reviseAssetClassification,
+  runAiClassificationScan,
+  runClassificationTask,
+  runStaticMaskingJob,
   seedAndDiscoverDataSecurity,
+  testClassificationRule,
   toggleAuditRule,
   toggleClassificationRule,
   toggleMaskingPolicy,
+  updateClassificationRule,
+  updateMaskingPolicy,
   updateRiskEventStatus,
 } from './services/dataSecurityEngine.js';
 import {
+  addAssetRelation,
+  getExposureManagementOverview,
+  getUnifiedAssetGraph,
+  listUnifiedAssets,
+  listUnifiedIdentities,
+  mergeUnifiedAssets,
+  syncUnifiedAssetsAndIdentities,
+  updateUnifiedAssetMetadata,
+} from './services/unifiedAssetEngine.js';
+import {
+  SCORING_MODEL_SPEC,
+  getUnifiedRiskDetail,
+  listUnifiedRisks,
+  recalculateUnifiedRisks,
+  updateRiskStatus,
+} from './services/riskEngine.js';
+import {
+  autoCorrelateAlerts,
+  compensateWorkflowRun,
+  decideApproval,
+  getAlertWorkbench,
+  getAttackCoverageMatrix,
+  getOpsMetrics,
+  getUnifiedInboxTodos,
+  ingestUnifiedAlert,
+  listApprovals,
+  listPlatformAuditLogs,
+  listUnifiedAlerts,
+  recordPlatformAudit,
+  requestWorkflowAction,
+  rollbackWorkflowRun,
+  syncUnifiedAlerts,
+  triageUnifiedAlert,
+  verifyAlertAttackStopped,
+} from './services/governanceEngine.js';
+import {
+  checkPolicyConflicts,
+  createUnifiedConnector,
+  deleteUnifiedConnector,
+  healthCheckConnector,
+  listUnifiedConnectors,
+  normalizeDefenseRuleClasses,
+  reclaimExpiredPolicies,
+  runIntelAssetRiskCollision,
+  runPolicyCanary,
+  syncUnifiedConnectors,
+  verifyPolicyReadback,
+} from './services/p1ConnectorPolicyEngine.js';
+import {
+  listCopilotHistory,
+  runCopilotAnalysis,
+} from './services/p2CopilotEngine.js';
+import {
+  batchIngestPlatformHosts,
+  batchTagAssets,
   createAssetIntegration,
   createPlatformDatabase,
   createPlatformHost,
   createPlatformWebsite,
+  deleteAssetBusinessProfile,
   deleteAssetIntegration,
   deletePlatformDatabase,
   deletePlatformHost,
   deletePlatformWebsite,
   discoverRootDomainWebsites,
   ingestOpenAgentHeartbeat,
+  listAssetBusinessProfiles,
   listAssetIntegrations,
   listPlatformDatabases,
   listPlatformHosts,
   listPlatformWebsites,
+  previewAutoMapHosts,
+  renderHostCollectionScript,
+  scanAssetTarget,
   scanPlatformDatabase,
   scanPlatformWebsite,
   seedDefaultPlatformAssets,
   syncAssetIntegration,
+  updatePlatformDatabase,
+  updatePlatformHost,
+  updatePlatformWebsite,
+  upsertAssetBusinessProfile,
 } from './services/assetPlatformEngine.js';
+import {
+  deleteAttackSurfaceFinding,
+  ingestAttackSurfaceFindings,
+  listAttackSurfaceFindings,
+  syncEdrVulnsToUnifiedTable,
+  updateAttackSurfaceFindingStatus,
+} from './services/attackSurfaceEngine.js';
+import {
+  createEventSource,
+  deleteEventSource,
+  deleteSecurityEvent,
+  ingestSecurityEvents,
+  listEventSources,
+  listSecurityEvents,
+  seedDefaultSecurityEventData,
+  testEventSource,
+  updateEventSource,
+  updateSecurityEvent,
+} from './services/securityEventsEngine.js';
+import {
+  createDefenseConnector,
+  createDefenseRule,
+  deleteDefenseConnector,
+  deleteDefenseRule,
+  dispatchDefenseRules,
+  ensureDefenseRulesLifecycleSeed,
+  exportDefenseRules,
+  listDefenseConnectors,
+  listDefenseRulesOverview,
+  seedDefaultDefenseRulesData,
+  syncDefenseRulesFromAiStudio,
+  testDefenseConnector,
+  updateDefenseConnector,
+  updateDefenseRule,
+} from './services/defenseRulesEngine.js';
+import {
+  decommissionBusinessSystem,
+  getAclAuditOverview,
+  importAndAuditFirewallPolicies,
+  restoreBusinessSystem,
+  runFullPolicyAudit,
+  triggerAssetChangeAclAudit,
+  updateAclAlertStatus,
+} from './services/aclAuditEngine.js';
 import {
   assertSafeOutboundUrl,
   decryptSecret,
@@ -1404,6 +1533,20 @@ app.post('/api/ai/generate', requireAdminAuth, async (req, res, next) => {
   }
 });
 
+app.post('/api/ai/validate-rule', requireAdminAuth, async (req, res, next) => {
+  try {
+    const { rule_type = 'waf_modsec', code = '', sample_payload = '' } = req.body || {};
+    const result = validateAndTestSecurityRule({
+      ruleType: rule_type,
+      code,
+      samplePayload: sample_payload,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.delete('/api/ai/rules/:id', requireAdminAuth, async (req, res, next) => {
   try {
     await pool.query('DELETE FROM ai_generated_rules WHERE id = $1', [req.params.id]);
@@ -1622,7 +1765,7 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
         category: String(category || ''),
         component: String(component || ''),
         days: Number(days) || 365,
-        limit: 50,
+        limit: 80,
       }),
       pool.query(
         source
@@ -1813,7 +1956,7 @@ app.get('/api/data-security/catalog', async (req, res, next) => {
 
 app.get('/api/data-security/rules', async (_req, res, next) => {
   try {
-    res.json({ items: await listClassificationRules(pool) });
+    res.json({ items: await listClassificationRules(pool), templates: getClassificationTemplates() });
   } catch (err) {
     next(err);
   }
@@ -1821,10 +1964,65 @@ app.get('/api/data-security/rules', async (_req, res, next) => {
 
 app.post('/api/data-security/rules', requireAdminAuth, async (req, res, next) => {
   try {
-    const { name, pattern, target_category, sensitivity_level } = req.body || {};
-    if (!name || !pattern) return res.status(400).json({ error: '规则名称与匹配正则不能为空' });
-    const rule = await createClassificationRule(pool, { name, pattern, target_category, sensitivity_level });
+    const body = req.body || {};
+    if (!body.name) return res.status(400).json({ error: '规则名称不能为空' });
+    if ((body.recognition_mode || 'regex') === 'regex' && !body.pattern && !body.content_pattern) {
+      return res.status(400).json({ error: '手工正则规则需填写字段名正则或内容值正则' });
+    }
+    const rule = await createClassificationRule(pool, body);
     res.json({ ok: true, rule });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/data-security/rules/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const rule = await updateClassificationRule(pool, req.params.id, req.body || {});
+    if (!rule) return res.status(404).json({ error: '规则不存在' });
+    res.json({ ok: true, rule });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/data-security/rules/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteClassificationRule(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '规则不存在' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/rules/test', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await testClassificationRule(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/rules/templates/:templateId', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await applyClassificationTemplate(pool, req.params.templateId));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/classification/ai-scan', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await runAiClassificationScan(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/classification/apply', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await applyAiClassificationSuggestions(pool, req.body?.suggestions || []));
   } catch (err) {
     next(err);
   }
@@ -1840,6 +2038,82 @@ app.patch('/api/data-security/rules/:id', requireAdminAuth, async (req, res, nex
   }
 });
 
+app.get('/api/data-security/categories', async (_req, res, next) => {
+  try {
+    res.json({ items: await listClassificationCategories(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/categories', requireAdminAuth, async (req, res, next) => {
+  try {
+    if (!req.body?.name) return res.status(400).json({ error: '分类名称不能为空' });
+    const category = await createClassificationCategory(pool, req.body);
+    res.json({ ok: true, category });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/data-security/categories/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteClassificationCategory(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '分类节点不存在' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/data-security/classification-tasks', async (_req, res, next) => {
+  try {
+    res.json({ items: await listClassificationTasks(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/classification-tasks', requireAdminAuth, async (req, res, next) => {
+  try {
+    if (!req.body?.name) return res.status(400).json({ error: '识别任务名称不能为空' });
+    const task = await createClassificationTask(pool, req.body);
+    res.json({ ok: true, task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/classification-tasks/:id/run', requireAdminAuth, async (req, res, next) => {
+  try {
+    const task = await runClassificationTask(pool, req.params.id);
+    if (!task) return res.status(404).json({ error: '识别任务不存在' });
+    res.json({ ok: true, task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/data-security/classification-tasks/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteClassificationTask(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '识别任务不存在' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/data-security/assets/:id/classification', requireAdminAuth, async (req, res, next) => {
+  try {
+    const asset = await reviseAssetClassification(pool, req.params.id, req.body || {});
+    if (!asset) return res.status(404).json({ error: '数据资产不存在' });
+    res.json({ ok: true, asset });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/data-security/masking', async (_req, res, next) => {
   try {
     res.json({ items: await listMaskingPolicies(pool) });
@@ -1850,21 +2124,30 @@ app.get('/api/data-security/masking', async (_req, res, next) => {
 
 app.post('/api/data-security/masking', requireAdminAuth, async (req, res, next) => {
   try {
-    const { policy_mode, name, algorithm, scope, target_table, target_column, kms_key_alias, api_endpoint, sample_before, sample_after } = req.body || {};
-    if (!name) return res.status(400).json({ error: '策略名称不能为空' });
-    const policy = await createMaskingPolicy(pool, {
-      policy_mode,
-      name,
-      algorithm,
-      scope,
-      target_table,
-      target_column,
-      kms_key_alias,
-      api_endpoint,
-      sample_before,
-      sample_after,
-    });
+    const body = req.body || {};
+    if (!body.name) return res.status(400).json({ error: '策略名称不能为空' });
+    const policy = await createMaskingPolicy(pool, body);
     res.json({ ok: true, policy });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/data-security/masking/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const policy = await updateMaskingPolicy(pool, req.params.id, req.body || {});
+    if (!policy) return res.status(404).json({ error: '脱敏/加密策略不存在' });
+    res.json({ ok: true, policy });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/data-security/masking/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteMaskingPolicy(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '脱敏/加密策略不存在' });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
@@ -1872,9 +2155,9 @@ app.post('/api/data-security/masking', requireAdminAuth, async (req, res, next) 
 
 app.post('/api/data-security/api-masking/transform', async (req, res, next) => {
   try {
-    const { mode = 'auto_mask', fields = [], payload } = req.body || {};
+    const { mode = 'auto_mask', fields = [], payload, algo_params = {}, role = '', whitelist_roles = 'super_admin' } = req.body || {};
     if (payload === undefined) return res.status(400).json({ error: '缺少 payload 参数' });
-    res.json(applyApiDynamicTransform({ mode, fields, payload }));
+    res.json(applyApiDynamicTransform({ mode, fields, payload, algo_params, role, whitelist_roles }));
   } catch (err) {
     next(err);
   }
@@ -1885,6 +2168,47 @@ app.patch('/api/data-security/masking/:id', requireAdminAuth, async (req, res, n
     const policy = await toggleMaskingPolicy(pool, req.params.id, req.body?.enabled);
     if (!policy) return res.status(404).json({ error: '脱敏策略不存在' });
     res.json({ ok: true, policy });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/data-security/static-masking-jobs', async (_req, res, next) => {
+  try {
+    res.json({ items: await listStaticMaskingJobs(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/static-masking-jobs', requireAdminAuth, async (req, res, next) => {
+  try {
+    const { name, source_asset, target_destination, rules } = req.body || {};
+    if (!name || !source_asset || !target_destination) {
+      return res.status(400).json({ error: '任务名称、源资产与目标位置不能为空' });
+    }
+    const job = await createStaticMaskingJob(pool, { name, source_asset, target_destination, rules });
+    res.json({ ok: true, job });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/data-security/static-masking-jobs/:id/run', requireAdminAuth, async (req, res, next) => {
+  try {
+    const job = await runStaticMaskingJob(pool, req.params.id);
+    if (!job) return res.status(404).json({ error: '静态脱敏任务不存在' });
+    res.json({ ok: true, job });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/data-security/static-masking-jobs/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteStaticMaskingJob(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '静态脱敏任务不存在' });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
@@ -2005,11 +2329,81 @@ app.post('/api/asset-platform/hosts', requireAdminAuth, async (req, res, next) =
   }
 });
 
+app.post('/api/asset-platform/hosts/batch', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await batchIngestPlatformHosts(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/asset-platform/hosts/preview-map', requireAdminAuth, (req, res, next) => {
+  try {
+    res.json(previewAutoMapHosts(req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/asset-platform/scripts/:kind', (req, res, next) => {
+  try {
+    const reqOrigin = req.query?.origin || `${req.protocol}://${req.get('host') || 'localhost:8080'}`;
+    const tpl = renderHostCollectionScript(req.params.kind, reqOrigin);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    if (String(req.query?.download || '') === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="${tpl.filename}"`);
+    }
+    res.send(tpl.content);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/asset-platform/hosts/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const prevRes = await pool.query('SELECT hostname, ip_address, ports, business_system, status FROM asset_platform_hosts WHERE id = $1', [req.params.id]);
+    const prev = prevRes.rows[0] || null;
+    const host = await updatePlatformHost(pool, req.params.id, req.body || {});
+    if (!host) return res.status(404).json({ error: '主机记录不存在' });
+    let acl_audit_alert = null;
+    const changed =
+      !prev ||
+      prev.ip_address !== host.ip_address ||
+      prev.ports !== host.ports ||
+      prev.business_system !== host.business_system ||
+      prev.status !== host.status;
+    if (changed) {
+      const isOff = ['offline', 'decommissioned', 'retired'].includes(String(host.status || '').toLowerCase());
+      acl_audit_alert = await triggerAssetChangeAclAudit(pool, {
+        trigger_type: isOff ? 'asset_offline' : 'asset_updated',
+        asset_name: host.hostname,
+        asset_ip: host.ip_address,
+        business_system: host.business_system,
+        change_detail: isOff ? '主机状态变更为已下线' : '主机 IP/端口/业务归属发生变更',
+      }).catch(() => null);
+    }
+    res.json({ ok: true, host, acl_audit_alert });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.delete('/api/asset-platform/hosts/:id', requireAdminAuth, async (req, res, next) => {
   try {
+    const prevRes = await pool.query('SELECT hostname, ip_address, business_system FROM asset_platform_hosts WHERE id = $1', [req.params.id]);
+    const prev = prevRes.rows[0] || null;
     const ok = await deletePlatformHost(pool, req.params.id);
     if (!ok) return res.status(404).json({ error: '主机记录不存在' });
-    res.json({ ok: true });
+    const acl_audit_alert = prev
+      ? await triggerAssetChangeAclAudit(pool, {
+          trigger_type: 'asset_deleted',
+          asset_name: prev.hostname,
+          asset_ip: prev.ip_address,
+          business_system: prev.business_system,
+          change_detail: '主机资产已从资产中心删除',
+        }).catch(() => null)
+      : null;
+    res.json({ ok: true, acl_audit_alert });
   } catch (err) {
     next(err);
   }
@@ -2031,6 +2425,16 @@ app.post('/api/asset-platform/databases', requireAdminAuth, async (req, res, nex
   }
 });
 
+app.patch('/api/asset-platform/databases/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const db = await updatePlatformDatabase(pool, req.params.id, req.body || {});
+    if (!db) return res.status(404).json({ error: '数据库实例不存在' });
+    res.json({ ok: true, database: db });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post('/api/asset-platform/databases/:id/scan', requireAdminAuth, async (req, res, next) => {
   try {
     const db = await scanPlatformDatabase(pool, req.params.id);
@@ -2043,9 +2447,20 @@ app.post('/api/asset-platform/databases/:id/scan', requireAdminAuth, async (req,
 
 app.delete('/api/asset-platform/databases/:id', requireAdminAuth, async (req, res, next) => {
   try {
+    const prevRes = await pool.query('SELECT name, host, business_system FROM asset_platform_databases WHERE id = $1', [req.params.id]);
+    const prev = prevRes.rows[0] || null;
     const ok = await deletePlatformDatabase(pool, req.params.id);
     if (!ok) return res.status(404).json({ error: '数据库实例不存在' });
-    res.json({ ok: true });
+    const acl_audit_alert = prev
+      ? await triggerAssetChangeAclAudit(pool, {
+          trigger_type: 'asset_deleted',
+          asset_name: prev.name,
+          asset_ip: prev.host,
+          business_system: prev.business_system,
+          change_detail: '数据库资产已删除',
+        }).catch(() => null)
+      : null;
+    res.json({ ok: true, acl_audit_alert });
   } catch (err) {
     next(err);
   }
@@ -2062,6 +2477,16 @@ app.get('/api/asset-platform/websites', async (_req, res, next) => {
 app.post('/api/asset-platform/websites', requireAdminAuth, async (req, res, next) => {
   try {
     res.json({ ok: true, website: await createPlatformWebsite(pool, req.body || {}) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/asset-platform/websites/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const site = await updatePlatformWebsite(pool, req.params.id, req.body || {});
+    if (!site) return res.status(404).json({ error: '网站资产不存在' });
+    res.json({ ok: true, website: site });
   } catch (err) {
     next(err);
   }
@@ -2087,9 +2512,20 @@ app.post('/api/asset-platform/websites/:id/scan', requireAdminAuth, async (req, 
 
 app.delete('/api/asset-platform/websites/:id', requireAdminAuth, async (req, res, next) => {
   try {
+    const prevRes = await pool.query('SELECT target, resolved_ip, business_system FROM asset_platform_websites WHERE id = $1', [req.params.id]);
+    const prev = prevRes.rows[0] || null;
     const ok = await deletePlatformWebsite(pool, req.params.id);
     if (!ok) return res.status(404).json({ error: '网站资产不存在' });
-    res.json({ ok: true });
+    const acl_audit_alert = prev
+      ? await triggerAssetChangeAclAudit(pool, {
+          trigger_type: 'asset_deleted',
+          asset_name: prev.target,
+          asset_ip: prev.resolved_ip,
+          business_system: prev.business_system,
+          change_detail: '网站资产已删除',
+        }).catch(() => null)
+      : null;
+    res.json({ ok: true, acl_audit_alert });
   } catch (err) {
     next(err);
   }
@@ -2139,6 +2575,848 @@ app.post('/api/asset-platform/agents/heartbeat', async (req, res, next) => {
   }
 });
 
+app.get('/api/asset-platform/business-profiles', async (_req, res, next) => {
+  try {
+    res.json({ items: await listAssetBusinessProfiles(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/asset-platform/business-profiles', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json({ ok: true, profile: await upsertAssetBusinessProfile(pool, req.body || {}) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/asset-platform/batch-tag', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await batchTagAssets(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/asset-platform/business-profiles/:assetKey', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteAssetBusinessProfile(pool, req.params.assetKey);
+    if (!ok) return res.status(404).json({ error: '资产业务属性不存在' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// 12. Attack Surface Governance (Vulns / High-Risk Ports & ACL / Weak Pass)
+// =========================================================================
+app.get('/api/attack-surface/findings', async (req, res, next) => {
+  try {
+    const category = String(req.query.category || '');
+    if (req.query.sync_edr === 'true' || category === 'vuln') {
+      await syncEdrVulnsToUnifiedTable(pool).catch(() => {});
+    }
+    res.json(
+      await listAttackSurfaceFindings(pool, {
+        category,
+        status: String(req.query.status || ''),
+        source_type: String(req.query.source_type || ''),
+        asset_type: String(req.query.asset_type || ''),
+        q: String(req.query.q || ''),
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/attack-surface/ingest', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await ingestAttackSurfaceFindings(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/attack-surface/code-audit/ingest', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(
+      await ingestAttackSurfaceFindings(pool, {
+        ...(req.body || {}),
+        category: 'vuln',
+        source_type: req.body?.source_type || 'code_audit_api',
+        default_asset_type: 'code_repo',
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/attack-surface/findings/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const item = await updateAttackSurfaceFindingStatus(pool, req.params.id, req.body?.status);
+    if (!item) return res.status(404).json({ error: '记录不存在' });
+    res.json({ ok: true, item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/asset-platform/scan-target', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(
+      await scanAssetTarget(pool, {
+        ...(req.body || {}),
+        callback_origin: String(req.headers.origin || ''),
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/attack-surface/findings/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteAttackSurfaceFinding(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '记录不存在' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// External Security Events (Lightweight API Ingest + SOAR Dispatch)
+// =========================================================================
+app.get('/api/security-events/sources', async (_req, res, next) => {
+  try {
+    res.json({ items: await listEventSources(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/security-events/sources', requireAdminAuth, async (req, res, next) => {
+  try {
+    const source = await createEventSource(pool, req.body || {});
+    res.status(201).json({ ok: true, source });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/security-events/sources/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const source = await updateEventSource(pool, req.params.id, req.body || {});
+    if (!source) return res.status(404).json({ error: '未找到指定事件接收源' });
+    res.json({ ok: true, source });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/security-events/sources/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteEventSource(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '未找到指定事件接收源' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/security-events/sources/:id/test', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await testEventSource(pool, req.params.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/security-events', async (req, res, next) => {
+  try {
+    res.json(
+      await listSecurityEvents(pool, {
+        severity: String(req.query.severity || ''),
+        status: String(req.query.status || ''),
+        platform_type: String(req.query.platform_type || ''),
+        source_id: String(req.query.source_id || ''),
+        q: String(req.query.q || ''),
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/security-events/ingest', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await ingestSecurityEvents(pool, req.body || {}, { isAdmin: true }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/security-events/ingest/:sourceId', async (req, res, next) => {
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const providedToken = String(req.headers['x-ingest-token'] || bearer || req.query.token || '').trim();
+    const requireAuth = String(process.env.REQUIRE_AUTH || '').toLowerCase() === 'true';
+    const hasConfiguredToken = Boolean((process.env.ADMIN_API_TOKEN || '').trim());
+    let isAdmin = !requireAuth && !hasConfiguredToken;
+    if (!isAdmin && bearer) {
+      const user = await getSessionUser(bearer).catch(() => null);
+      if (user && user.role === 'admin') isAdmin = true;
+    }
+    res.json(
+      await ingestSecurityEvents(pool, req.body || {}, {
+        sourceId: req.params.sourceId,
+        providedToken,
+        isAdmin,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/security-events/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const item = await updateSecurityEvent(pool, req.params.id, req.body || {});
+    if (!item) return res.status(404).json({ error: '未找到指定安全事件' });
+    res.json({ ok: true, item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/security-events/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteSecurityEvent(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '未找到指定安全事件' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// Defense Rules Center (Firewall / WAF / EDR / Detection Models + Reserved APIs)
+// =========================================================================
+app.get('/api/defense-rules/export', async (req, res, next) => {
+  try {
+    res.json(
+      await exportDefenseRules(pool, {
+        product_type: String(req.query.product_type || ''),
+        status: String(req.query.status || 'deployed'),
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/defense-rules/connectors', async (_req, res, next) => {
+  try {
+    res.json({ items: await listDefenseConnectors(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/connectors', requireAdminAuth, async (req, res, next) => {
+  try {
+    const connector = await createDefenseConnector(pool, req.body || {});
+    res.status(201).json({ ok: true, connector });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/defense-rules/connectors/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const connector = await updateDefenseConnector(pool, req.params.id, req.body || {});
+    if (!connector) return res.status(404).json({ error: '未找到指定连接器' });
+    res.json({ ok: true, connector });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/defense-rules/connectors/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteDefenseConnector(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '未找到指定连接器' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/connectors/:id/test', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await testDefenseConnector(pool, req.params.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/sync-ai', requireAdminAuth, async (_req, res, next) => {
+  try {
+    res.json(await syncDefenseRulesFromAiStudio(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/dispatch', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await dispatchDefenseRules(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/defense-rules', async (req, res, next) => {
+  try {
+    res.json(
+      await listDefenseRulesOverview(pool, {
+        product_type: String(req.query.product_type || ''),
+        status: String(req.query.status || ''),
+        cve_id: String(req.query.cve_id || ''),
+        q: String(req.query.q || ''),
+        risk_only: String(req.query.risk_only || '') === 'true',
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// ACL Compliance Audit & Asset/Business-System Lifecycle Binding
+// =========================================================================
+app.get('/api/acl-audit/overview', async (req, res, next) => {
+  try {
+    res.json(
+      await getAclAuditOverview(pool, {
+        issue_type: String(req.query.issue_type || 'all'),
+        risk_level: String(req.query.risk_level || 'all'),
+        q: String(req.query.q || ''),
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/acl-audit/run', requireAdminAuth, async (_req, res, next) => {
+  try {
+    res.json({ ok: true, audit: await runFullPolicyAudit(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/acl-audit/import-audit', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await importAndAuditFirewallPolicies(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/acl-audit/decommission-system', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await decommissionBusinessSystem(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/acl-audit/decommission-system/:name', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await restoreBusinessSystem(pool, decodeURIComponent(req.params.name)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/acl-audit/alerts/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const alert = await updateAclAlertStatus(pool, req.params.id, req.body?.status);
+    if (!alert) return res.status(404).json({ error: '未找到指定审计提示' });
+    res.json({ ok: true, alert });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules', requireAdminAuth, async (req, res, next) => {
+  try {
+    const rule = await createDefenseRule(pool, req.body || {});
+    res.status(201).json({ ok: true, rule });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/defense-rules/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const rule = await updateDefenseRule(pool, req.params.id, req.body || {});
+    if (!rule) return res.status(404).json({ error: '未找到指定规则' });
+    res.json({ ok: true, rule });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/defense-rules/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteDefenseRule(pool, req.params.id);
+    if (!ok) return res.status(404).json({ error: '未找到指定规则' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// P0: Unified Assets, Risk Engine, Alerts, Approvals, Inbox & Audit APIs
+// =========================================================================
+app.get('/api/unified-assets', async (req, res, next) => {
+  try {
+    res.json(
+      await listUnifiedAssets(pool, {
+        asset_type: req.query.asset_type,
+        criticality: req.query.criticality,
+        lifecycle: req.query.lifecycle,
+        q: req.query.q,
+        incomplete_only: req.query.incomplete_only === 'true',
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/unified-assets/sync', requireAdminAuth, async (req, res, next) => {
+  try {
+    const summary = await syncUnifiedAssetsAndIdentities(pool);
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      module: 'unified_assets',
+      action: 'sync_unified_assets',
+      after: summary,
+      detail: `执行全平台统一资产与身份同步（活跃资产 ${summary.totalActive}）`,
+    });
+    res.json({ ok: true, summary });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/unified-assets/:uuid/graph', async (req, res, next) => {
+  try {
+    const graph = await getUnifiedAssetGraph(pool, req.params.uuid);
+    if (!graph) return res.status(404).json({ error: '未找到对应统一资产' });
+    res.json(graph);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/unified-assets/merge', requireAdminAuth, async (req, res, next) => {
+  try {
+    const { primary_uuid, duplicate_uuid } = req.body || {};
+    const merged = await mergeUnifiedAssets(pool, primary_uuid, duplicate_uuid);
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      module: 'unified_assets',
+      action: 'merge_assets',
+      targetType: 'asset',
+      targetId: primary_uuid,
+      after: { primary_uuid, duplicate_uuid },
+      detail: `合并重复资产 ${duplicate_uuid} -> ${primary_uuid}`,
+    });
+    res.json({ ok: true, asset: merged });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/unified-identities', async (_req, res, next) => {
+  try {
+    res.json({ items: await listUnifiedIdentities(pool) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/unified-assets/:uuid', requireAdminAuth, async (req, res, next) => {
+  try {
+    const out = await updateUnifiedAssetMetadata(pool, req.params.uuid, req.body || {});
+    if (!out) return res.status(404).json({ error: '未找到指定统一资产' });
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      module: 'unified_assets',
+      action: 'update_asset_lifecycle_meta',
+      targetType: 'asset',
+      targetId: req.params.uuid,
+      before: { lifecycle: out.before.lifecycle_status, owner: out.before.owner_name, criticality: out.before.criticality },
+      after: { lifecycle: out.after.lifecycle_status, owner: out.after.owner_name, criticality: out.after.criticality },
+      detail: `更新资产「${out.after.display_name}」归属与生命周期（${out.after.lifecycle_status}）`,
+    });
+    res.json({ ok: true, asset: out.after });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/unified-assets/relations', requireAdminAuth, async (req, res, next) => {
+  try {
+    const rel = await addAssetRelation(pool, req.body || {});
+    res.json({ ok: true, relation: rel });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/exposure-management/overview', async (_req, res, next) => {
+  try {
+    res.json(await getExposureManagementOverview(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/risks/scoring-model', (_req, res) => {
+  res.json(SCORING_MODEL_SPEC);
+});
+
+app.get('/api/risks', async (req, res, next) => {
+  try {
+    res.json(
+      await listUnifiedRisks(pool, {
+        risk_type: req.query.risk_type,
+        risk_level: req.query.risk_level,
+        status: req.query.status || 'active',
+        asset_uuid: req.query.asset_uuid,
+        q: req.query.q,
+        limit: req.query.limit,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/risks/recalculate', requireAdminAuth, async (req, res, next) => {
+  try {
+    await syncUnifiedAssetsAndIdentities(pool);
+    const result = await recalculateUnifiedRisks(pool);
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      module: 'unified_risks',
+      action: 'recalculate_risks',
+      after: result,
+      detail: `重算统一风险队列（处理 ${result.processed} 条风险源）`,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/risks/:id', async (req, res, next) => {
+  try {
+    const detail = await getUnifiedRiskDetail(pool, req.params.id);
+    if (!detail) return res.status(404).json({ error: '未找到指定风险' });
+    res.json(detail);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/risks/:id/status', requireAdminAuth, async (req, res, next) => {
+  try {
+    const updated = await updateRiskStatus(pool, req.params.id, req.body || {});
+    if (!updated) return res.status(404).json({ error: '未找到指定风险' });
+    await recordPlatformAudit(pool, {
+      actor: req.authUser?.username || 'admin',
+      module: 'unified_risks',
+      action: `status_${updated.after.status}`,
+      targetType: 'risk',
+      targetId: req.params.id,
+      before: { status: updated.before.status, risk_level: updated.before.risk_level },
+      after: { status: updated.after.status, risk_level: updated.after.risk_level, verification: updated.after.verification_evidence_json },
+      detail: `风险「${updated.after.title}」状态由 ${updated.before.status} 变更为 ${updated.after.status}`,
+    });
+    res.json({ ok: true, risk: updated.after });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/alerts', async (req, res, next) => {
+  try {
+    res.json(
+      await listUnifiedAlerts(pool, {
+        triage_status: req.query.triage_status,
+        severity: req.query.severity,
+        source_type: req.query.source_type,
+        q: req.query.q,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/alerts/attack-coverage', async (_req, res, next) => {
+  try {
+    res.json(await getAttackCoverageMatrix(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/alerts/auto-correlate', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await autoCorrelateAlerts(pool, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/alerts/:id/workbench', async (req, res, next) => {
+  try {
+    const wb = await getAlertWorkbench(pool, req.params.id);
+    if (!wb) return res.status(404).json({ error: '未找到对应安全事件' });
+    res.json(wb);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/alerts/:id/verify-stop', requireAdminAuth, async (req, res, next) => {
+  try {
+    const out = await verifyAlertAttackStopped(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    if (!out) return res.status(404).json({ error: '未找到对应安全事件' });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/workflow/runs/:id/compensate', requireAdminAuth, async (req, res, next) => {
+  try {
+    const run = await compensateWorkflowRun(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    if (!run) return res.status(404).json({ error: '未找到指定执行记录' });
+    res.json({ ok: true, run });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/alerts/ingest', requireAdminAuth, async (req, res, next) => {
+  try {
+    const alert = await ingestUnifiedAlert(pool, req.body || {});
+    res.json({ ok: true, alert });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/alerts/:id/triage', requireAdminAuth, async (req, res, next) => {
+  try {
+    const alert = await triageUnifiedAlert(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    if (!alert) return res.status(404).json({ error: '未找到指定告警' });
+    res.json({ ok: true, alert });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/approvals', async (req, res, next) => {
+  try {
+    res.json({ items: await listApprovals(pool, req.query.status || 'all') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/workflow/actions', requireAdminAuth, async (req, res, next) => {
+  try {
+    const result = await requestWorkflowAction(pool, req.body || {}, req.authUser?.username || 'admin');
+    res.json({ ok: !result.blockedByPrecheck, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/approvals/:id/decision', requireAdminAuth, async (req, res, next) => {
+  try {
+    const result = await decideApproval(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    if (!result) return res.status(404).json({ error: '未找到指定审批单' });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/workflow/runs/:id/rollback', requireAdminAuth, async (req, res, next) => {
+  try {
+    const run = await rollbackWorkflowRun(pool, req.params.id, req.authUser?.username || 'admin', req.body?.reason || '');
+    if (!run) return res.status(404).json({ error: '未找到指定执行记录' });
+    res.json({ ok: true, run });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/inbox/todos', async (_req, res, next) => {
+  try {
+    res.json(await getUnifiedInboxTodos(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/ops/metrics', async (_req, res, next) => {
+  try {
+    res.json(await getOpsMetrics(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/platform-audit/logs', async (req, res, next) => {
+  try {
+    res.json({
+      items: await listPlatformAuditLogs(pool, {
+        module: req.query.module,
+        action: req.query.action,
+        actor: req.query.actor,
+        result: req.query.result,
+        limit: req.query.limit,
+      }),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// P1: Unified Connectors, Policy Lifecycle & Intel-Asset Collision APIs
+// =========================================================================
+app.get('/api/connectors', async (req, res, next) => {
+  try {
+    res.json(await listUnifiedConnectors(pool, { category: req.query.category || 'all' }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/connectors', requireAdminAuth, async (req, res, next) => {
+  try {
+    if (!req.body?.name) return res.status(400).json({ error: '连接器名称不能为空' });
+    const connector = await createUnifiedConnector(pool, req.body, req.authUser?.username || 'admin');
+    res.json({ ok: true, connector });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/connectors/:id/health', requireAdminAuth, async (req, res, next) => {
+  try {
+    const out = await healthCheckConnector(pool, req.params.id, req.authUser?.username || 'admin');
+    if (!out) return res.status(404).json({ error: '未找到指定连接器' });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/connectors/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const ok = await deleteUnifiedConnector(pool, req.params.id, req.authUser?.username || 'admin');
+    if (!ok) return res.status(404).json({ error: '未找到指定连接器' });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/:id/conflict-check', requireAdminAuth, async (req, res, next) => {
+  try {
+    const out = await checkPolicyConflicts(pool, req.params.id, req.authUser?.username || 'admin');
+    if (!out) return res.status(404).json({ error: '未找到指定策略' });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/:id/canary', requireAdminAuth, async (req, res, next) => {
+  try {
+    const out = await runPolicyCanary(pool, req.params.id, req.authUser?.username || 'admin');
+    if (!out) return res.status(404).json({ error: '未找到指定策略' });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/:id/readback', requireAdminAuth, async (req, res, next) => {
+  try {
+    const out = await verifyPolicyReadback(pool, req.params.id, req.authUser?.username || 'admin');
+    if (!out) return res.status(404).json({ error: '未找到指定策略' });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/defense-rules/reclaim-expired', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await reclaimExpiredPolicies(pool, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/p1/intel-asset-collide', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await runIntelAssetRiskCollision(pool, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// P2: Evidence-Backed AI Security Copilot APIs
+// =========================================================================
+app.post('/api/copilot/analyze', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await runCopilotAnalysis(pool, req.body || {}, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/copilot/history', async (req, res, next) => {
+  try {
+    res.json({ items: await listCopilotHistory(pool, req.query.limit || 15) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Error handler
 app.use((err, _req, res, _next) => {
   const status = Number(err?.status || err?.statusCode) || 500;
@@ -2166,6 +3444,23 @@ async function bootstrap() {
   seedDefaultPlatformAssets(pool)
     .then(() => console.log('[Asset Platform] Default asset inventory initialized.'))
     .catch((err) => console.error('[Asset Platform] Init warning:', err?.message || err));
+  seedDefaultSecurityEventData(pool)
+    .then(() => console.log('[Security Events] Default event sources and alerts initialized.'))
+    .catch((err) => console.error('[Security Events] Init warning:', err?.message || err));
+  seedDefaultDefenseRulesData(pool)
+    .then(() => ensureDefenseRulesLifecycleSeed(pool))
+    .then(() => console.log('[Defense Rules] Default connectors, lifecycle policies & ACL audit initialized.'))
+    .catch((err) => console.error('[Defense Rules] Init warning:', err?.message || err));
+  // P0/P1 Unified Foundation initial convergence (non-blocking after base seeds)
+  setTimeout(() => {
+    syncUnifiedAssetsAndIdentities(pool)
+      .then(() => recalculateUnifiedRisks(pool))
+      .then(() => syncUnifiedAlerts(pool))
+      .then(() => syncUnifiedConnectors(pool))
+      .then(() => normalizeDefenseRuleClasses(pool))
+      .then(() => console.log('[P0/P1 Core] Unified assets, risks, alerts, connectors & policy classes converged.'))
+      .catch((err) => console.error('[P0/P1 Core] Convergence warning:', err?.message || err));
+  }, 2500);
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[AegisOps API + PG] Server listening on http://0.0.0.0:${PORT} (100% Real Data Mode)`);
   });
@@ -2207,7 +3502,7 @@ async function bootstrap() {
       // Synchronize all downstream views (Trends, Library, Vendors, Hot Intel) & pre-warm hot cache
       dashboardCache.clear();
       clearHotRankCache();
-      await getHotEnterpriseRankings({ category: '', component: '', days: 365, limit: 50 }).catch(() => {});
+      await getHotEnterpriseRankings({ category: '', component: '', days: 365, limit: 80 }).catch(() => {});
 
       // Auto-dispatch deduplicated high-risk alert subscriptions
       const alertRes = await runAllEnabledSubscriptionsDispatch();
@@ -2233,7 +3528,7 @@ async function bootstrap() {
   registerUnifiedIntelCycleRunner(runUnifiedIntelCycle);
   await rescheduleHotIntelAutoRefresh();
   // Immediately pre-warm home page hot-intel cache on boot so first visitor gets <10ms response
-  getHotEnterpriseRankings({ category: '', component: '', days: 365, limit: 50 })
+  getHotEnterpriseRankings({ category: '', component: '', days: 365, limit: 80 })
     .then(() => console.log('[Cache Warmup] Hot-intel home ranking pre-warmed.'))
     .catch(() => {});
   setTimeout(async () => {

@@ -299,6 +299,42 @@ export function generateAiRule(payload: {
   });
 }
 
+export interface AiRuleValidationCheck {
+  name: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface AiRuleValidationResult {
+  ok: boolean;
+  valid: boolean;
+  rule_type: string;
+  score: number;
+  summary: string;
+  checks: AiRuleValidationCheck[];
+  errors: string[];
+  warnings: string[];
+  simulation: {
+    ran: boolean;
+    matched: boolean;
+    verdict: string;
+    matched_patterns: string[];
+    tested_patterns: number;
+  };
+}
+
+export function validateAiRule(payload: {
+  rule_type: string;
+  code: string;
+  sample_payload?: string;
+}): Promise<AiRuleValidationResult> {
+  return fetchJson('/api/ai/validate-rule', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function deleteAiRule(id: string): Promise<{ ok: boolean }> {
   return fetchJson(`/api/ai/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
@@ -1535,8 +1571,18 @@ export interface DataSecurityAsset {
   owner: string;
   encryption_status: string;
   masking_policy: string;
+  engine?: string;
+  node_role?: 'physical_table' | 'dim_table' | 'source_table' | 'relational_table' | 'app_service' | string;
+  env?: string;
   columns_json: Array<{ name: string; type: string }>;
   last_scanned_at: string;
+}
+
+export interface DataColumnLineageItem {
+  source_col: string;
+  target_col: string;
+  transform: string;
+  level?: string;
 }
 
 export interface DataLineageEdge {
@@ -1546,18 +1592,106 @@ export interface DataLineageEdge {
   transform_type: string;
   pipeline_name: string;
   sensitivity_propagated: string;
-  source: { id: string; name: string; asset_type: string; sensitivity_level: string };
-  target: { id: string; name: string; asset_type: string; sensitivity_level: string };
+  lineage_kind?: 'hive_etl' | 'app_call' | string;
+  column_lineage_json?: DataColumnLineageItem[];
+  source: Partial<DataSecurityAsset> & { id: string; name: string; asset_type: string; sensitivity_level: string };
+  target: Partial<DataSecurityAsset> & { id: string; name: string; asset_type: string; sensitivity_level: string };
 }
 
 export interface DataClassificationRule {
   id: string;
   name: string;
   pattern: string;
+  content_pattern?: string;
+  comment_pattern?: string;
+  combine_logic?: 'AND' | 'OR';
+  category_path?: string;
+  ai_prompt?: string;
+  ai_channel_id?: string;
+  recognition_mode?: 'regex' | 'llm' | 'hybrid';
+  match_scope?: 'column_name' | 'content' | 'column_and_content';
+  confidence_threshold?: number;
+  compliance_framework?: string;
+  sample_values?: string;
   target_category: string;
   sensitivity_level: 'L1' | 'L2' | 'L3' | 'L4';
   enabled: boolean;
   hit_count: number;
+}
+
+export interface DataClassificationCategory {
+  id: string;
+  parent_id: string;
+  name: string;
+  level: number;
+  default_sensitivity: 'L1' | 'L2' | 'L3' | 'L4';
+  description: string;
+}
+
+export interface DataClassificationTask {
+  id: string;
+  name: string;
+  target_engine: string;
+  schedule_type: 'once' | 'daily' | 'weekly' | 'monthly';
+  recognition_mode: 'regex' | 'llm' | 'hybrid';
+  compliance_framework: string;
+  status: string;
+  scanned_assets: number;
+  hit_fields: number;
+  last_run_at?: string | null;
+}
+
+export interface DataClassificationTemplate {
+  id: string;
+  name: string;
+  description: string;
+  rules: Array<{
+    id: string;
+    name: string;
+    recognition_mode?: 'regex' | 'llm' | 'hybrid';
+    match_scope?: 'column_name' | 'content' | 'column_and_content';
+    pattern?: string;
+    content_pattern?: string;
+    ai_prompt?: string;
+    target_category: string;
+    sensitivity_level: 'L1' | 'L2' | 'L3' | 'L4';
+    compliance_framework?: string;
+    confidence_threshold?: number;
+  }>;
+}
+
+export interface RuleTestResult {
+  ok: boolean;
+  mode: 'regex' | 'llm' | 'hybrid';
+  engine: string;
+  matched: boolean;
+  confidence: number;
+  recommended_level: 'L1' | 'L2' | 'L3' | 'L4';
+  recommended_category: string;
+  matched_by: string[];
+  rationale: string;
+}
+
+export interface AiClassificationSuggestion {
+  asset_id: string;
+  asset_name: string;
+  current_level: 'L1' | 'L2' | 'L3' | 'L4';
+  current_category: string;
+  recommended_level: 'L1' | 'L2' | 'L3' | 'L4';
+  recommended_category: string;
+  confidence: number;
+  sensitive_columns: string[];
+  rationale: string;
+  changed: boolean;
+}
+
+export interface AiClassificationScanResult {
+  ok: boolean;
+  mode: string;
+  model_name: string;
+  compliance_framework: string;
+  scanned_count: number;
+  suggestions: AiClassificationSuggestion[];
 }
 
 export interface DataMaskingPolicy {
@@ -1565,14 +1699,38 @@ export interface DataMaskingPolicy {
   policy_mode: 'column_encryption' | 'data_encryption' | 'api_dynamic';
   name: string;
   algorithm: string;
+  algo_type?: string;
+  algo_params_json?: Record<string, any>;
   scope: string;
   target_table: string;
   target_column: string;
   kms_key_alias: string;
   api_endpoint: string;
+  whitelist_roles?: string;
+  apply_scene?: string;
+  key_rotation_days?: number;
   sample_before: string;
   sample_after: string;
   enabled: boolean;
+}
+
+export interface StaticMaskingJobRule {
+  column: string;
+  algo: 'mask' | 'encrypt' | 'hash' | 'replace' | 'truncate' | 'shuffle';
+  params?: Record<string, any>;
+}
+
+export interface StaticMaskingJob {
+  id: string;
+  name: string;
+  source_asset: string;
+  target_destination: string;
+  rules_json: StaticMaskingJobRule[];
+  status: 'ready' | 'running' | 'completed' | 'failed';
+  masked_rows: number;
+  preview_json: Array<{ row: number; before: Record<string, string>; after: Record<string, string> }>;
+  last_run_at?: string | null;
+  created_at?: string;
 }
 
 export interface DataBaselineCheck {
@@ -1641,6 +1799,8 @@ export interface ApiMaskTransformResult {
   ok: boolean;
   mode: string;
   algorithm: string;
+  bypassedByWhitelist?: boolean;
+  role?: string;
   hitCount: number;
   matchedFields: string[];
   elapsedMs: number;
@@ -1675,13 +1835,24 @@ export function fetchDataCatalog(q = ''): Promise<{
   return fetchJson(`/api/data-security/catalog${qs}`);
 }
 
-export function fetchClassificationRules(): Promise<{ items: DataClassificationRule[] }> {
+export function fetchClassificationRules(): Promise<{ items: DataClassificationRule[]; templates?: DataClassificationTemplate[] }> {
   return fetchJson('/api/data-security/rules');
 }
 
 export function createClassificationRule(payload: {
   name: string;
-  pattern: string;
+  pattern?: string;
+  content_pattern?: string;
+  comment_pattern?: string;
+  combine_logic?: 'AND' | 'OR';
+  category_path?: string;
+  ai_prompt?: string;
+  ai_channel_id?: string;
+  recognition_mode?: 'regex' | 'llm' | 'hybrid';
+  match_scope?: 'column_name' | 'content' | 'column_and_content';
+  confidence_threshold?: number;
+  compliance_framework?: string;
+  sample_values?: string;
   target_category: string;
   sensitivity_level: 'L1' | 'L2' | 'L3' | 'L4';
 }): Promise<{ ok: boolean; rule: DataClassificationRule }> {
@@ -1689,6 +1860,130 @@ export function createClassificationRule(payload: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+  });
+}
+
+export function updateClassificationRule(
+  id: string,
+  payload: Partial<DataClassificationRule>
+): Promise<{ ok: boolean; rule: DataClassificationRule }> {
+  return fetchJson(`/api/data-security/rules/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteClassificationRule(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/data-security/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function testClassificationRule(payload: {
+  recognition_mode: 'regex' | 'llm' | 'hybrid';
+  pattern?: string;
+  content_pattern?: string;
+  comment_pattern?: string;
+  combine_logic?: 'AND' | 'OR';
+  ai_prompt?: string;
+  ai_channel_id?: string;
+  column_name?: string;
+  column_comment?: string;
+  sample_text?: string;
+  target_category?: string;
+  sensitivity_level?: 'L1' | 'L2' | 'L3' | 'L4';
+}): Promise<RuleTestResult> {
+  return fetchJson('/api/data-security/rules/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchClassificationCategories(): Promise<{ items: DataClassificationCategory[] }> {
+  return fetchJson('/api/data-security/categories');
+}
+
+export function createClassificationCategoryApi(payload: {
+  parent_id?: string;
+  name: string;
+  default_sensitivity: 'L1' | 'L2' | 'L3' | 'L4';
+  description?: string;
+}): Promise<{ ok: boolean; category: DataClassificationCategory }> {
+  return fetchJson('/api/data-security/categories', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteClassificationCategoryApi(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/data-security/categories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function fetchClassificationTasks(): Promise<{ items: DataClassificationTask[] }> {
+  return fetchJson('/api/data-security/classification-tasks');
+}
+
+export function createClassificationTaskApi(payload: {
+  name: string;
+  target_engine: string;
+  schedule_type: 'once' | 'daily' | 'weekly' | 'monthly';
+  recognition_mode: 'regex' | 'llm' | 'hybrid';
+  compliance_framework: string;
+}): Promise<{ ok: boolean; task: DataClassificationTask }> {
+  return fetchJson('/api/data-security/classification-tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runClassificationTaskApi(id: string): Promise<{ ok: boolean; task: DataClassificationTask }> {
+  return fetchJson(`/api/data-security/classification-tasks/${encodeURIComponent(id)}/run`, { method: 'POST' });
+}
+
+export function deleteClassificationTaskApi(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/data-security/classification-tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function reviseAssetClassificationApi(
+  assetId: string,
+  payload: { sensitivity_level: 'L1' | 'L2' | 'L3' | 'L4'; category?: string }
+): Promise<{ ok: boolean; asset: DataSecurityAsset }> {
+  return fetchJson(`/api/data-security/assets/${encodeURIComponent(assetId)}/classification`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function applyClassificationTemplate(templateId: string): Promise<{ ok: boolean; template: string; installed: number }> {
+  return fetchJson(`/api/data-security/rules/templates/${encodeURIComponent(templateId)}`, {
+    method: 'POST',
+  });
+}
+
+export function runAiClassificationScan(payload: {
+  ai_channel_id?: string;
+  compliance_framework?: string;
+  confidence_threshold?: number;
+}): Promise<AiClassificationScanResult> {
+  return fetchJson('/api/data-security/classification/ai-scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function applyAiClassificationSuggestions(
+  suggestions: AiClassificationSuggestion[]
+): Promise<{ ok: boolean; updated: number }> {
+  return fetchJson('/api/data-security/classification/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ suggestions }),
   });
 }
 
@@ -1708,11 +2003,16 @@ export function createMaskingPolicy(payload: {
   policy_mode: 'column_encryption' | 'data_encryption' | 'api_dynamic';
   name: string;
   algorithm: string;
+  algo_type?: string;
+  algo_params_json?: Record<string, any>;
   scope?: string;
   target_table?: string;
   target_column?: string;
   kms_key_alias?: string;
   api_endpoint?: string;
+  whitelist_roles?: string;
+  apply_scene?: string;
+  key_rotation_days?: number;
 }): Promise<{ ok: boolean; policy: DataMaskingPolicy }> {
   return fetchJson('/api/data-security/masking', {
     method: 'POST',
@@ -1721,10 +2021,30 @@ export function createMaskingPolicy(payload: {
   });
 }
 
+export function updateMaskingPolicy(
+  id: string,
+  payload: Partial<DataMaskingPolicy>
+): Promise<{ ok: boolean; policy: DataMaskingPolicy }> {
+  return fetchJson(`/api/data-security/masking/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteMaskingPolicy(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/data-security/masking/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
 export function transformApiMasking(payload: {
-  mode: 'auto_mask' | 'field_encrypt' | 'field_decrypt' | 'field_hash';
+  mode: 'auto_mask' | 'field_encrypt' | 'field_decrypt' | 'field_hash' | 'replace' | 'truncate' | 'shuffle';
   fields?: string[];
   payload: any;
+  algo_params?: Record<string, any>;
+  role?: string;
+  whitelist_roles?: string;
 }): Promise<ApiMaskTransformResult> {
   return fetchJson('/api/data-security/api-masking/transform', {
     method: 'POST',
@@ -1738,6 +2058,35 @@ export function toggleMaskingPolicy(id: string, enabled: boolean): Promise<{ ok:
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled }),
+  });
+}
+
+export function fetchStaticMaskingJobs(): Promise<{ items: StaticMaskingJob[] }> {
+  return fetchJson('/api/data-security/static-masking-jobs');
+}
+
+export function createStaticMaskingJob(payload: {
+  name: string;
+  source_asset: string;
+  target_destination: string;
+  rules: StaticMaskingJobRule[];
+}): Promise<{ ok: boolean; job: StaticMaskingJob }> {
+  return fetchJson('/api/data-security/static-masking-jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runStaticMaskingJob(id: string): Promise<{ ok: boolean; job: StaticMaskingJob }> {
+  return fetchJson(`/api/data-security/static-masking-jobs/${encodeURIComponent(id)}/run`, {
+    method: 'POST',
+  });
+}
+
+export function deleteStaticMaskingJob(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/data-security/static-masking-jobs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   });
 }
 
@@ -1827,6 +2176,24 @@ export function updateDataRiskEventStatus(id: string, status: 'open' | 'investig
 // =========================================================================
 // Asset Governance Platform (Cloud API / PAM / Manual Hosts, DB, Web, Open Agents)
 // =========================================================================
+export type AssetCriticality = 'core' | 'important' | 'normal' | 'edge';
+export type AssetEnvironment = 'prod' | 'staging' | 'test' | 'dev';
+export type AssetSensitivity = 'L1' | 'L2' | 'L3' | 'L4';
+
+export interface AssetBusinessProfile {
+  asset_key: string;
+  hostname: string;
+  ip_address: string;
+  business_unit: string;
+  business_system: string;
+  criticality: AssetCriticality;
+  environment: AssetEnvironment;
+  data_sensitivity: AssetSensitivity;
+  owner: string;
+  tags_json?: string[];
+  updated_at?: string;
+}
+
 export interface PlatformHost {
   id: string;
   hostname: string;
@@ -1836,7 +2203,12 @@ export interface PlatformHost {
   vendor: string;
   region: string;
   business_unit: string;
+  business_system?: string;
+  criticality?: AssetCriticality;
+  environment?: AssetEnvironment;
+  data_sensitivity?: AssetSensitivity;
   owner: string;
+  tags_json?: string[];
   source_type: string;
   source_id: string;
   ports: string;
@@ -1853,7 +2225,12 @@ export interface PlatformDatabase {
   host: string;
   port: number;
   business_unit: string;
+  business_system?: string;
+  criticality?: AssetCriticality;
+  environment?: AssetEnvironment;
+  data_sensitivity?: AssetSensitivity;
   owner: string;
+  tags_json?: string[];
   source_type: string;
   status: string;
   latency_ms: number | null;
@@ -1876,16 +2253,52 @@ export interface PlatformWebsite {
   tech_stack: string;
   tls_issuer: string;
   business_unit: string;
+  business_system?: string;
+  criticality?: AssetCriticality;
+  environment?: AssetEnvironment;
+  data_sensitivity?: AssetSensitivity;
   owner: string;
+  tags_json?: string[];
   source_type: string;
   status: string;
   last_scanned_at: string | null;
 }
 
+export function batchTagPlatformAssets(payload: {
+  targets: Array<{
+    kind: 'host' | 'database' | 'website';
+    id?: string;
+    asset_key: string;
+    hostname: string;
+    ip_address?: string;
+    business_unit?: string;
+    business_system?: string;
+    criticality?: AssetCriticality;
+    environment?: AssetEnvironment;
+    data_sensitivity?: AssetSensitivity;
+    owner?: string;
+    existing_tags?: string[];
+  }>;
+  tags: string[];
+  mode: 'append' | 'replace';
+  criticality?: AssetCriticality;
+  environment?: AssetEnvironment;
+  data_sensitivity?: AssetSensitivity;
+  business_unit?: string;
+  business_system?: string;
+  owner?: string;
+}): Promise<{ ok: boolean; updated: number; mode: string; tags: string[] }> {
+  return fetchJson('/api/asset-platform/batch-tag', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
 export interface AssetIntegration {
   id: string;
   name: string;
-  category: 'cloud_api' | 'pam_bastion' | 'db_api';
+  category: 'cloud_api' | 'pam_bastion' | 'db_api' | 'vuln_scanner';
   provider: string;
   endpoint: string;
   region: string;
@@ -1911,6 +2324,105 @@ export function createPlatformHost(payload: Partial<PlatformHost> & { components
   });
 }
 
+export interface AutoMapFieldMatch {
+  target: string;
+  targetLabel: string;
+  sourceKey: string;
+  rawSample: string;
+  mappedValue: string;
+}
+
+export interface HostApiPreviewResult {
+  ok: boolean;
+  detectedSchema: string;
+  totalDetected: number;
+  mappings: AutoMapFieldMatch[];
+  previewItems: Array<Partial<PlatformHost>>;
+}
+
+export function previewAutoMapHosts(payload: Record<string, any> | Array<Record<string, any>>): Promise<HostApiPreviewResult> {
+  return fetchJson('/api/asset-platform/hosts/preview-map', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function batchIngestPlatformHosts(
+  payload: Record<string, any> | Array<Record<string, any>>
+): Promise<{
+  ok: boolean;
+  ingested: number;
+  detectedSchema?: string;
+  mappings?: AutoMapFieldMatch[];
+  items: PlatformHost[];
+}> {
+  return fetchJson('/api/asset-platform/hosts/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getHostScriptDownloadUrl(
+  kind: 'collector_py' | 'rules_yaml' | 'collector_go' | 'linux_sh' | 'windows_ps1' | 'edr_client_sh' | 'ansible_playbook',
+  origin?: string
+): string {
+  const qs = new URLSearchParams({ download: '1' });
+  if (origin) qs.set('origin', origin);
+  return `/api/asset-platform/scripts/${encodeURIComponent(kind)}?${qs.toString()}`;
+}
+
+export function updatePlatformHost(
+  id: string,
+  payload: Partial<PlatformHost>
+): Promise<{ ok: boolean; host: PlatformHost }> {
+  return fetchJson(`/api/asset-platform/hosts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface AssetScanResult {
+  ok: boolean;
+  mode: 'edr' | 'scanner_api' | 'both';
+  target: { hostname: string; ip_address: string; asset_type: string };
+  edr: {
+    ok: boolean;
+    connected: boolean;
+    host_found: boolean;
+    open_vulns: number;
+    component_count: number;
+    latency_ms?: number;
+    message: string;
+  } | null;
+  scanner: {
+    ok: boolean;
+    configured: boolean;
+    connector_name?: string;
+    http_status?: number;
+    latency_ms?: number;
+    ingested_count: number;
+    message: string;
+  } | null;
+}
+
+export function scanAssetTarget(payload: {
+  asset_type?: 'host' | 'database' | 'container' | 'web';
+  host_id?: string;
+  hostname: string;
+  ip_address?: string;
+  mode: 'edr' | 'scanner_api' | 'both';
+  scanner_integration_id?: string;
+}): Promise<AssetScanResult> {
+  return fetchJson('/api/asset-platform/scan-target', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function deletePlatformHost(id: string): Promise<{ ok: boolean }> {
   return fetchJson(`/api/asset-platform/hosts/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
@@ -1922,6 +2434,14 @@ export function fetchPlatformDatabases(): Promise<{ items: PlatformDatabase[] }>
 export function createPlatformDatabase(payload: Partial<PlatformDatabase>): Promise<{ ok: boolean; database: PlatformDatabase }> {
   return fetchJson('/api/asset-platform/databases', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlatformDatabase(id: string, payload: Partial<PlatformDatabase>): Promise<{ ok: boolean; database: PlatformDatabase }> {
+  return fetchJson(`/api/asset-platform/databases/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
@@ -1942,6 +2462,14 @@ export function fetchPlatformWebsites(): Promise<{ items: PlatformWebsite[] }> {
 export function createPlatformWebsite(payload: Partial<PlatformWebsite>): Promise<{ ok: boolean; website: PlatformWebsite }> {
   return fetchJson('/api/asset-platform/websites', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlatformWebsite(id: string, payload: Partial<PlatformWebsite>): Promise<{ ok: boolean; website: PlatformWebsite }> {
+  return fetchJson(`/api/asset-platform/websites/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
@@ -1974,7 +2502,7 @@ export function fetchAssetIntegrations(): Promise<{ items: AssetIntegration[] }>
 
 export function createAssetIntegration(payload: {
   name: string;
-  category: 'cloud_api' | 'pam_bastion' | 'db_api';
+  category: 'cloud_api' | 'pam_bastion' | 'db_api' | 'vuln_scanner';
   provider: string;
   endpoint: string;
   region?: string;
@@ -1998,16 +2526,1218 @@ export function deleteAssetIntegration(id: string): Promise<{ ok: boolean }> {
 
 export function ingestOpenAgentHeartbeat(payload: {
   agent_type: string;
+  source_type?: string;
+  vendor?: string;
   hostname: string;
   ip_address?: string;
   os_name?: string;
   ports?: string | number[];
   components?: Array<Record<string, any>>;
   business_unit?: string;
+  business_system?: string;
+  criticality?: AssetCriticality;
+  environment?: AssetEnvironment;
+  data_sensitivity?: AssetSensitivity;
+  owner?: string;
 }): Promise<{ ok: boolean; host: PlatformHost }> {
   return fetchJson('/api/asset-platform/agents/heartbeat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchAssetBusinessProfiles(): Promise<{ items: AssetBusinessProfile[] }> {
+  return fetchJson('/api/asset-platform/business-profiles');
+}
+
+export function upsertAssetBusinessProfile(payload: Partial<AssetBusinessProfile>): Promise<{ ok: boolean; profile: AssetBusinessProfile }> {
+  return fetchJson('/api/asset-platform/business-profiles', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAssetBusinessProfile(assetKey: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/asset-platform/business-profiles/${encodeURIComponent(assetKey)}`, { method: 'DELETE' });
+}
+
+// =========================================================================
+// Attack Surface Governance (Vulns / High-Risk Ports & ACL / Weak Passwords)
+// =========================================================================
+export type AttackSurfaceCategory = 'vuln' | 'port_acl' | 'weak_pass';
+
+export interface AttackSurfaceFinding {
+  id: string;
+  category: AttackSurfaceCategory;
+  source_type: 'scanner_api' | 'code_audit_api' | 'manual_upload' | 'edr';
+  scanner_name: string;
+  asset_name: string;
+  asset_ip: string;
+  asset_type: 'host' | 'database' | 'container' | 'web' | 'code_repo';
+  scope: 'internet' | 'internal';
+  port: string;
+  protocol: string;
+  service_name: string;
+  acl_policy: string;
+  username: string;
+  cve_id: string;
+  cwe_id?: string;
+  rule_id?: string;
+  repo_name?: string;
+  file_path?: string;
+  line_number?: number;
+  language?: string;
+  code_snippet?: string;
+  title: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  status: 'open' | 'fixed' | 'ignored';
+  detail: string;
+  remediation: string;
+  raw_json?: Record<string, any>;
+  created_at: string;
+}
+
+export function fetchAttackSurfaceFindings(params?: {
+  category?: string;
+  status?: string;
+  source_type?: string;
+  asset_type?: string;
+  q?: string;
+  sync_edr?: boolean;
+}): Promise<{
+  items: AttackSurfaceFinding[];
+  counts: Record<AttackSurfaceCategory, { total: number; open: number }>;
+  vulnBySource?: { edr: number; scanner_api: number; code_audit_api: number; manual_upload: number };
+}> {
+  const qs = new URLSearchParams();
+  if (params?.category) qs.set('category', params.category);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.source_type) qs.set('source_type', params.source_type);
+  if (params?.asset_type) qs.set('asset_type', params.asset_type);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.sync_edr) qs.set('sync_edr', 'true');
+  const s = qs.toString();
+  return fetchJson(`/api/attack-surface/findings${s ? `?${s}` : ''}`);
+}
+
+export function ingestAttackSurfaceFindings(payload: {
+  category: AttackSurfaceCategory;
+  source_type?: 'scanner_api' | 'code_audit_api' | 'manual_upload';
+  scanner_name?: string;
+  format?: 'auto' | 'json' | 'csv' | 'nmap_xml';
+  content?: string;
+  items?: Array<Record<string, any>>;
+}): Promise<{ ok: boolean; ingested: number; formatDetected: string; items: AttackSurfaceFinding[] }> {
+  return fetchJson('/api/attack-surface/ingest', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function ingestCodeAuditFindings(payload: {
+  source_type?: 'code_audit_api' | 'manual_upload';
+  scanner_name?: string;
+  format?: 'auto' | 'json' | 'csv';
+  content?: string;
+  items?: Array<Record<string, any>>;
+}): Promise<{ ok: boolean; ingested: number; formatDetected: string; items: AttackSurfaceFinding[] }> {
+  return fetchJson('/api/attack-surface/code-audit/ingest', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAttackSurfaceFindingStatus(
+  id: string,
+  status: 'open' | 'fixed' | 'ignored'
+): Promise<{ ok: boolean; item: AttackSurfaceFinding }> {
+  return fetchJson(`/api/attack-surface/findings/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+}
+
+export function deleteAttackSurfaceFinding(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/attack-surface/findings/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// =========================================================================
+// External Security Events (Lightweight API Ingest + SOAR Dispatch)
+// =========================================================================
+export type SecurityEventSeverity = 'critical' | 'high' | 'medium' | 'low';
+export type SecurityEventStatus = 'open' | 'dispatched' | 'closed' | 'ignored';
+
+export interface SecurityEventItem {
+  id: string;
+  event_no: string;
+  source_id: string;
+  source_platform: string;
+  platform_type: string;
+  title: string;
+  severity: SecurityEventSeverity;
+  category: string;
+  status: SecurityEventStatus;
+  src_ip: string;
+  dst_ip: string;
+  asset_name: string;
+  cve_id: string;
+  summary: string;
+  soar_incident_id: string;
+  soar_incident_no: string;
+  occurred_at: string;
+  raw_payload: Record<string, any>;
+  created_at: string;
+}
+
+export interface SecurityEventSource {
+  id: string;
+  name: string;
+  platform_type: string;
+  ingest_mode: 'webhook_push' | 'api_pull';
+  endpoint_url: string;
+  auth_type: string;
+  auth_header: string;
+  has_secret: boolean;
+  auth_secret_masked: string;
+  ingest_token: string;
+  field_mapping_json: Record<string, any>;
+  enabled: boolean;
+  event_count: number;
+  last_received_at: string | null;
+  last_status: string;
+  last_message: string;
+  created_at: string;
+}
+
+export interface SecurityEventsResponse {
+  items: SecurityEventItem[];
+  stats: {
+    total: number;
+    open: number;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    dispatched: number;
+    closed: number;
+    today_count: number;
+    source_count: number;
+    enabled_source_count: number;
+    by_platform: Record<string, number>;
+    earliest_open: { id: string; event_no: string; title: string; severity: string; occurred_at: string } | null;
+  };
+}
+
+export function fetchSecurityEvents(params?: {
+  severity?: string;
+  status?: string;
+  platform_type?: string;
+  source_id?: string;
+  q?: string;
+}): Promise<SecurityEventsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.severity) qs.set('severity', params.severity);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.platform_type) qs.set('platform_type', params.platform_type);
+  if (params?.source_id) qs.set('source_id', params.source_id);
+  if (params?.q) qs.set('q', params.q);
+  const s = qs.toString();
+  return fetchJson(`/api/security-events${s ? `?${s}` : ''}`);
+}
+
+export function ingestSecurityEvents(
+  payload: Record<string, any> | Array<Record<string, any>>,
+  sourceId?: string,
+  ingestToken?: string
+): Promise<{ ok: boolean; ingested: number; items: SecurityEventItem[] }> {
+  const path = sourceId ? `/api/security-events/ingest/${encodeURIComponent(sourceId)}` : '/api/security-events/ingest';
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (ingestToken) headers['X-Ingest-Token'] = ingestToken;
+  return fetchJson(path, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateSecurityEvent(
+  id: string,
+  payload: { status?: SecurityEventStatus; soar_incident_id?: string; soar_incident_no?: string }
+): Promise<{ ok: boolean; item: SecurityEventItem }> {
+  return fetchJson(`/api/security-events/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSecurityEvent(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/security-events/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function fetchSecurityEventSources(): Promise<{ items: SecurityEventSource[] }> {
+  return fetchJson('/api/security-events/sources');
+}
+
+export function createSecurityEventSource(payload: Partial<SecurityEventSource> & { auth_secret?: string }): Promise<{
+  ok: boolean;
+  source: SecurityEventSource;
+}> {
+  return fetchJson('/api/security-events/sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateSecurityEventSource(
+  id: string,
+  payload: Partial<SecurityEventSource> & { auth_secret?: string; regenerate_token?: boolean }
+): Promise<{ ok: boolean; source: SecurityEventSource }> {
+  return fetchJson(`/api/security-events/sources/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSecurityEventSource(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/security-events/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function testSecurityEventSource(id: string): Promise<{
+  ok: boolean;
+  mode: string;
+  http_status?: number;
+  latency_ms?: number;
+  ingest_path?: string;
+  message: string;
+}> {
+  return fetchJson(`/api/security-events/sources/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+// =========================================================================
+// Defense Rules Center (Firewall / WAF / EDR / Detection Models + Reserved APIs)
+// =========================================================================
+export type DefenseProductType = 'firewall' | 'waf' | 'edr' | 'siem_detection';
+export type DefenseRuleStatus = 'draft' | 'deployed' | 'disabled' | 'failed';
+
+export interface DefenseRuleRiskFlag {
+  category: 'over_permissive' | 'redundant' | 'expired' | 'asset_offline' | 'dispatch_failed' | string;
+  code: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | string;
+  message: string;
+}
+
+export interface DefenseRuleItem {
+  id: string;
+  rule_code: string;
+  product_type: DefenseProductType;
+  name: string;
+  action: string;
+  severity: SecurityEventSeverity;
+  status: DefenseRuleStatus;
+  cve_id: string;
+  cve_title?: string | null;
+  cve_severity?: string | null;
+  event_id: string;
+  event_title: string;
+  source_ai_rule_id: string;
+  target_scope: string;
+  connector_id: string;
+  connector_name?: string | null;
+  rule_content: string;
+  description: string;
+  version: number;
+  ticket_no?: string;
+  applicant?: string;
+  business_system?: string;
+  asset_refs?: string;
+  src_cidr?: string;
+  dst_cidr?: string;
+  dst_ports?: string;
+  protocol?: string;
+  policy_direction?: string;
+  policy_model?: string;
+  expires_at?: string | null;
+  risk_level?: 'none' | 'low' | 'medium' | 'high' | 'critical' | string;
+  risk_flags_json?: DefenseRuleRiskFlag[];
+  last_dispatched_at: string | null;
+  last_dispatch_status: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DefenseProductConnector {
+  id: string;
+  product_type: DefenseProductType;
+  name: string;
+  vendor: string;
+  api_url: string;
+  http_method: string;
+  auth_type: string;
+  auth_header: string;
+  has_secret: boolean;
+  auth_secret_masked: string;
+  is_configured: boolean;
+  extra_headers_json: Record<string, any>;
+  timeout_ms: number;
+  enabled: boolean;
+  last_test_status: string;
+  last_test_message: string;
+  last_test_at: string | null;
+  created_at: string;
+}
+
+export interface DefenseRuleDispatchLog {
+  id: number;
+  rule_id: string;
+  rule_code?: string;
+  rule_name?: string;
+  cve_id?: string;
+  connector_id: string;
+  connector_name: string;
+  product_type: DefenseProductType;
+  dispatch_mode: string;
+  status: string;
+  http_status: number | null;
+  latency_ms: number;
+  response_preview: string;
+  operator: string;
+  dispatched_at: string;
+}
+
+export interface DefenseProductStatsBucket {
+  total: number;
+  deployed: number;
+  draft: number;
+  disabled: number;
+  failed: number;
+  risk_count: number;
+  expired_count: number;
+  linked_cves: number;
+  linked_events: number;
+}
+
+export interface DefenseRulesOverviewResponse {
+  items: DefenseRuleItem[];
+  stats: {
+    firewall: DefenseProductStatsBucket;
+    waf: DefenseProductStatsBucket;
+    edr: DefenseProductStatsBucket;
+    siem_detection: DefenseProductStatsBucket;
+    summary: {
+      total_rules: number;
+      deployed_rules: number;
+      risk_count: number;
+      expired_count: number;
+      linked_cves: number;
+      linked_events: number;
+      connectors_total: number;
+      connectors_configured: number;
+    };
+  };
+  connectors: DefenseProductConnector[];
+  recent_dispatches: DefenseRuleDispatchLog[];
+}
+
+export function fetchDefenseRules(params?: {
+  product_type?: string;
+  status?: string;
+  cve_id?: string;
+  q?: string;
+  risk_only?: boolean;
+}): Promise<DefenseRulesOverviewResponse> {
+  const qs = new URLSearchParams();
+  if (params?.product_type) qs.set('product_type', params.product_type);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.cve_id) qs.set('cve_id', params.cve_id);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.risk_only) qs.set('risk_only', 'true');
+  const s = qs.toString();
+  return fetchJson(`/api/defense-rules${s ? `?${s}` : ''}`);
+}
+
+// =========================================================================
+// ACL Compliance Audit & Asset/Business-System Lifecycle Binding
+// =========================================================================
+export interface AclAuditAlert {
+  id: string;
+  trigger_type: string;
+  asset_name: string;
+  asset_ip: string;
+  business_system: string;
+  affected_rule_ids: string[];
+  affected_rule_count: number;
+  summary: string;
+  status: 'unread' | 'acknowledged' | 'resolved' | string;
+  created_at: string;
+}
+
+export interface DecommissionedSystemRecord {
+  business_system: string;
+  reason: string;
+  decommissioned_by: string;
+  decommissioned_at: string;
+}
+
+export interface AclAuditOverviewResponse {
+  policies: DefenseRuleItem[];
+  stats: {
+    total_firewall: number;
+    compliant_count: number;
+    risk_policy_count: number;
+    finding_count: number;
+    by_category: {
+      over_permissive: number;
+      redundant: number;
+      expired: number;
+      asset_offline: number;
+    };
+    by_severity: {
+      critical: number;
+      high: number;
+      medium: number;
+      low: number;
+    };
+    unread_alerts: number;
+    decommissioned_systems_count: number;
+  };
+  alerts: AclAuditAlert[];
+  decommissioned_systems: DecommissionedSystemRecord[];
+}
+
+export function fetchAclAuditOverview(params?: {
+  issue_type?: string;
+  risk_level?: string;
+  q?: string;
+}): Promise<AclAuditOverviewResponse> {
+  const qs = new URLSearchParams();
+  if (params?.issue_type) qs.set('issue_type', params.issue_type);
+  if (params?.risk_level) qs.set('risk_level', params.risk_level);
+  if (params?.q) qs.set('q', params.q);
+  const s = qs.toString();
+  return fetchJson(`/api/acl-audit/overview${s ? `?${s}` : ''}`);
+}
+
+export function runAclAuditNow(): Promise<{ ok: boolean; audit: AclAuditOverviewResponse['stats'] }> {
+  return fetchJson('/api/acl-audit/run', { method: 'POST' });
+}
+
+export function importAndAuditAclPolicies(payload: {
+  content: string;
+  policy_model?: 'acl-first-match' | 'application-form' | 'sg-union';
+  default_ticket_no?: string;
+}): Promise<{ ok: boolean; imported: number; audit: AclAuditOverviewResponse['stats'] }> {
+  return fetchJson('/api/acl-audit/import-audit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function decommissionBusinessSystemApi(payload: {
+  business_system: string;
+  reason?: string;
+  operator?: string;
+}): Promise<{ ok: boolean; business_system: string; alert: AclAuditAlert | null }> {
+  return fetchJson('/api/acl-audit/decommission-system', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function restoreBusinessSystemApi(businessSystem: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/acl-audit/decommission-system/${encodeURIComponent(businessSystem)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function updateAclAlertStatusApi(
+  id: string,
+  status: 'unread' | 'acknowledged' | 'resolved'
+): Promise<{ ok: boolean; alert: AclAuditAlert }> {
+  return fetchJson(`/api/acl-audit/alerts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+}
+
+export function createDefenseRule(payload: Partial<DefenseRuleItem>): Promise<{ ok: boolean; rule: DefenseRuleItem }> {
+  return fetchJson('/api/defense-rules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateDefenseRule(
+  id: string,
+  payload: Partial<DefenseRuleItem>
+): Promise<{ ok: boolean; rule: DefenseRuleItem }> {
+  return fetchJson(`/api/defense-rules/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteDefenseRule(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/defense-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function syncDefenseRulesFromAi(): Promise<{ ok: boolean; imported: number; skipped: number }> {
+  return fetchJson('/api/defense-rules/sync-ai', { method: 'POST' });
+}
+
+export function dispatchDefenseRules(payload: {
+  rule_ids: string[];
+  connector_id?: string;
+  operator?: string;
+}): Promise<{
+  ok: boolean;
+  dispatched: number;
+  results: Array<{
+    rule_id: string;
+    rule_code: string;
+    connector_name: string;
+    dispatch_mode: string;
+    status: string;
+    http_status: number | null;
+    latency_ms: number;
+    response_preview: string;
+  }>;
+}> {
+  return fetchJson('/api/defense-rules/dispatch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createDefenseConnector(
+  payload: Partial<DefenseProductConnector> & { auth_secret?: string }
+): Promise<{ ok: boolean; connector: DefenseProductConnector }> {
+  return fetchJson('/api/defense-rules/connectors', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateDefenseConnector(
+  id: string,
+  payload: Partial<DefenseProductConnector> & { auth_secret?: string }
+): Promise<{ ok: boolean; connector: DefenseProductConnector }> {
+  return fetchJson(`/api/defense-rules/connectors/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteDefenseConnector(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/defense-rules/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function testDefenseConnector(id: string): Promise<{
+  ok: boolean;
+  mode: string;
+  http_status?: number;
+  latency_ms?: number;
+  message: string;
+}> {
+  return fetchJson(`/api/defense-rules/connectors/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+// =========================================================================
+// P0: Unified Assets, Risk Engine, Alerts, Approvals, Inbox & Audit APIs
+// =========================================================================
+
+export interface UnifiedAssetItem {
+  asset_uuid: string;
+  asset_type: string;
+  display_name: string;
+  primary_ip: string;
+  hostnames_json?: string[];
+  fingerprints_json?: Record<string, any>;
+  business_system: string;
+  owner_name: string;
+  criticality: 'P0' | 'P1' | 'P2' | 'P3';
+  env: string;
+  internet_exposed: boolean;
+  data_sensitivity_max: string;
+  lifecycle_status: 'active' | 'stale' | 'offline' | 'decommissioned';
+  source_systems_json?: string[];
+  confidence_score: number;
+  open_risk_count?: number;
+  open_alert_count?: number;
+  last_seen_at: string;
+}
+
+export interface UnifiedAssetSummary {
+  totalActive: number;
+  totalAll: number;
+  staleOrOffline: number;
+  unownedCount: number;
+  internetExposedCount: number;
+  completenessRate: number;
+  byType: Record<string, number>;
+}
+
+export interface ScoringModelSpec {
+  formula: string;
+  summary: string;
+  variables: Array<{ key: string; name: string; desc: string }>;
+  profiles: Record<string, { label: string; weights: Record<string, number> }>;
+}
+
+export interface UnifiedRiskItem {
+  risk_id: string;
+  dedup_key: string;
+  risk_type: string;
+  title: string;
+  asset_uuid: string;
+  asset_name: string;
+  business_system: string;
+  source_module: string;
+  source_ref_id: string;
+  cve_id: string;
+  score: number;
+  risk_level: 'critical' | 'high' | 'medium' | 'low';
+  priority: 'P0' | 'P1' | 'P2' | 'P3';
+  factor_t: number;
+  factor_a: number;
+  factor_e: number;
+  factor_b: number;
+  factor_c: number;
+  scoring_profile: string;
+  scoring_explanation_json?: {
+    profile_label?: string;
+    weights?: Record<string, number>;
+    raw_score?: number;
+    control_discount?: number;
+    notes?: string[];
+  };
+  evidence_json?: Array<{ source?: string; ref_id?: string; detail?: string }>;
+  existing_controls_json?: Array<{ id: string; product_type: string; name: string; status: string }>;
+  remediation_advice: string;
+  owner_name: string;
+  due_at?: string;
+  status: string;
+  exception_reason?: string;
+  exception_expires_at?: string;
+  verification_evidence_json?: Record<string, any>;
+  closed_at?: string;
+  updated_at: string;
+}
+
+export interface UnifiedAlertItem {
+  alert_id: string;
+  fingerprint: string;
+  source_type: string;
+  title: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  asset_uuid: string;
+  asset_name: string;
+  src_ip: string;
+  dst_ip: string;
+  cve_id: string;
+  mitre_tactic: string;
+  mitre_technique: string;
+  hit_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  triage_status: 'new' | 'suppressed' | 'false_positive' | 'escalated' | 'closed';
+  suppression_reason?: string;
+  incident_id?: string;
+}
+
+export interface ApprovalRecordItem {
+  id: string;
+  target_type: string;
+  target_id: string;
+  action_name: string;
+  action_risk_level: string;
+  requester: string;
+  approver: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  params_snapshot_json?: Record<string, any>;
+  precheck_result_json?: { passed: boolean; checks: Array<{ check: string; ok: boolean; message: string }> };
+  comment: string;
+  expires_at?: string;
+  decided_at?: string;
+  created_at: string;
+}
+
+export interface WorkflowActionRunItem {
+  id: string;
+  approval_id?: string;
+  incident_id?: string;
+  risk_id?: string;
+  action_name: string;
+  action_risk_level: string;
+  executor: string;
+  approver?: string;
+  status: string;
+  error_detail?: string;
+  rollback_action_json?: Record<string, any>;
+  verification_result_json?: Record<string, any>;
+  created_at: string;
+}
+
+export interface UnifiedInboxTodo {
+  id: string;
+  category: 'high_risk_approval' | 'risk_remediation' | 'alert_triage' | 'asset_ownership' | 'data_security';
+  category_label: string;
+  title: string;
+  severity: string;
+  target_id: string;
+  subtitle: string;
+  created_at: string | null;
+}
+
+export interface OpsMetricItem {
+  key: string;
+  label: string;
+  value: string;
+  numerator: number;
+  denominator: number;
+  formula: string;
+  data_quality: 'real' | 'unknown';
+}
+
+export interface PlatformAuditLogItem {
+  id: string;
+  actor: string;
+  actor_role: string;
+  module: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  before_json?: Record<string, any>;
+  after_json?: Record<string, any>;
+  result: 'success' | 'denied' | 'failed';
+  detail: string;
+  created_at: string;
+}
+
+export function fetchUnifiedAssets(params?: {
+  asset_type?: string;
+  criticality?: string;
+  lifecycle?: string;
+  q?: string;
+  incomplete_only?: boolean;
+}): Promise<{ items: UnifiedAssetItem[]; summary: UnifiedAssetSummary }> {
+  const qs = new URLSearchParams();
+  if (params?.asset_type) qs.set('asset_type', params.asset_type);
+  if (params?.criticality) qs.set('criticality', params.criticality);
+  if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.incomplete_only) qs.set('incomplete_only', 'true');
+  const s = qs.toString() ? `?${qs.toString()}` : '';
+  return fetchJson(`/api/unified-assets${s}`);
+}
+
+export function syncUnifiedAssets(): Promise<{ ok: boolean; summary: UnifiedAssetSummary }> {
+  return fetchJson('/api/unified-assets/sync', { method: 'POST' });
+}
+
+export function fetchUnifiedAssetGraph(uuid: string): Promise<{
+  asset: UnifiedAssetItem;
+  relations: Array<{ id: string; relation_type: string; direction: 'upstream' | 'downstream'; peer: UnifiedAssetItem | null }>;
+  risks: UnifiedRiskItem[];
+  alerts: UnifiedAlertItem[];
+}> {
+  return fetchJson(`/api/unified-assets/${encodeURIComponent(uuid)}/graph`);
+}
+
+export function fetchUnifiedRisks(params?: {
+  risk_type?: string;
+  risk_level?: string;
+  status?: string;
+  asset_uuid?: string;
+  q?: string;
+  limit?: number;
+}): Promise<{
+  items: UnifiedRiskItem[];
+  stats: { total: number; open: number; critical: number; high: number; closedVerified: number; exceptions: number };
+  scoringModel: ScoringModelSpec;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.risk_type) qs.set('risk_type', params.risk_type);
+  if (params?.risk_level) qs.set('risk_level', params.risk_level);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.asset_uuid) qs.set('asset_uuid', params.asset_uuid);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const s = qs.toString() ? `?${qs.toString()}` : '';
+  return fetchJson(`/api/risks${s}`);
+}
+
+export function recalculateUnifiedRisksApi(): Promise<{ ok: boolean; processed: number }> {
+  return fetchJson('/api/risks/recalculate', { method: 'POST' });
+}
+
+export function fetchUnifiedRiskDetail(riskId: string): Promise<{
+  risk: UnifiedRiskItem;
+  asset: UnifiedAssetItem | null;
+  approvals: ApprovalRecordItem[];
+  actionRuns: WorkflowActionRunItem[];
+  auditHistory: PlatformAuditLogItem[];
+  scoringModel: ScoringModelSpec;
+}> {
+  return fetchJson(`/api/risks/${encodeURIComponent(riskId)}`);
+}
+
+export function updateUnifiedRiskStatus(
+  riskId: string,
+  payload: {
+    status: string;
+    risk_level?: string;
+    owner_name?: string;
+    exception_reason?: string;
+    exception_expires_at?: string;
+    verification_evidence?: { summary?: string; ref_id?: string; verified_at?: string };
+  }
+): Promise<{ ok: boolean; risk: UnifiedRiskItem }> {
+  return fetchJson(`/api/risks/${encodeURIComponent(riskId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchUnifiedAlerts(params?: {
+  triage_status?: string;
+  severity?: string;
+  q?: string;
+}): Promise<{
+  items: UnifiedAlertItem[];
+  stats: { dedupCount: number; rawCount: number; noiseReductionPct: number; newCount: number; escalatedCount: number; suppressedCount: number };
+}> {
+  const qs = new URLSearchParams();
+  if (params?.triage_status) qs.set('triage_status', params.triage_status);
+  if (params?.severity) qs.set('severity', params.severity);
+  if (params?.q) qs.set('q', params.q);
+  const s = qs.toString() ? `?${qs.toString()}` : '';
+  return fetchJson(`/api/alerts${s}`);
+}
+
+export function triageUnifiedAlertApi(
+  alertId: string,
+  payload: { triage_status: string; suppression_reason?: string; incident_id?: string }
+): Promise<{ ok: boolean; alert: UnifiedAlertItem }> {
+  return fetchJson(`/api/alerts/${encodeURIComponent(alertId)}/triage`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function requestWorkflowActionApi(payload: {
+  action_name: string;
+  action_risk_level?: 'low' | 'medium' | 'high';
+  risk_id?: string;
+  incident_id?: string;
+  target_asset_uuid?: string;
+  input_params?: Record<string, any>;
+}): Promise<{ ok: boolean; requiresApproval: boolean; blockedByPrecheck: boolean; run: WorkflowActionRunItem; approval: ApprovalRecordItem | null }> {
+  return fetchJson('/api/workflow/actions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchApprovals(status = 'all'): Promise<{ items: ApprovalRecordItem[] }> {
+  return fetchJson(`/api/approvals?status=${encodeURIComponent(status)}`);
+}
+
+export function decideApprovalApi(
+  id: string,
+  payload: { decision: 'approved' | 'rejected'; comment?: string }
+): Promise<{ ok: boolean; approval: ApprovalRecordItem; run: WorkflowActionRunItem | null }> {
+  return fetchJson(`/api/approvals/${encodeURIComponent(id)}/decision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function rollbackWorkflowRunApi(id: string, reason = ''): Promise<{ ok: boolean; run: WorkflowActionRunItem }> {
+  return fetchJson(`/api/workflow/runs/${encodeURIComponent(id)}/rollback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export function fetchUnifiedInboxTodos(): Promise<{
+  items: UnifiedInboxTodo[];
+  counts: { all: number; high_risk_approval: number; risk_remediation: number; alert_triage: number; asset_ownership: number; data_security: number };
+}> {
+  return fetchJson('/api/inbox/todos');
+}
+
+export function fetchOpsMetrics(): Promise<{ generated_at: string; metrics: OpsMetricItem[] }> {
+  return fetchJson('/api/ops/metrics');
+}
+
+export function fetchPlatformAuditLogs(params?: { module?: string; actor?: string; result?: string; limit?: number }): Promise<{ items: PlatformAuditLogItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.module) qs.set('module', params.module);
+  if (params?.actor) qs.set('actor', params.actor);
+  if (params?.result) qs.set('result', params.result);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const s = qs.toString() ? `?${qs.toString()}` : '';
+  return fetchJson(`/api/platform-audit/logs${s}`);
+}
+
+// =========================================================================
+// P1 & P2: Unified Connectors, Policy Lifecycle, Collision & AI Copilot
+// =========================================================================
+
+export interface UnifiedConnectorItem {
+  id: string;
+  name: string;
+  connector_category: 'collector' | 'query' | 'actuator';
+  vendor_type: string;
+  base_url: string;
+  auth_type: string;
+  supported_actions_json?: string[];
+  risk_level: 'low' | 'medium' | 'high';
+  rate_limit_rpm: number;
+  retry_max: number;
+  health_status: string;
+  last_health_at?: string | null;
+  last_error?: string;
+  version: string;
+  enabled: boolean;
+}
+
+export interface CopilotAnalysisResult {
+  id: string;
+  task_type: string;
+  engine: string;
+  confidence: number;
+  human_review_required: boolean;
+  summary: string;
+  evidence_refs: Array<{ type: string; id: string; label: string }>;
+  recommended_playbooks: Array<{ action_name: string; label: string; risk_level: 'low' | 'high'; requires_approval: boolean }>;
+  report_markdown: string;
+  created_at: string;
+}
+
+export function fetchUnifiedConnectors(category = 'all'): Promise<{
+  items: UnifiedConnectorItem[];
+  counts: { all: number; collector: number; query: number; actuator: number; healthy: number };
+}> {
+  return fetchJson(`/api/connectors?category=${encodeURIComponent(category)}`);
+}
+
+export function createUnifiedConnectorApi(payload: {
+  name: string;
+  connector_category: 'collector' | 'query' | 'actuator';
+  vendor_type: string;
+  base_url?: string;
+  auth_type?: string;
+  credentials?: string;
+  supported_actions?: string[];
+  rate_limit_rpm?: number;
+  retry_max?: number;
+}): Promise<{ ok: boolean; connector: UnifiedConnectorItem }> {
+  return fetchJson('/api/connectors', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function healthCheckConnectorApi(id: string): Promise<{ ok: boolean; connector: UnifiedConnectorItem; latency_ms: number }> {
+  return fetchJson(`/api/connectors/${encodeURIComponent(id)}/health`, { method: 'POST' });
+}
+
+export function deleteUnifiedConnectorApi(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function checkDefensePolicyConflict(id: string): Promise<{ ok: boolean; rule: any; conflicts: Array<{ type: string; severity: string; message: string }> }> {
+  return fetchJson(`/api/defense-rules/${encodeURIComponent(id)}/conflict-check`, { method: 'POST' });
+}
+
+export function runDefensePolicyCanary(id: string): Promise<{ ok: boolean; rule: any; simulation: { matched_samples: number; false_positive_estimate: string; safe_to_promote: boolean } }> {
+  return fetchJson(`/api/defense-rules/${encodeURIComponent(id)}/canary`, { method: 'POST' });
+}
+
+export function verifyDefensePolicyReadback(id: string): Promise<{ ok: boolean; rule: any; readback_status: string }> {
+  return fetchJson(`/api/defense-rules/${encodeURIComponent(id)}/readback`, { method: 'POST' });
+}
+
+export function reclaimExpiredDefensePolicies(): Promise<{ ok: boolean; reclaimed: number; items: Array<{ id: string; name: string }> }> {
+  return fetchJson('/api/defense-rules/reclaim-expired', { method: 'POST' });
+}
+
+export function runIntelAssetCollisionApi(): Promise<{ ok: boolean; matched_count: number; auto_closed_count: number; matches: any[] }> {
+  return fetchJson('/api/p1/intel-asset-collide', { method: 'POST' });
+}
+
+export function runAiCopilotApi(payload: {
+  task_type: 'risk_explain' | 'intel_triage' | 'alert_summary' | 'attack_chain_correlate' | 'exec_report';
+  target_id?: string;
+  question?: string;
+  ai_channel_id?: string;
+}): Promise<CopilotAnalysisResult> {
+  return fetchJson('/api/copilot/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchCopilotHistoryApi(limit = 12): Promise<{ items: any[] }> {
+  return fetchJson(`/api/copilot/history?limit=${limit}`);
+}
+
+export interface AttackCoverageTactic {
+  id: string;
+  name: string;
+  cn: string;
+  techniques: string[];
+  alert_count: number;
+  raw_hits: number;
+  covered: boolean;
+  rule_coverage_count: number;
+}
+
+export interface AlertWorkbenchResponse {
+  event: UnifiedAlertItem & {
+    attack_tactic_id: string;
+    attack_tactic_cn: string;
+    attack_techniques: string[];
+  };
+  affected_asset: UnifiedAssetItem | null;
+  linked_risks: UnifiedRiskItem[];
+  linked_rules: Array<{
+    id: string;
+    name: string;
+    product_type: string;
+    rule_class?: string;
+    action: string;
+    status: string;
+    readback_status?: string;
+    cve_id?: string;
+  }>;
+  approvals: ApprovalRecordItem[];
+  action_runs: WorkflowActionRunItem[];
+  evidence_logs: PlatformAuditLogItem[];
+}
+
+export interface ExposureManagementOverview {
+  easm: { label: string; exposed_assets: number; high_risk_ports: number; items: UnifiedAssetItem[] };
+  caasm: { label: string; total_assets: number; relations_count: number; unowned_assets: number };
+  vuln_mgmt: { label: string; open_vulns: number; critical_high: number };
+  config_assess: {
+    label: string;
+    acl_alerts: number;
+    baseline_issues: number;
+    items: Array<{ id: string; kind: string; title: string; risk: string; asset: string }>;
+  };
+  identity_exposure: {
+    label: string;
+    total_identities: number;
+    privileged_no_mfa: number;
+    weak_passwords: number;
+    identities: Array<{
+      identity_uuid: string;
+      identity_type: string;
+      account_name: string;
+      department: string;
+      privilege_level: string;
+      mfa_enabled: boolean;
+      status: string;
+      source_system: string;
+    }>;
+    weak_password_items: any[];
+  };
+}
+
+export function fetchAttackCoverageMatrix(): Promise<{
+  tactics: AttackCoverageTactic[];
+  covered_tactics: number;
+  total_tactics: number;
+}> {
+  return fetchJson('/api/alerts/attack-coverage');
+}
+
+export function autoCorrelateAlertsApi(): Promise<{ ok: boolean; merged_count: number; active_groups: number }> {
+  return fetchJson('/api/alerts/auto-correlate', { method: 'POST' });
+}
+
+export function fetchAlertWorkbench(alertId: string): Promise<AlertWorkbenchResponse> {
+  return fetchJson(`/api/alerts/${encodeURIComponent(alertId)}/workbench`);
+}
+
+export function verifyAlertStoppedApi(
+  alertId: string,
+  payload: { verification_note: string; close_linked_risks?: boolean }
+): Promise<{ ok: boolean; alert: UnifiedAlertItem; closed_risks: number }> {
+  return fetchJson(`/api/alerts/${encodeURIComponent(alertId)}/verify-stop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function compensateWorkflowRunApi(
+  runId: string,
+  payload: { mode: 'retry' | 'manual'; reason?: string }
+): Promise<{ ok: boolean; run: WorkflowActionRunItem }> {
+  return fetchJson(`/api/workflow/runs/${encodeURIComponent(runId)}/compensate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateUnifiedAssetApi(
+  uuid: string,
+  payload: {
+    lifecycle_status?: string;
+    criticality?: string;
+    env?: string;
+    owner_name?: string;
+    business_system?: string;
+    internet_exposed?: boolean;
+  }
+): Promise<{ ok: boolean; asset: UnifiedAssetItem }> {
+  return fetchJson(`/api/unified-assets/${encodeURIComponent(uuid)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function addUnifiedAssetRelationApi(payload: {
+  source_uuid: string;
+  target_uuid: string;
+  relation_type: string;
+}): Promise<{ ok: boolean; relation: any }> {
+  return fetchJson('/api/unified-assets/relations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchExposureManagementOverview(): Promise<ExposureManagementOverview> {
+  return fetchJson('/api/exposure-management/overview');
 }

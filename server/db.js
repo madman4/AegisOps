@@ -377,6 +377,60 @@ export async function initSchema() {
     ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS target_column TEXT DEFAULT '';
     ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS kms_key_alias TEXT DEFAULT 'alias/aegisops-master-v1';
     ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS api_endpoint TEXT DEFAULT '';
+    ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS algo_type TEXT DEFAULT 'mask';
+    ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS algo_params_json JSONB DEFAULT '{}'::jsonb;
+    ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS whitelist_roles TEXT DEFAULT 'super_admin';
+    ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS apply_scene TEXT DEFAULT 'api_gateway';
+    ALTER TABLE dsc_masking_policies ADD COLUMN IF NOT EXISTS key_rotation_days INTEGER DEFAULT 90;
+
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS recognition_mode TEXT DEFAULT 'regex';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS match_scope TEXT DEFAULT 'column_and_content';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS content_pattern TEXT DEFAULT '';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS ai_prompt TEXT DEFAULT '';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS ai_channel_id TEXT DEFAULT '';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS confidence_threshold INTEGER DEFAULT 80;
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS compliance_framework TEXT DEFAULT 'GB/T 43697';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS sample_values TEXT DEFAULT '';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS category_path TEXT DEFAULT '';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS comment_pattern TEXT DEFAULT '';
+    ALTER TABLE dsc_classification_rules ADD COLUMN IF NOT EXISTS combine_logic TEXT DEFAULT 'OR';
+
+    CREATE TABLE IF NOT EXISTS dsc_classification_categories (
+      id TEXT PRIMARY KEY,
+      parent_id TEXT DEFAULT '',
+      name TEXT NOT NULL,
+      level INTEGER NOT NULL DEFAULT 1,
+      default_sensitivity TEXT NOT NULL DEFAULT 'L2',
+      description TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dsc_classification_tasks (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      target_engine TEXT NOT NULL DEFAULT 'ALL',
+      schedule_type TEXT NOT NULL DEFAULT 'daily',
+      recognition_mode TEXT NOT NULL DEFAULT 'hybrid',
+      compliance_framework TEXT NOT NULL DEFAULT 'GB/T 43697',
+      status TEXT NOT NULL DEFAULT 'ready',
+      scanned_assets INTEGER NOT NULL DEFAULT 0,
+      hit_fields INTEGER NOT NULL DEFAULT 0,
+      last_run_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS dsc_static_masking_jobs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      source_asset TEXT NOT NULL,
+      target_destination TEXT NOT NULL,
+      rules_json JSONB DEFAULT '[]'::jsonb,
+      status TEXT DEFAULT 'ready',
+      masked_rows BIGINT DEFAULT 0,
+      preview_json JSONB DEFAULT '[]'::jsonb,
+      last_run_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
 
     ALTER TABLE dsc_baselines ADD COLUMN IF NOT EXISTS risk_level TEXT DEFAULT 'medium';
     ALTER TABLE dsc_baselines ADD COLUMN IF NOT EXISTS affected_asset TEXT DEFAULT '';
@@ -386,6 +440,13 @@ export async function initSchema() {
     ALTER TABLE dsc_risk_events ADD COLUMN IF NOT EXISTS rule_id TEXT DEFAULT '';
     ALTER TABLE dsc_risk_events ADD COLUMN IF NOT EXISTS log_source TEXT DEFAULT 'dsc';
     ALTER TABLE dsc_risk_events ADD COLUMN IF NOT EXISTS raw_log TEXT DEFAULT '';
+
+    ALTER TABLE dsc_data_assets ADD COLUMN IF NOT EXISTS engine TEXT DEFAULT 'PostgreSQL';
+    ALTER TABLE dsc_data_assets ADD COLUMN IF NOT EXISTS node_role TEXT DEFAULT 'relational_table';
+    ALTER TABLE dsc_data_assets ADD COLUMN IF NOT EXISTS env TEXT DEFAULT 'Prod';
+
+    ALTER TABLE dsc_lineage_edges ADD COLUMN IF NOT EXISTS lineage_kind TEXT DEFAULT 'app_call';
+    ALTER TABLE dsc_lineage_edges ADD COLUMN IF NOT EXISTS column_lineage_json JSONB DEFAULT '[]'::jsonb;
 
     CREATE TABLE IF NOT EXISTS dsc_audit_rules (
       id TEXT PRIMARY KEY,
@@ -477,6 +538,454 @@ export async function initSchema() {
       last_synced_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
+    ALTER TABLE asset_platform_hosts ADD COLUMN IF NOT EXISTS business_system TEXT DEFAULT '默认业务系统';
+    ALTER TABLE asset_platform_hosts ADD COLUMN IF NOT EXISTS criticality TEXT DEFAULT 'important';
+    ALTER TABLE asset_platform_hosts ADD COLUMN IF NOT EXISTS environment TEXT DEFAULT 'prod';
+    ALTER TABLE asset_platform_hosts ADD COLUMN IF NOT EXISTS data_sensitivity TEXT DEFAULT 'L2';
+    ALTER TABLE asset_platform_hosts ADD COLUMN IF NOT EXISTS tags_json JSONB DEFAULT '[]'::jsonb;
+
+    ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS business_system TEXT DEFAULT '默认业务系统';
+    ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS criticality TEXT DEFAULT 'important';
+    ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS environment TEXT DEFAULT 'prod';
+    ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS data_sensitivity TEXT DEFAULT 'L3';
+    ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS tags_json JSONB DEFAULT '[]'::jsonb;
+
+    ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS business_system TEXT DEFAULT '默认业务系统';
+    ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS criticality TEXT DEFAULT 'important';
+    ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS environment TEXT DEFAULT 'prod';
+    ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS data_sensitivity TEXT DEFAULT 'L2';
+    ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS tags_json JSONB DEFAULT '[]'::jsonb;
+
+    CREATE TABLE IF NOT EXISTS asset_business_profiles (
+      asset_key TEXT PRIMARY KEY,
+      hostname TEXT DEFAULT '',
+      ip_address TEXT DEFAULT '',
+      business_unit TEXT DEFAULT '核心业务线',
+      business_system TEXT DEFAULT '默认业务系统',
+      criticality TEXT NOT NULL DEFAULT 'important',
+      environment TEXT NOT NULL DEFAULT 'prod',
+      data_sensitivity TEXT NOT NULL DEFAULT 'L2',
+      owner TEXT DEFAULT '运维值班',
+      tags_json JSONB DEFAULT '[]'::jsonb,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    ALTER TABLE asset_business_profiles ADD COLUMN IF NOT EXISTS tags_json JSONB DEFAULT '[]'::jsonb;
+
+    CREATE TABLE IF NOT EXISTS attack_surface_findings (
+      id TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'scanner_api',
+      scanner_name TEXT DEFAULT 'Scanner',
+      asset_name TEXT NOT NULL,
+      asset_ip TEXT DEFAULT '',
+      asset_type TEXT DEFAULT 'host',
+      scope TEXT DEFAULT 'internal',
+      port TEXT DEFAULT '',
+      protocol TEXT DEFAULT 'tcp',
+      service_name TEXT DEFAULT '',
+      acl_policy TEXT DEFAULT '',
+      username TEXT DEFAULT '',
+      cve_id TEXT DEFAULT '',
+      title TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'high',
+      status TEXT NOT NULL DEFAULT 'open',
+      detail TEXT DEFAULT '',
+      remediation TEXT DEFAULT '',
+      raw_json JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_asf_category_created ON attack_surface_findings (category, created_at DESC);
+
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS cwe_id TEXT DEFAULT '';
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS rule_id TEXT DEFAULT '';
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS repo_name TEXT DEFAULT '';
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS file_path TEXT DEFAULT '';
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS line_number INTEGER DEFAULT 0;
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS language TEXT DEFAULT '';
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS code_snippet TEXT DEFAULT '';
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS external_key TEXT DEFAULT '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_asf_external_key ON attack_surface_findings (external_key) WHERE external_key <> '';
+
+    -- External Security Event Sources & API-Driven Security Events
+    CREATE TABLE IF NOT EXISTS security_event_sources (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      platform_type TEXT NOT NULL DEFAULT 'siem',
+      ingest_mode TEXT NOT NULL DEFAULT 'webhook_push',
+      endpoint_url TEXT DEFAULT '',
+      auth_type TEXT DEFAULT 'api_key',
+      auth_header TEXT DEFAULT 'X-API-Key',
+      auth_secret_enc TEXT DEFAULT '',
+      ingest_token TEXT NOT NULL,
+      field_mapping_json JSONB DEFAULT '{}'::jsonb,
+      enabled BOOLEAN DEFAULT TRUE,
+      event_count INTEGER DEFAULT 0,
+      last_received_at TIMESTAMPTZ,
+      last_status TEXT DEFAULT 'ready',
+      last_message TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS security_events (
+      id TEXT PRIMARY KEY,
+      event_no TEXT NOT NULL,
+      source_id TEXT DEFAULT '',
+      source_platform TEXT NOT NULL DEFAULT '外部安全平台',
+      platform_type TEXT NOT NULL DEFAULT 'siem',
+      title TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'high',
+      category TEXT DEFAULT '入侵检测',
+      status TEXT NOT NULL DEFAULT 'open',
+      src_ip TEXT DEFAULT '',
+      dst_ip TEXT DEFAULT '',
+      asset_name TEXT DEFAULT '',
+      cve_id TEXT DEFAULT '',
+      summary TEXT DEFAULT '',
+      soar_incident_id TEXT DEFAULT '',
+      soar_incident_no TEXT DEFAULT '',
+      occurred_at TIMESTAMPTZ DEFAULT NOW(),
+      raw_payload JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_sec_events_status_time ON security_events (status, occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sec_events_cve ON security_events (cve_id);
+
+    -- Centralized Defense Product Connectors, Rules & Dispatch Logs
+    CREATE TABLE IF NOT EXISTS defense_product_connectors (
+      id TEXT PRIMARY KEY,
+      product_type TEXT NOT NULL,
+      name TEXT NOT NULL,
+      vendor TEXT DEFAULT '',
+      api_url TEXT DEFAULT '',
+      http_method TEXT DEFAULT 'POST',
+      auth_type TEXT DEFAULT 'bearer',
+      auth_header TEXT DEFAULT 'Authorization',
+      auth_secret_enc TEXT DEFAULT '',
+      extra_headers_json JSONB DEFAULT '{}'::jsonb,
+      timeout_ms INTEGER DEFAULT 8000,
+      enabled BOOLEAN DEFAULT TRUE,
+      last_test_status TEXT DEFAULT 'untested',
+      last_test_message TEXT DEFAULT '',
+      last_test_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS defense_rules (
+      id TEXT PRIMARY KEY,
+      rule_code TEXT NOT NULL,
+      product_type TEXT NOT NULL,
+      name TEXT NOT NULL,
+      action TEXT NOT NULL DEFAULT 'block',
+      severity TEXT NOT NULL DEFAULT 'high',
+      status TEXT NOT NULL DEFAULT 'draft',
+      cve_id TEXT DEFAULT '',
+      event_id TEXT DEFAULT '',
+      event_title TEXT DEFAULT '',
+      source_ai_rule_id TEXT DEFAULT '',
+      target_scope TEXT DEFAULT '全网默认策略组',
+      connector_id TEXT DEFAULT '',
+      rule_content TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      version INTEGER DEFAULT 1,
+      last_dispatched_at TIMESTAMPTZ,
+      last_dispatch_status TEXT DEFAULT '',
+      created_by TEXT DEFAULT 'admin',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_defense_rules_product ON defense_rules (product_type, status);
+    CREATE INDEX IF NOT EXISTS idx_defense_rules_cve ON defense_rules (cve_id);
+
+    CREATE TABLE IF NOT EXISTS defense_rule_dispatches (
+      id SERIAL PRIMARY KEY,
+      rule_id TEXT NOT NULL REFERENCES defense_rules(id) ON DELETE CASCADE,
+      connector_id TEXT DEFAULT '',
+      connector_name TEXT DEFAULT '',
+      product_type TEXT NOT NULL,
+      dispatch_mode TEXT NOT NULL DEFAULT 'api_push',
+      status TEXT NOT NULL,
+      http_status INTEGER,
+      latency_ms INTEGER DEFAULT 0,
+      response_preview TEXT DEFAULT '',
+      operator TEXT DEFAULT 'admin',
+      dispatched_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_defense_dispatches_time ON defense_rule_dispatches (dispatched_at DESC);
+
+    -- Lifecycle & Firewall/ACL Audit Columns on defense_rules
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS ticket_no TEXT DEFAULT '';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS applicant TEXT DEFAULT '';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS business_system TEXT DEFAULT '';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS asset_refs TEXT DEFAULT '';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS src_cidr TEXT DEFAULT '';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS dst_cidr TEXT DEFAULT '';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS dst_ports TEXT DEFAULT '';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS protocol TEXT DEFAULT 'tcp';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS policy_direction TEXT DEFAULT 'inbound';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS policy_model TEXT DEFAULT 'acl-first-match';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS risk_level TEXT DEFAULT 'none';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS risk_flags_json JSONB DEFAULT '[]'::jsonb;
+
+    -- Automatic ACL Audit Alerts (triggered by asset / business-system mutations)
+    CREATE TABLE IF NOT EXISTS acl_audit_alerts (
+      id TEXT PRIMARY KEY,
+      trigger_type TEXT NOT NULL,
+      asset_name TEXT DEFAULT '',
+      asset_ip TEXT DEFAULT '',
+      business_system TEXT DEFAULT '',
+      affected_rule_ids JSONB DEFAULT '[]'::jsonb,
+      affected_rule_count INTEGER DEFAULT 0,
+      summary TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'unread',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_acl_audit_alerts_status ON acl_audit_alerts (status, created_at DESC);
+
+    -- Decommissioned Business Systems bound to ACL audit
+    CREATE TABLE IF NOT EXISTS decommissioned_business_systems (
+      business_system TEXT PRIMARY KEY,
+      reason TEXT DEFAULT '',
+      decommissioned_by TEXT DEFAULT 'admin',
+      decommissioned_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    -- =====================================================================
+    -- P0: Unified Risk-Driven SecOps Core Foundation
+    -- =====================================================================
+
+    -- P0-1: Unified Asset & Identity Master Data
+    CREATE TABLE IF NOT EXISTS unified_assets (
+      asset_uuid TEXT PRIMARY KEY,
+      asset_type TEXT NOT NULL DEFAULT 'host',
+      display_name TEXT NOT NULL,
+      primary_ip TEXT DEFAULT '',
+      hostnames_json JSONB DEFAULT '[]'::jsonb,
+      fingerprints_json JSONB DEFAULT '{}'::jsonb,
+      business_system TEXT DEFAULT '',
+      owner_name TEXT DEFAULT '',
+      criticality TEXT NOT NULL DEFAULT 'P2',
+      env TEXT NOT NULL DEFAULT 'prod',
+      internet_exposed BOOLEAN DEFAULT FALSE,
+      data_sensitivity_max TEXT DEFAULT 'L1',
+      lifecycle_status TEXT NOT NULL DEFAULT 'active',
+      source_systems_json JSONB DEFAULT '[]'::jsonb,
+      confidence_score INTEGER DEFAULT 75,
+      first_seen_at TIMESTAMPTZ DEFAULT NOW(),
+      last_seen_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_unified_assets_type_crit ON unified_assets (asset_type, criticality, lifecycle_status);
+    CREATE INDEX IF NOT EXISTS idx_unified_assets_ip ON unified_assets (primary_ip);
+
+    CREATE TABLE IF NOT EXISTS asset_relations (
+      id TEXT PRIMARY KEY,
+      source_uuid TEXT NOT NULL,
+      target_uuid TEXT NOT NULL,
+      relation_type TEXT NOT NULL,
+      source_of_truth TEXT DEFAULT 'aegisops',
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_asset_relations_src ON asset_relations (source_uuid);
+    CREATE INDEX IF NOT EXISTS idx_asset_relations_dst ON asset_relations (target_uuid);
+
+    CREATE TABLE IF NOT EXISTS unified_identities (
+      identity_uuid TEXT PRIMARY KEY,
+      identity_type TEXT NOT NULL DEFAULT 'human',
+      account_name TEXT NOT NULL,
+      department TEXT DEFAULT '',
+      privilege_level TEXT NOT NULL DEFAULT 'standard',
+      mfa_enabled BOOLEAN DEFAULT FALSE,
+      status TEXT NOT NULL DEFAULT 'active',
+      linked_asset_uuids_json JSONB DEFAULT '[]'::jsonb,
+      source_system TEXT DEFAULT 'AegisOps IAM',
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    -- Back-reference asset_uuid on existing module tables (non-breaking)
+    ALTER TABLE asset_platform_hosts ADD COLUMN IF NOT EXISTS asset_uuid TEXT DEFAULT '';
+    ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS asset_uuid TEXT DEFAULT '';
+    ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS asset_uuid TEXT DEFAULT '';
+    ALTER TABLE dsc_data_assets ADD COLUMN IF NOT EXISTS asset_uuid TEXT DEFAULT '';
+    ALTER TABLE attack_surface_findings ADD COLUMN IF NOT EXISTS asset_uuid TEXT DEFAULT '';
+    ALTER TABLE security_events ADD COLUMN IF NOT EXISTS asset_uuid TEXT DEFAULT '';
+
+    -- P0-2: Unified Risk Engine (Risk = f(T, A, E, B, C))
+    CREATE TABLE IF NOT EXISTS unified_risks (
+      risk_id TEXT PRIMARY KEY,
+      dedup_key TEXT UNIQUE NOT NULL,
+      risk_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      asset_uuid TEXT DEFAULT '',
+      asset_name TEXT DEFAULT '',
+      business_system TEXT DEFAULT '',
+      source_module TEXT NOT NULL,
+      source_ref_id TEXT DEFAULT '',
+      cve_id TEXT DEFAULT '',
+      score INTEGER NOT NULL DEFAULT 50,
+      risk_level TEXT NOT NULL DEFAULT 'medium',
+      priority TEXT NOT NULL DEFAULT 'P2',
+      factor_t INTEGER NOT NULL DEFAULT 50,
+      factor_a INTEGER NOT NULL DEFAULT 50,
+      factor_e INTEGER NOT NULL DEFAULT 50,
+      factor_b INTEGER NOT NULL DEFAULT 50,
+      factor_c INTEGER NOT NULL DEFAULT 0,
+      scoring_profile TEXT NOT NULL DEFAULT 'default',
+      scoring_explanation_json JSONB DEFAULT '{}'::jsonb,
+      evidence_json JSONB DEFAULT '[]'::jsonb,
+      existing_controls_json JSONB DEFAULT '[]'::jsonb,
+      remediation_advice TEXT DEFAULT '',
+      owner_name TEXT DEFAULT '',
+      due_at TIMESTAMPTZ,
+      status TEXT NOT NULL DEFAULT 'open',
+      exception_reason TEXT DEFAULT '',
+      exception_expires_at TIMESTAMPTZ,
+      verification_evidence_json JSONB DEFAULT '{}'::jsonb,
+      closed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_unified_risks_level_status ON unified_risks (risk_level, status, score DESC);
+    CREATE INDEX IF NOT EXISTS idx_unified_risks_asset ON unified_risks (asset_uuid);
+
+    -- P0-3: Unified Alerts (Layered above Incidents)
+    CREATE TABLE IF NOT EXISTS unified_alerts (
+      alert_id TEXT PRIMARY KEY,
+      fingerprint TEXT UNIQUE NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'siem',
+      source_id TEXT DEFAULT '',
+      title TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'medium',
+      asset_uuid TEXT DEFAULT '',
+      asset_name TEXT DEFAULT '',
+      identity_uuid TEXT DEFAULT '',
+      src_ip TEXT DEFAULT '',
+      dst_ip TEXT DEFAULT '',
+      cve_id TEXT DEFAULT '',
+      mitre_tactic TEXT DEFAULT '',
+      mitre_technique TEXT DEFAULT '',
+      rule_id TEXT DEFAULT '',
+      raw_payload_json JSONB DEFAULT '{}'::jsonb,
+      hit_count INTEGER NOT NULL DEFAULT 1,
+      first_seen_at TIMESTAMPTZ DEFAULT NOW(),
+      last_seen_at TIMESTAMPTZ DEFAULT NOW(),
+      triage_status TEXT NOT NULL DEFAULT 'new',
+      suppression_reason TEXT DEFAULT '',
+      incident_id TEXT DEFAULT '',
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_unified_alerts_status_sev ON unified_alerts (triage_status, severity, last_seen_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_unified_alerts_asset ON unified_alerts (asset_uuid);
+
+    -- P0-4: High-Risk Action Approvals & Controlled Workflow Runs
+    CREATE TABLE IF NOT EXISTS approval_records (
+      id TEXT PRIMARY KEY,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      action_name TEXT NOT NULL,
+      action_risk_level TEXT NOT NULL DEFAULT 'high',
+      requester TEXT NOT NULL DEFAULT 'admin',
+      approver TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      params_snapshot_json JSONB DEFAULT '{}'::jsonb,
+      precheck_result_json JSONB DEFAULT '{}'::jsonb,
+      comment TEXT DEFAULT '',
+      expires_at TIMESTAMPTZ,
+      decided_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_approval_records_status ON approval_records (status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS workflow_action_runs (
+      id TEXT PRIMARY KEY,
+      approval_id TEXT DEFAULT '',
+      incident_id TEXT DEFAULT '',
+      risk_id TEXT DEFAULT '',
+      action_name TEXT NOT NULL,
+      action_risk_level TEXT NOT NULL DEFAULT 'low',
+      executor TEXT NOT NULL DEFAULT 'admin',
+      approver TEXT DEFAULT '',
+      target_asset_uuid TEXT DEFAULT '',
+      input_params_json JSONB DEFAULT '{}'::jsonb,
+      precheck_result_json JSONB DEFAULT '{}'::jsonb,
+      status TEXT NOT NULL DEFAULT 'pending_approval',
+      error_detail TEXT DEFAULT '',
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      rollback_action_json JSONB DEFAULT '{}'::jsonb,
+      verification_result_json JSONB DEFAULT '{}'::jsonb,
+      started_at TIMESTAMPTZ,
+      finished_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_runs_status ON workflow_action_runs (status, created_at DESC);
+
+    -- P0-5: Unified Platform Audit Log
+    CREATE TABLE IF NOT EXISTS platform_audit_logs (
+      id TEXT PRIMARY KEY,
+      actor TEXT NOT NULL DEFAULT 'system',
+      actor_role TEXT DEFAULT 'admin',
+      source_ip TEXT DEFAULT '',
+      module TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT DEFAULT '',
+      target_id TEXT DEFAULT '',
+      before_json JSONB DEFAULT '{}'::jsonb,
+      after_json JSONB DEFAULT '{}'::jsonb,
+      result TEXT NOT NULL DEFAULT 'success',
+      detail TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_platform_audit_created ON platform_audit_logs (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_platform_audit_module ON platform_audit_logs (module, action);
+
+    -- =====================================================================
+    -- P1 & P2: Unified Connector Hub, Policy Lifecycle & AI Copilot
+    -- =====================================================================
+    CREATE TABLE IF NOT EXISTS unified_connectors (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      connector_category TEXT NOT NULL DEFAULT 'collector',
+      vendor_type TEXT NOT NULL DEFAULT 'generic_rest',
+      base_url TEXT DEFAULT '',
+      auth_type TEXT NOT NULL DEFAULT 'bearer',
+      credentials_enc TEXT DEFAULT '',
+      supported_actions_json JSONB DEFAULT '[]'::jsonb,
+      risk_level TEXT NOT NULL DEFAULT 'low',
+      rate_limit_rpm INTEGER NOT NULL DEFAULT 60,
+      retry_max INTEGER NOT NULL DEFAULT 3,
+      health_status TEXT NOT NULL DEFAULT 'unknown',
+      last_health_at TIMESTAMPTZ,
+      last_error TEXT DEFAULT '',
+      version TEXT DEFAULT '1.0.0',
+      enabled BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_unified_connectors_cat ON unified_connectors (connector_category, enabled);
+
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS rule_class TEXT DEFAULT 'prevention';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS lifecycle_stage TEXT DEFAULT 'draft';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS conflict_flags_json JSONB DEFAULT '[]'::jsonb;
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS readback_status TEXT DEFAULT 'pending';
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS readback_checked_at TIMESTAMPTZ;
+    ALTER TABLE defense_rules ADD COLUMN IF NOT EXISTS previous_content_snapshot TEXT DEFAULT '';
+
+    CREATE TABLE IF NOT EXISTS copilot_analyses (
+      id TEXT PRIMARY KEY,
+      task_type TEXT NOT NULL,
+      target_id TEXT DEFAULT '',
+      question TEXT DEFAULT '',
+      engine TEXT NOT NULL DEFAULT 'deterministic_analyst',
+      confidence INTEGER NOT NULL DEFAULT 80,
+      summary TEXT NOT NULL,
+      evidence_refs_json JSONB DEFAULT '[]'::jsonb,
+      recommended_playbooks_json JSONB DEFAULT '[]'::jsonb,
+      report_markdown TEXT DEFAULT '',
+      actor TEXT DEFAULT 'admin',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_copilot_analyses_created ON copilot_analyses (created_at DESC);
   `);
 }
 

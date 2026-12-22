@@ -1,37 +1,56 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
-  ExternalLink,
-  HardDrive,
-  Plug,
+  Copy,
+  KeyRound,
+  Play,
   Radar,
   RefreshCw,
   RotateCcw,
-  Server,
   ShieldAlert,
-  ShieldCheck,
   Siren,
+  Trash2,
+  Upload,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
-  fetchEdrConnectors,
+  deleteAttackSurfaceFinding,
+  fetchAssetBusinessProfiles,
+  fetchAttackSurfaceFindings,
   fetchEdrExposures,
   fetchEdrHostDetail,
   fetchEdrHosts,
   fetchEdrJobs,
-  fetchEdrMetrics,
   fetchEdrOverview,
-  fetchEdrSoftware,
   fetchEdrVulns,
+  ingestAttackSurfaceFindings,
+  ingestCodeAuditFindings,
   triggerEdrVulnFix,
   triggerEdrVulnIgnore,
   triggerEdrVulnRollback,
   triggerEdrVulnScan,
+  updateAttackSurfaceFindingStatus,
+  type AssetBusinessProfile,
+  type AssetCriticality,
+  type AttackSurfaceCategory,
+  type AttackSurfaceFinding,
 } from '../api';
+import {
+  CRITICALITY_META,
+  ENVIRONMENT_META,
+  buildProfileLookup,
+  evaluateExposureRisk,
+  evaluateVulnRisk,
+} from '../utils/exposureScoring';
+import { AclAuditPanel } from './AclAuditPanel';
+import { ExposureManagementBar } from './ExposureManagementBar';
+
+export type AttackSurfaceSection = 'vulns' | 'ports' | 'acl_audit' | 'weak_pass';
 
 interface EdrGovernanceViewProps {
-  activeSection: 'exposures' | 'vulns';
-  onChangeSection: (section: 'exposures' | 'vulns') => void;
+  activeSection: AttackSurfaceSection;
+  onChangeSection?: (section: AttackSurfaceSection) => void;
   onOpenAssetCenter?: () => void;
   onLaunchSoar: (cveOrTitle: string, title?: string, severity?: 'critical' | 'high' | 'medium' | 'low') => void;
 }
@@ -41,7 +60,36 @@ const ASSET_TYPE_LABELS: Record<string, string> = {
   database: '数据库',
   container: '容器',
   web: '网站',
+  code_repo: '代码仓库',
 };
+
+const SECTION_TO_CATEGORY: Record<AttackSurfaceSection, AttackSurfaceCategory> = {
+  vulns: 'vuln',
+  ports: 'port_acl',
+  acl_audit: 'port_acl',
+  weak_pass: 'weak_pass',
+};
+
+const SECTION_LABELS: Record<AttackSurfaceSection, string> = {
+  vulns: '漏洞',
+  ports: '高危端口',
+  acl_audit: 'ACL审计',
+  weak_pass: '弱口令',
+};
+
+const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
+  edr: { label: 'EDR对接', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  scanner_api: { label: '扫描工具', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
+  code_audit_api: { label: '代码审计', cls: 'bg-violet-50 text-violet-700 border-violet-200' },
+  manual_upload: { label: '手工上传', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+};
+
+function isWeakPassExposure(ex: Record<string, any>): boolean {
+  const k = String(ex.kind || ex.type || '').toLowerCase();
+  if (k === 'port' || k === 'acl') return false;
+  const detail = `${ex.issue || ''} ${ex.reason || ''} ${ex.component || ''} ${ex.title || ''} ${ex.detail || ''}`.toLowerCase();
+  return k.includes('weak') || k.includes('pass') || k.includes('auth') || /弱口令|密码|未授权|password|unauth|no auth/.test(detail);
+}
 
 export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
   activeSection,
@@ -50,21 +98,51 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
   onLaunchSoar,
 }) => {
   const [overview, setOverview] = useState<Record<string, any> | null>(null);
-  const [metrics, setMetrics] = useState<Record<string, any> | null>(null);
   const [vulns, setVulns] = useState<Array<Record<string, any>>>([]);
   const [assetCounts, setAssetCounts] = useState<Array<{ id: string; label: string; count: number }>>([]);
   const [jobs, setJobs] = useState<Array<Record<string, any>>>([]);
   const [hosts, setHosts] = useState<Array<Record<string, any>>>([]);
-  const [software, setSoftware] = useState<Array<Record<string, any>>>([]);
   const [exposures, setExposures] = useState<Array<Record<string, any>>>([]);
-  const [connectors, setConnectors] = useState<Array<Record<string, any>>>([]);
+  const [findings, setFindings] = useState<AttackSurfaceFinding[]>([]);
+  const [findingCounts, setFindingCounts] = useState<Record<AttackSurfaceCategory, { total: number; open: number }>>({
+    vuln: { total: 0, open: 0 },
+    port_acl: { total: 0, open: 0 },
+    weak_pass: { total: 0, open: 0 },
+  });
+  const [businessProfiles, setBusinessProfiles] = useState<AssetBusinessProfile[]>([]);
+
   const [selectedExposure, setSelectedExposure] = useState<Record<string, any> | null>(null);
   const [selectedExposureHost, setSelectedExposureHost] = useState<Record<string, any> | null>(null);
   const [expDetailLoading, setExpDetailLoading] = useState(false);
+
   const [vulnType, setVulnType] = useState('all');
-  const [vulnAssetType, setVulnAssetType] = useState<'all' | 'host' | 'database' | 'container' | 'web'>('all');
+  const [vulnAssetType, setVulnAssetType] = useState<'all' | 'host' | 'database' | 'container' | 'web' | 'code_repo'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'edr' | 'scanner_api' | 'code_audit_api' | 'manual_upload'>('all');
   const [expScope, setExpScope] = useState('');
-  const [expKind, setExpKind] = useState<'all' | 'port' | 'weak_pass' | 'vuln'>('all');
+  const [expCriticality, setExpCriticality] = useState<'all' | AssetCriticality>('all');
+
+  const [ingestOpen, setIngestOpen] = useState(false);
+  const [ingestTab, setIngestTab] = useState<'api' | 'code_audit' | 'upload'>('api');
+  const [scannerName, setScannerName] = useState('');
+  const [uploadText, setUploadText] = useState('');
+  const [manualForm, setManualForm] = useState({
+    asset_name: '',
+    asset_ip: '',
+    port: '',
+    service_name: '',
+    acl_policy: '',
+    username: '',
+    cve_id: '',
+    cwe_id: '',
+    rule_id: '',
+    repo_name: '',
+    file_path: '',
+    line_number: '',
+    title: '',
+    severity: 'high' as 'critical' | 'high' | 'medium' | 'low',
+    scope: 'internal' as 'internal' | 'internet',
+  });
+
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -77,25 +155,27 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, mt, vl, jb, hs, sw, ex, cn] = await Promise.all([
+      const [ov, vl, jb, hs, ex, bp, asf] = await Promise.all([
         fetchEdrOverview().catch(() => null),
-        fetchEdrMetrics().catch(() => null),
-        fetchEdrVulns({ type: vulnType, asset_type: vulnAssetType }).catch(() => ({ items: [] } as Record<string, any>)),
+        fetchEdrVulns({ type: vulnType, asset_type: vulnAssetType === 'code_repo' ? 'all' : vulnAssetType }).catch(() => ({ items: [] } as Record<string, any>)),
         fetchEdrJobs().catch(() => ({ items: [] } as Record<string, any>)),
         fetchEdrHosts().catch(() => ({ items: [] } as Record<string, any>)),
-        fetchEdrSoftware().catch(() => ({ items: [] } as Record<string, any>)),
         fetchEdrExposures(expScope).catch(() => ({ items: [] } as Record<string, any>)),
-        fetchEdrConnectors().catch(() => ({ items: [] } as Record<string, any>)),
+        fetchAssetBusinessProfiles().catch(() => ({ items: [] as AssetBusinessProfile[] })),
+        fetchAttackSurfaceFindings({ sync_edr: true }).catch(() => ({
+          items: [] as AttackSurfaceFinding[],
+          counts: { vuln: { total: 0, open: 0 }, port_acl: { total: 0, open: 0 }, weak_pass: { total: 0, open: 0 } },
+        })),
       ]);
       setOverview(ov);
-      setMetrics(mt);
       setVulns(vl?.items || vl?.vulns || (Array.isArray(vl) ? vl : []));
       if (Array.isArray(vl?.asset_counts)) setAssetCounts(vl.asset_counts);
       setJobs(jb?.items || jb?.jobs || (Array.isArray(jb) ? jb : []));
       setHosts(hs?.items || hs?.hosts || (Array.isArray(hs) ? hs : []));
-      setSoftware(sw?.items || sw?.software || (Array.isArray(sw) ? sw : []));
       setExposures(ex?.items || ex?.exposures || (Array.isArray(ex) ? ex : []));
-      setConnectors(cn?.items || cn?.connectors || (Array.isArray(cn) ? cn : []));
+      setBusinessProfiles(bp?.items || []);
+      setFindings(asf?.items || []);
+      if (asf?.counts) setFindingCounts(asf.counts);
     } finally {
       setLoading(false);
     }
@@ -105,14 +185,82 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && ingestOpen) setIngestOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [ingestOpen]);
+
+  useEffect(() => {
+    setSourceFilter('all');
+    setSelectedExposure(null);
+    setSelectedExposureHost(null);
+    setIngestOpen(false);
+  }, [activeSection]);
+
+  const profileLookup = useMemo(() => buildProfileLookup(businessProfiles), [businessProfiles]);
+
+  const portEdrExposures = useMemo(
+    () => exposures.filter((ex) => !isWeakPassExposure(ex)),
+    [exposures]
+  );
+  const weakEdrExposures = useMemo(
+    () => exposures.filter((ex) => isWeakPassExposure(ex)),
+    [exposures]
+  );
+
+  const vulnFindings = useMemo(() => findings.filter((f) => f.category === 'vuln'), [findings]);
+  const portFindings = useMemo(() => findings.filter((f) => f.category === 'port_acl'), [findings]);
+  const weakFindings = useMemo(() => findings.filter((f) => f.category === 'weak_pass'), [findings]);
+
+  const totalVulnCount = vulnFindings.filter((f) => f.status === 'open').length || findingCounts.vuln.open;
+  const totalPortCount = portEdrExposures.length + findingCounts.port_acl.open;
+  const totalWeakCount = weakEdrExposures.length + findingCounts.weak_pass.open;
+
+  const unifiedVulnRows = useMemo(
+    () =>
+      vulnFindings.filter((f) => {
+        if (sourceFilter !== 'all' && f.source_type !== sourceFilter) return false;
+        if (vulnAssetType !== 'all' && f.asset_type !== vulnAssetType) return false;
+        return true;
+      }),
+    [vulnFindings, sourceFilter, vulnAssetType]
+  );
+
+  const scoredVulns = useMemo(
+    () =>
+      vulns
+        .map((v) => ({ v, risk: evaluateVulnRisk(v, profileLookup) }))
+        .sort((a, b) => b.risk.compositeScore - a.risk.compositeScore),
+    [vulns, profileLookup]
+  );
+
+  const scoredPorts = useMemo(
+    () =>
+      portEdrExposures
+        .map((ex) => ({ ex, risk: evaluateExposureRisk(ex, profileLookup) }))
+        .sort((a, b) => b.risk.compositeScore - a.risk.compositeScore),
+    [portEdrExposures, profileLookup]
+  );
+
+  const scoredWeakEdr = useMemo(
+    () =>
+      weakEdrExposures
+        .map((ex) => ({ ex, risk: evaluateExposureRisk(ex, profileLookup) }))
+        .sort((a, b) => b.risk.compositeScore - a.risk.compositeScore),
+    [weakEdrExposures, profileLookup]
+  );
+
   const handleScan = async () => {
     setBusy(true);
     try {
       await triggerEdrVulnScan();
       await loadAll();
-      showToast('已完成 EDR 全量主机快照漏洞重算扫描');
+      showToast('已触发 EDR 实时复扫');
     } catch (e: any) {
-      showToast(`EDR 扫描失败：${e?.message}`);
+      showToast(`复扫失败：${e?.message}`);
     } finally {
       setBusy(false);
     }
@@ -121,11 +269,11 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
   const handleFixRule = async (ruleId: string, title: string) => {
     setBusy(true);
     try {
-      const res = await triggerEdrVulnFix({ rule_ids: [ruleId] });
+      const r = await triggerEdrVulnFix({ rule_ids: [ruleId] });
       await loadAll();
-      showToast(`已发起 EDR Ansible 一键修复「${title}」：${res?.message || res?.status || '任务已创建'}`);
+      showToast(`已下发修复「${title}」：${JSON.stringify(r).slice(0, 80)}`);
     } catch (e: any) {
-      showToast(`一键修复失败：${e?.message}`);
+      showToast(`修复失败：${e?.message}`);
     } finally {
       setBusy(false);
     }
@@ -136,9 +284,9 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
     try {
       await triggerEdrVulnIgnore({ rule_ids: [ruleId] });
       await loadAll();
-      showToast(`已忽略 EDR 漏洞规则 ${ruleId}`);
+      showToast(`已忽略规则 ${ruleId}`);
     } catch (e: any) {
-      showToast(`忽略失败：${e?.message}`);
+      showToast(`操作失败：${e?.message}`);
     } finally {
       setBusy(false);
     }
@@ -147,9 +295,9 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
   const handleRollback = async (jobId: string) => {
     setBusy(true);
     try {
-      const res = await triggerEdrVulnRollback(jobId);
+      await triggerEdrVulnRollback(jobId);
       await loadAll();
-      showToast(`已触发包版本回滚 (${jobId})：${res?.status || '已执行'}`);
+      showToast(`已回滚任务 ${jobId}`);
     } catch (e: any) {
       showToast(`回滚失败：${e?.message}`);
     } finally {
@@ -157,16 +305,239 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
     }
   };
 
-  const totalHosts = overview?.hosts ?? overview?.total_hosts ?? hosts.length;
-  const totalComponents = overview?.components ?? overview?.total_components ?? software.length;
-  const openVulns = overview?.open_vulns ?? overview?.vulns_open ?? vulns.length;
-  const toxicCount = metrics?.toxic_combinations ?? metrics?.toxic ?? 0;
-  const exposedInternet = metrics?.internet_exposures ?? exposures.filter((x) => x.scope === 'internet').length;
+  const openExposureDetail = async (ex: Record<string, any>) => {
+    setSelectedExposure(ex);
+    setSelectedExposureHost(null);
+    const hid = ex.host_id ?? ex.id;
+    if (hid) {
+      setExpDetailLoading(true);
+      try {
+        const hDetail = await fetchEdrHostDetail(String(ex.host_id || ex.hostname));
+        setSelectedExposureHost(hDetail);
+      } catch {
+        setSelectedExposureHost(null);
+      } finally {
+        setExpDetailLoading(false);
+      }
+    }
+  };
+
+  const hostOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8080';
+  const activeCat = SECTION_TO_CATEGORY[activeSection];
+
+  const apiCurlExample =
+    activeCat === 'vuln'
+      ? `curl -X POST ${hostOrigin}/api/attack-surface/ingest -H 'Content-Type: application/json' -d '{"category":"vuln","source_type":"scanner_api","scanner_name":"Nuclei/Trivy","items":[{"asset":"web-01","ip":"10.18.0.6","cve":"CVE-2025-24813","title":"Apache Tomcat Partial PUT RCE","severity":"critical"}]}'`
+      : activeCat === 'port_acl'
+      ? `curl -X POST ${hostOrigin}/api/attack-surface/ingest -H 'Content-Type: application/json' -d '{"category":"port_acl","source_type":"scanner_api","scanner_name":"Nmap/Fscan","items":[{"asset":"db-01","ip":"10.18.0.2","port":"6379","service":"redis","acl_policy":"0.0.0.0/0 放行","scope":"internet","severity":"critical"}]}'`
+      : `curl -X POST ${hostOrigin}/api/attack-surface/ingest -H 'Content-Type: application/json' -d '{"category":"weak_pass","source_type":"scanner_api","scanner_name":"Hydra/Fscan","items":[{"asset":"cache-01","ip":"10.18.0.5","port":"6379","service":"redis","username":"default","title":"Redis 空口令未授权","severity":"critical"}]}'`;
+
+  const codeAuditCurlExample = `curl -X POST ${hostOrigin}/api/attack-surface/code-audit/ingest -H 'Content-Type: application/json' -d '{"scanner_name":"Semgrep/CodeQL/SonarQube","items":[{"repo_name":"aegisops-backend","file_path":"server/auth.js","line_number":42,"rule_id":"js.sql-injection","cwe_id":"CWE-89","title":"潜在 SQL 注入风险","severity":"high","language":"javascript"}]}'`;
+
+  const handleTestCodeAuditPush = async () => {
+    setBusy(true);
+    try {
+      const sarifSample = {
+        version: '2.1.0',
+        runs: [
+          {
+            tool: {
+              driver: {
+                name: 'Semgrep SAST',
+                rules: [
+                  {
+                    id: 'javascript.express.security.sqli',
+                    shortDescription: { text: '检测到未参数化 SQL 拼接（SQL 注入风险）' },
+                    properties: { tags: ['CWE-89'], 'security-severity': '8.8' },
+                  },
+                ],
+              },
+            },
+            results: [
+              {
+                ruleId: 'javascript.express.security.sqli',
+                level: 'error',
+                message: { text: '用户输入直接拼接到 SQL 查询字符串中' },
+                properties: { repo_name: 'payment-api', language: 'javascript' },
+                locations: [
+                  {
+                    physicalLocation: {
+                      artifactLocation: { uri: 'payment-api/src/routes/order.js' },
+                      region: { startLine: 84, snippet: { text: "db.query('SELECT * FROM orders WHERE id=' + req.query.id)" } },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const r = await ingestCodeAuditFindings({
+        source_type: 'code_audit_api',
+        scanner_name: 'Semgrep SAST',
+        content: JSON.stringify(sarifSample),
+      });
+      setIngestOpen(false);
+      await loadAll();
+      showToast(`代码审计接口测试入库 ${r.ingested} 条（${r.formatDetected}）`);
+    } catch (err: any) {
+      showToast(`代码审计推送失败：${err?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setUploadText(text);
+    if (!scannerName) setScannerName(file.name.replace(/\.[^.]+$/, ''));
+    e.target.value = '';
+  };
+
+  const handleSubmitUpload = async () => {
+    if (!uploadText.trim()) return;
+    setBusy(true);
+    try {
+      const res = await ingestAttackSurfaceFindings({
+        category: activeCat,
+        source_type: 'manual_upload',
+        scanner_name: scannerName.trim() || '手工报告',
+        format: 'auto',
+        content: uploadText,
+      });
+      setUploadText('');
+      setIngestOpen(false);
+      await loadAll();
+      showToast(`已导入 ${res.ingested} 条（${res.formatDetected}）`);
+    } catch (e: any) {
+      showToast(`导入失败：${e?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleManualAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualForm.asset_name.trim()) return;
+    setBusy(true);
+    try {
+      await ingestAttackSurfaceFindings({
+        category: activeCat,
+        source_type: 'manual_upload',
+        scanner_name: scannerName.trim() || '人工录入',
+        items: [
+          {
+            ...manualForm,
+            line_number: Number(manualForm.line_number || 0) || 0,
+            asset_type: manualForm.file_path || manualForm.repo_name ? 'code_repo' : 'host',
+          },
+        ],
+      });
+      setManualForm({
+        asset_name: '',
+        asset_ip: '',
+        port: '',
+        service_name: '',
+        acl_policy: '',
+        username: '',
+        cve_id: '',
+        cwe_id: '',
+        rule_id: '',
+        repo_name: '',
+        file_path: '',
+        line_number: '',
+        title: '',
+        severity: 'high',
+        scope: 'internal',
+      });
+      setIngestOpen(false);
+      await loadAll();
+      showToast('已录入 1 条记录');
+    } catch (err: any) {
+      showToast(`录入失败：${err?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestApiPush = async () => {
+    setBusy(true);
+    try {
+      const item =
+        activeCat === 'vuln'
+          ? { asset: 'web-edge-01', ip: '10.18.0.6', cve: 'CVE-2025-24813', title: 'Tomcat Partial PUT 漏洞', severity: 'critical', scope: 'internet' }
+          : activeCat === 'port_acl'
+          ? { asset: 'redis-prod-01', ip: '10.18.0.5', port: '6379', service: 'redis', acl_policy: '0.0.0.0/0 放行', scope: 'internet', severity: 'critical' }
+          : { asset: 'ssh-jump-01', ip: '10.18.0.9', port: '22', service: 'ssh', username: 'root', title: 'SSH 弱口令 (root/123456)', scope: 'internal', severity: 'critical' };
+      const r = await ingestAttackSurfaceFindings({
+        category: activeCat,
+        source_type: 'scanner_api',
+        scanner_name: activeCat === 'vuln' ? 'Nuclei' : activeCat === 'port_acl' ? 'Nmap' : 'Hydra',
+        items: [item],
+      });
+      setIngestOpen(false);
+      await loadAll();
+      showToast(`接口测试入库 ${r.ingested} 条`);
+    } catch (err: any) {
+      showToast(`测试失败：${err?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sevBadgeCls = (sev: string) => {
+    const s = String(sev || 'high').toLowerCase();
+    if (s === 'critical') return 'bg-rose-100 text-rose-700';
+    if (s === 'high') return 'bg-orange-100 text-orange-700';
+    if (s === 'medium') return 'bg-amber-100 text-amber-700';
+    return 'bg-slate-100 text-slate-600';
+  };
+
+  const statusBtn = (f: AttackSurfaceFinding) => (
+    <div className="inline-flex items-center gap-1">
+      {f.status !== 'fixed' && (
+        <button
+          type="button"
+          onClick={async () => {
+            await updateAttackSurfaceFindingStatus(f.id, 'fixed');
+            await loadAll();
+          }}
+          className="px-2 py-1 rounded border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[11px] font-semibold cursor-pointer"
+        >
+          已修复
+        </button>
+      )}
+      {f.status !== 'ignored' && (
+        <button
+          type="button"
+          onClick={async () => {
+            await updateAttackSurfaceFindingStatus(f.id, 'ignored');
+            await loadAll();
+          }}
+          className="px-2 py-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-100 text-[11px] cursor-pointer"
+        >
+          忽略
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={async () => {
+          await deleteAttackSurfaceFinding(f.id);
+          await loadAll();
+        }}
+        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {notice && (
-        <div className="px-4 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-800 flex items-center justify-between">
+        <div className="px-4 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-800 flex items-center justify-between">
           <span>{notice}</span>
           <button onClick={() => setNotice(null)} className="text-indigo-500 hover:text-indigo-800 font-bold cursor-pointer">
             ✕
@@ -174,256 +545,253 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
         </div>
       )}
 
-      {/* In-Page Exposure / Multi-Asset Vuln Tabs + Compact Metrics Strip */}
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 mr-2">
-            {(
-              [
-                ['exposures', `内外网暴露与弱口令 (${exposures.length})`],
-                ['vulns', `多资产漏洞检测 (${openVulns})`],
-              ] as const
-            ).map(([key, label]) => (
+      {/* Dedicated ACL Audit Submenu (strictly ACL-only metrics & rules) */}
+      {activeSection === 'acl_audit' && <AclAuditPanel onLaunchSoar={onLaunchSoar} />}
+
+      {/* Exposure Management Overview Strip (hidden on dedicated ACL Audit view) */}
+      {activeSection !== 'acl_audit' && (
+        <ExposureManagementBar activeSection={activeSection} onChangeSection={onChangeSection} />
+      )}
+
+      {/* Active Submenu Summary & Source Filter Bar (for vulns / ports / weak_pass) */}
+      {activeSection !== 'acl_audit' && (
+      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-700 font-semibold">
+            {activeSection === 'vulns' && (
+              <>
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>漏洞总数</span>
+                <span className="font-mono font-bold tabular-nums">{totalVulnCount}</span>
+              </>
+            )}
+            {activeSection === 'ports' && (
+              <>
+                <Radar className="w-3.5 h-3.5" />
+                <span>高危端口</span>
+                <span className="font-mono font-bold tabular-nums">{totalPortCount}</span>
+              </>
+            )}
+            {activeSection === 'weak_pass' && (
+              <>
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>弱口令风险</span>
+                <span className="font-mono font-bold tabular-nums">{totalWeakCount}</span>
+              </>
+            )}
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+            {(activeSection === 'weak_pass'
+              ? ([
+                  ['all', '全部'],
+                  ...(weakEdrExposures.length > 0 ? [['edr', 'EDR'] as const] : []),
+                  ['scanner_api', '工具接口'],
+                  ['manual_upload', '手工上传'],
+                ] as ReadonlyArray<readonly ['all' | 'edr' | 'scanner_api' | 'code_audit_api' | 'manual_upload', string]>)
+              : activeSection === 'vulns'
+              ? ([
+                  ['all', '全部'],
+                  ['edr', 'EDR'],
+                  ['scanner_api', '扫描工具'],
+                  ['code_audit_api', '代码审计'],
+                  ['manual_upload', '手工上传'],
+                ] as const)
+              : ([
+                  ['all', '全部'],
+                  ['edr', 'EDR'],
+                  ['scanner_api', '工具接口'],
+                  ['manual_upload', '手工上传'],
+                ] as const)
+            ).map(([sf, sl]) => (
               <button
-                key={key}
+                key={sf}
                 type="button"
-                onClick={() => onChangeSection(key)}
-                className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors ${
-                  activeSection === key
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                onClick={() => setSourceFilter(sf)}
+                className={`px-2 py-1 rounded font-semibold cursor-pointer ${
+                  sourceFilter === sf ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {label}
+                {sl}
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenAssetCenter?.()}
-            className="inline-flex items-center gap-1.5 text-slate-600 hover:text-indigo-700 cursor-pointer"
-          >
-            <Server className="w-3.5 h-3.5 text-indigo-500" />
-            <span>资产主机</span>
-            <b className="font-mono text-sm text-slate-900">{totalHosts}</b>
-          </button>
-          <span className="inline-flex items-center gap-1.5 text-slate-600">
-            <HardDrive className="w-3.5 h-3.5 text-sky-500" />
-            <span>组件</span>
-            <b className="font-mono text-sm text-slate-900">{totalComponents}</b>
-          </span>
-          <button
-            type="button"
-            onClick={() => onChangeSection('exposures')}
-            className="inline-flex items-center gap-1.5 text-slate-600 hover:text-amber-700 cursor-pointer"
-            title={`公网暴露 ${exposedInternet} · 有毒组合主机 ${toxicCount} 台`}
-          >
-            <Radar className="w-3.5 h-3.5 text-amber-500" />
-            <span>暴露项</span>
-            <b className="font-mono text-sm text-amber-600">{exposures.length}</b>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeSection('vulns')}
-            className="inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-700 cursor-pointer"
-          >
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
-            <span>待治理漏洞</span>
-            <b className="font-mono text-sm text-rose-600">{openVulns}</b>
-          </button>
-          <span className="inline-flex items-center gap-1.5 text-slate-600">
-            <Plug className="w-3.5 h-3.5 text-emerald-500" />
-            <span>连接器</span>
-            <b className="font-mono text-sm text-emerald-600">{connectors.length}</b>
-          </span>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            disabled={busy}
-            onClick={handleScan}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+            type="button"
+            onClick={() => {
+              setIngestTab('api');
+              setIngestOpen(true);
+            }}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            重算扫描
+            <Upload className="w-3.5 h-3.5" /> 接入 / 上传报告
           </button>
-          <a
-            href="/edr/"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="打开原生暴露面控制台"
-            className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500 hover:text-slate-800"
+          {(activeSection === 'vulns' || activeSection === 'ports') && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleScan}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+            >
+              <Radar className="w-3.5 h-3.5 text-indigo-600" /> 复扫
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={loadAll}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+          </button>
         </div>
       </div>
+      )}
 
-      {/* SECTION 1: 多资产漏洞检测与修复 (主机 / 数据库 / 容器 / 网站) */}
+      {/* SECTION 1: 漏洞 (统一数据库表字段: EDR + 漏洞扫描 + 代码审计 + 手工上传) */}
       {activeSection === 'vulns' && (
-        <div className="space-y-4">
+        <div className="space-y-3 text-xs">
           <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-100 space-y-2.5 text-xs">
-              {/* Asset Type Switcher (Hosts / Databases / Containers / Websites) */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-bold text-slate-500 mr-1">资产维度：</span>
-                  {(
-                    [
-                      ['all', '全部资产'],
-                      ['host', '主机漏洞'],
-                      ['database', '数据库漏洞'],
-                      ['container', '容器漏洞'],
-                      ['web', '网站与Web漏洞'],
-                    ] as const
-                  ).map(([k, label]) => {
-                    const cnt = assetCounts.find((a) => a.id === k)?.count;
-                    return (
-                      <button
-                        key={k}
-                        onClick={() => setVulnAssetType(k)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
-                          vulnAssetType === k ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        <span>{label}</span>
-                        {k !== 'all' && cnt !== undefined && (
-                          <span className={`font-mono text-[10px] ${vulnAssetType === k ? 'text-indigo-100' : 'text-slate-400'}`}>
-                            {cnt}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-                <span
-                  className="text-[11px] text-slate-400"
-                  title="一键修复通过已启用的 Ansible SSH 连接器调用 yum/dnf/apt 更新白名单包并支持版本回滚"
-                >
-                  支持主机/数据库/容器/网站全资产检测与 Ansible 一键修复
-                </span>
-              </div>
-
-              {/* Vulnerability Rule Type Filter */}
+            <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-slate-500 mr-1">漏洞类型：</span>
-                {[
-                  ['all', '全部类型'],
-                  ['linux', 'Linux软件'],
-                  ['windows', 'Windows'],
-                  ['webcms', 'Web-CMS'],
-                  ['app', '应用组件'],
-                  ['emergency', '应急漏洞'],
-                ].map(([k, label]) => (
+                <span className="font-bold text-slate-800 mr-1">统一漏洞库 ({unifiedVulnRows.length})</span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-mono">
+                  表: attack_surface_findings
+                </span>
+                {(
+                  [
+                    ['all', '全部资产'],
+                    ['host', '主机'],
+                    ['database', '数据库'],
+                    ['container', '容器'],
+                    ['web', '网站'],
+                    ['code_repo', '代码仓库'],
+                  ] as const
+                ).map(([ak, al]) => (
                   <button
-                    key={k}
-                    onClick={() => setVulnType(k)}
-                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                      vulnType === k ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'text-slate-600 hover:bg-slate-100'
+                    key={ak}
+                    type="button"
+                    onClick={() => setVulnAssetType(ak)}
+                    className={`px-2 py-0.5 rounded font-semibold cursor-pointer text-[11px] ${
+                      vulnAssetType === ak ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     }`}
                   >
-                    {label}
+                    {al}
                   </button>
                 ))}
               </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIngestTab('code_audit');
+                    setIngestOpen(true);
+                  }}
+                  className="text-[11px] text-violet-700 font-semibold hover:underline cursor-pointer"
+                >
+                  + 接入代码审计API
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIngestTab('upload');
+                    setIngestOpen(true);
+                  }}
+                  className="text-[11px] text-indigo-600 font-semibold hover:underline cursor-pointer"
+                >
+                  + 上传报告(SARIF/JSON/CSV)
+                </button>
+              </div>
             </div>
 
-            {loading ? (
-              <div className="p-8 text-center text-xs text-slate-400">正在加载多资产漏洞检测数据...</div>
-            ) : vulns.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <ShieldCheck className="w-8 h-8 text-emerald-500 mx-auto" />
-                <div className="text-sm font-bold text-slate-700">当前资产维度暂无未治理漏洞</div>
-                <div className="text-xs text-slate-400">
-                  前往「资产中心 → 采集与连接器」上传资产快照或配置 Ansible SSH 采集后，点击「重算扫描」即可覆盖主机、数据库、容器与网站检测
-                </div>
+            {unifiedVulnRows.length === 0 ? (
+              <div className="p-8 text-center text-slate-400">
+                当前筛选下暂无漏洞记录，支持 EDR 自动同步、扫描工具 API、代码审计 API（SARIF/Semgrep/SonarQube）与手工报告上传
               </div>
             ) : (
-              <div className="overflow-x-auto text-xs">
+              <div className="overflow-x-auto">
                 <table className="w-full text-left">
                   <thead className="bg-slate-50 text-slate-500 border-b border-slate-100">
                     <tr>
-                      <th className="py-2.5 px-3">漏洞 / CVE</th>
-                      <th className="py-2.5 px-3">资产类型</th>
-                      <th className="py-2.5 px-3">受影响组件</th>
-                      <th className="py-2.5 px-3">等级</th>
-                      <th className="py-2.5 px-3">命中数</th>
-                      <th className="py-2.5 px-3">治理能力</th>
-                      <th className="py-2.5 px-3 text-right">操作</th>
+                      <th className="py-2 px-4">漏洞标题 / CVE · CWE · 规则ID</th>
+                      <th className="py-2 px-3">资产 / 代码位置</th>
+                      <th className="py-2 px-3">资产类型</th>
+                      <th className="py-2 px-3">来源工具</th>
+                      <th className="py-2 px-3">等级</th>
+                      <th className="py-2 px-3">状态</th>
+                      <th className="py-2 px-4 text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {vulns.map((v, i) => {
-                      const rid = String(v.rule_id || v.id || i);
-                      const cve = v.cve || (Array.isArray(v.cves) ? v.cves[0] : '') || '';
-                      const sev = String(v.severity || 'high').toLowerCase();
-                      const atype = String(v.asset_type || 'host');
+                    {unifiedVulnRows.map((f) => {
+                      const sb = SOURCE_BADGE[f.source_type] || SOURCE_BADGE.scanner_api;
+                      const isEdrFixable = f.source_type === 'edr' && Boolean((f.raw_json as any)?.fixable) && f.rule_id;
                       return (
-                        <tr key={rid} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 px-3">
-                            <div className="font-bold text-slate-900">{v.title || v.name || rid}</div>
-                            <div className="text-[11px] font-mono text-indigo-600">{cve || rid}</div>
+                        <tr key={f.id} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-4 max-w-[340px]">
+                            <div className="font-bold text-slate-900 truncate" title={f.title}>{f.title}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] font-mono">
+                              {f.cve_id && <span className="text-indigo-600 font-semibold">{f.cve_id}</span>}
+                              {f.cwe_id && (
+                                <span className="px-1 py-0.2 rounded bg-violet-50 text-violet-700 border border-violet-200">
+                                  {f.cwe_id}
+                                </span>
+                              )}
+                              {f.rule_id && <span className="text-slate-500 truncate max-w-[180px]">{f.rule_id}</span>}
+                              {!f.cve_id && !f.cwe_id && !f.rule_id && <span className="text-slate-400">{f.service_name || '-'}</span>}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono max-w-[240px]">
+                            <div className="font-semibold text-slate-800 truncate">{f.repo_name || f.asset_name}</div>
+                            {f.file_path ? (
+                              <div className="text-[10px] text-violet-700 truncate" title={`${f.file_path}${f.line_number ? `:${f.line_number}` : ''}`}>
+                                {f.file_path}{f.line_number ? `:${f.line_number}` : ''}
+                              </div>
+                            ) : f.asset_ip ? (
+                              <div className="text-[10px] text-slate-500">{f.asset_ip}</div>
+                            ) : null}
                           </td>
                           <td className="py-2.5 px-3">
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
-                              {ASSET_TYPE_LABELS[atype] || atype}
+                              {ASSET_TYPE_LABELS[f.asset_type] || f.asset_type}
                             </span>
                           </td>
-                          <td className="py-2.5 px-3 text-slate-700">{v.product || v.component || v.package || '-'}</td>
                           <td className="py-2.5 px-3">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                sev === 'critical'
-                                  ? 'bg-rose-100 text-rose-700'
-                                  : sev === 'high'
-                                  ? 'bg-orange-100 text-orange-700'
-                                  : 'bg-amber-100 text-amber-700'
-                              }`}
-                            >
-                              {sev}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 font-mono font-bold text-slate-800">
-                            {v.affected_hosts ?? v.host_count ?? v.hits ?? 1} 台
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${sb.cls}`}>{sb.label}</span>
+                            <div className="text-[10px] text-slate-500 mt-0.5 truncate max-w-[110px]">{f.scanner_name}</div>
                           </td>
                           <td className="py-2.5 px-3">
-                            {v.fixable ? (
-                              <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold text-[10px]">
-                                支持一键修复
-                              </span>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${sevBadgeCls(f.severity)}`}>{f.severity}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px] font-semibold">
+                            {f.status === 'fixed' ? (
+                              <span className="text-emerald-700">已修复</span>
+                            ) : f.status === 'ignored' ? (
+                              <span className="text-slate-400">已忽略</span>
                             ) : (
-                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">人工/升级建议</span>
+                              <span className="text-rose-600">待处置</span>
                             )}
                           </td>
-                          <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
                             <button
-                              onClick={() =>
-                                onLaunchSoar(
-                                  cve || '',
-                                  v.title || v.name || rid,
-                                  sev === 'critical' ? 'critical' : 'high'
-                                )
-                              }
+                              type="button"
+                              onClick={() => onLaunchSoar(f.cve_id || '', `${f.repo_name || f.asset_name} ${f.title}`, f.severity)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
                             >
-                              <Siren className="w-3 h-3" /> 发起SOAR应急
+                              <Siren className="w-3 h-3" /> SOAR
                             </button>
-                            {v.fixable && (
+                            {isEdrFixable && (
                               <button
                                 disabled={busy}
-                                onClick={() => handleFixRule(rid, v.title || rid)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                onClick={() => handleFixRule(String(f.rule_id), f.title)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
                               >
-                                <Wrench className="w-3 h-3" /> 一键修复
+                                <Wrench className="w-3 h-3" /> 修复
                               </button>
                             )}
-                            <button
-                              disabled={busy}
-                              onClick={() => handleIgnoreRule(rid)}
-                              className="px-2 py-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-100 text-[11px] cursor-pointer"
-                            >
-                              忽略
-                            </button>
+                            {statusBtn(f)}
                           </td>
                         </tr>
                       );
@@ -434,29 +802,26 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
             )}
           </div>
 
-          {/* Remediation Jobs & Rollback */}
           {jobs.length > 0 && (
-            <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-2 text-xs">
+            <div className="bg-white rounded-xl border border-slate-200/80 p-3.5 shadow-2xs space-y-2 text-xs">
               <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                <Wrench className="w-4 h-4 text-emerald-600" /> EDR 修复与回滚任务实录 ({jobs.length})
+                <Wrench className="w-4 h-4 text-emerald-600" /> 修复与回滚记录 ({jobs.length})
               </div>
               <div className="divide-y divide-slate-100">
-                {jobs.slice(0, 8).map((j) => (
-                  <div key={j.id} className="py-2 flex items-center justify-between gap-2">
+                {jobs.slice(0, 5).map((j) => (
+                  <div key={j.id} className="py-1.5 flex items-center justify-between gap-2">
                     <div>
                       <span className="font-mono font-bold text-slate-800">{j.id}</span>
-                      <span className="ml-2 text-slate-600">{j.summary || j.action || 'Ansible Package Remediation'}</span>
-                      <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono">
-                        {j.status}
-                      </span>
+                      <span className="ml-2 text-slate-600">{j.summary || j.action}</span>
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono">{j.status}</span>
                     </div>
                     {j.can_rollback && (
                       <button
                         disabled={busy}
                         onClick={() => handleRollback(String(j.id))}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-800 font-semibold cursor-pointer"
                       >
-                        <RotateCcw className="w-3 h-3" /> 一键回滚
+                        <RotateCcw className="w-3 h-3" /> 回滚
                       </button>
                     )}
                   </div>
@@ -467,289 +832,640 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
         </div>
       )}
 
-      {/* SECTION 2: 内外网暴露、高危端口与弱口令管理 */}
-      {activeSection === 'exposures' && (() => {
-        const filteredExposures = exposures.filter((ex) => {
-          if (expKind === 'all') return true;
-          const k = String(ex.kind || ex.type || '').toLowerCase();
-          const detail = `${ex.issue || ''} ${ex.reason || ''} ${ex.component || ''} ${ex.title || ''} ${ex.detail || ''} ${ex.port || ''}`.toLowerCase();
-          if (expKind === 'port') return k.includes('port') || /\b(22|23|3389|445|6379|3306|5432|27017|9200)\b/.test(detail);
-          if (expKind === 'weak_pass') return k.includes('weak') || k.includes('pass') || k.includes('auth') || /弱口令|密码|未授权|password|unauth|ssh|rdp|redis|mysql|mongo|postgres/.test(detail);
-          return k.includes('vuln') || k.includes('cve');
-        });
-
-        const openExposureDetail = async (ex: Record<string, any>) => {
-          setSelectedExposure(ex);
-          setSelectedExposureHost(null);
-          const hid = ex.host_id ?? ex.id;
-          if (hid) {
-            setExpDetailLoading(true);
-            try {
-              const hDetail = await fetchEdrHostDetail(String(ex.host_id || ex.hostname));
-              setSelectedExposureHost(hDetail);
-            } catch {
-              setSelectedExposureHost(null);
-            } finally {
-              setExpDetailLoading(false);
-            }
-          }
-        };
+      {/* SECTION 2: 高危端口 */}
+      {activeSection === 'ports' && (() => {
+        const edrList =
+          sourceFilter === 'all' || sourceFilter === 'edr'
+            ? scoredPorts.filter(({ risk }) => expCriticality === 'all' || risk.criticality === expCriticality)
+            : [];
+        const extList =
+          sourceFilter === 'all' || sourceFilter === 'scanner_api' || sourceFilter === 'manual_upload'
+            ? portFindings.filter((f) => sourceFilter === 'all' || f.source_type === sourceFilter)
+            : [];
+        const selectedRisk = selectedExposure ? evaluateExposureRisk(selectedExposure, profileLookup) : null;
 
         return (
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 text-xs">
-            <div className={`${selectedExposure ? 'xl:col-span-7' : 'xl:col-span-12'} bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden`}>
-              <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {[
-                    ['', '全部位置'],
-                    ['internet', '外部公网'],
-                    ['internal', '内部网络'],
-                  ].map(([sc, label]) => (
-                    <button
-                      key={sc}
-                      onClick={() => setExpScope(sc)}
-                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                        expScope === sc ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                  <span className="text-slate-300 mx-1">|</span>
-                  {(
-                    [
-                      ['all', '全部风险'],
-                      ['port', '高危端口'],
-                      ['weak_pass', '弱口令/认证'],
-                      ['vuln', '暴露漏洞'],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      onClick={() => setExpKind(k)}
-                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                        expKind === k ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <span className="text-[11px] text-slate-400">点击任意行查看端口与主机详情</span>
+          <div className="space-y-3 text-xs">
+            <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  ['', '全部位置'],
+                  ['internet', '公网'],
+                  ['internal', '内网'],
+                ].map(([sc, label]) => (
+                  <button
+                    key={sc}
+                    onClick={() => setExpScope(sc)}
+                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                      expScope === sc ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="text-slate-300 mx-1">|</span>
+                {(['all', 'core', 'important', 'normal', 'edge'] as const).map((ck) => (
+                  <button
+                    key={ck}
+                    type="button"
+                    onClick={() => setExpCriticality(ck)}
+                    className={`px-2 py-0.5 rounded border font-semibold cursor-pointer text-[11px] ${
+                      expCriticality === ck ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {ck === 'all' ? '全部重要性' : CRITICALITY_META[ck].label}
+                  </button>
+                ))}
               </div>
-              {filteredExposures.length === 0 ? (
-                <div className="p-8 text-center text-slate-400">
-                  当前筛选条件下暂无风险记录
+              {onOpenAssetCenter && (
+                <button
+                  type="button"
+                  onClick={onOpenAssetCenter}
+                  className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  资产重要性配置 →
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+              <div className={`${selectedExposure ? 'xl:col-span-7' : 'xl:col-span-12'} space-y-3`}>
+                {/* Tool Scan / Uploaded Port & ACL Findings */}
+                {extList.length > 0 && (
+                  <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-slate-100 font-bold text-slate-800">
+                      工具探测与上传高危端口 ({extList.length})
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left">
+                        <thead className="bg-slate-50 text-slate-500 border-b border-slate-100">
+                          <tr>
+                            <th className="py-2 px-4">资产 / IP</th>
+                            <th className="py-2 px-3">端口 / 服务</th>
+                            <th className="py-2 px-3">ACL 策略</th>
+                            <th className="py-2 px-3">来源</th>
+                            <th className="py-2 px-3">等级</th>
+                            <th className="py-2 px-4 text-right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {extList.map((f) => {
+                            const sb = SOURCE_BADGE[f.source_type] || SOURCE_BADGE.scanner_api;
+                            return (
+                              <tr key={f.id} className="hover:bg-slate-50/70">
+                                <td className="py-2.5 px-4 font-mono">
+                                  <div className="font-bold text-slate-900">{f.asset_name}</div>
+                                  <div className="text-[10px] text-slate-500">{f.asset_ip || '-'} · {f.scope === 'internet' ? '公网' : '内网'}</div>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {f.port && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono font-bold mr-1">
+                                      :{f.port}
+                                    </span>
+                                  )}
+                                  <span className="font-semibold text-slate-800">{f.service_name || f.title}</span>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">{f.acl_policy || '-'}</td>
+                                <td className="py-2.5 px-3">
+                                  <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${sb.cls}`}>{sb.label}</span>
+                                  <span className="ml-1 text-[10px] text-slate-500">{f.scanner_name}</span>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${sevBadgeCls(f.severity)}`}>{f.severity}</span>
+                                </td>
+                                <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onLaunchSoar('', `${f.asset_name} 高危端口/ACL :${f.port}`, f.severity)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Siren className="w-3 h-3" /> SOAR
+                                  </button>
+                                  {statusBtn(f)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* EDR Exposure Ports */}
+                <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-slate-100 font-bold text-slate-800">
+                    EDR 暴露端口与优先级 ({edrList.length})
+                  </div>
+                  {edrList.length === 0 ? (
+                    <div className="p-6 text-center text-slate-400">暂无记录</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left">
+                        <thead className="bg-slate-50 text-slate-500 border-b border-slate-100">
+                          <tr>
+                            <th className="py-2 px-4">主机 / IP</th>
+                            <th className="py-2 px-3">业务属性</th>
+                            <th className="py-2 px-3">位置</th>
+                            <th className="py-2 px-3">端口与服务</th>
+                            <th className="py-2 px-3">优先级</th>
+                            <th className="py-2 px-4 text-right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {edrList.slice(0, 60).map(({ ex, risk }, idx) => {
+                            const critMeta = CRITICALITY_META[risk.criticality];
+                            const envMeta = ENVIRONMENT_META[risk.profile.environment];
+                            return (
+                              <tr
+                                key={ex.id || idx}
+                                onClick={() => openExposureDetail(ex)}
+                                className="cursor-pointer hover:bg-slate-50/70"
+                              >
+                                <td className="py-2.5 px-4 font-mono">
+                                  <div className="font-bold text-slate-900">{ex.hostname || '-'}</div>
+                                  <div className="text-[11px] text-slate-500">{ex.ip || '-'}</div>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${critMeta.badgeCls}`}>{risk.criticalityLabel}</span>
+                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${envMeta.cls}`}>{envMeta.label}</span>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${ex.scope === 'internet' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'}`}>
+                                    {ex.scope === 'internet' ? '公网' : '内网'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {ex.port && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono font-bold mr-1">
+                                      :{ex.port}
+                                    </span>
+                                  )}
+                                  <span className="font-semibold text-slate-900">{ex.issue || ex.component || ex.title || '-'}</span>
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${risk.priorityCls}`}>
+                                    {risk.priority} · {risk.compositeScore}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onLaunchSoar('', `${ex.hostname} (${ex.ip}) 端口暴露 :${ex.port}`, 'high');
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Siren className="w-3 h-3" /> SOAR
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
+              </div>
+
+              {selectedExposure && selectedRisk && (
+                <div className="xl:col-span-5 bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+                  <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100">
+                    <div>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${selectedRisk.priorityCls}`}>
+                        {selectedRisk.priorityLabel} · {selectedRisk.compositeScore}分
+                      </span>
+                      <div className="font-mono font-bold text-slate-900 text-sm mt-1">{selectedExposure.hostname}</div>
+                      <div className="font-mono text-[11px] text-slate-500">{selectedExposure.ip}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedExposure(null);
+                        setSelectedExposureHost(null);
+                      }}
+                      className="text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div className="p-2 rounded bg-slate-50 border border-slate-100">
+                      <div className="text-slate-400">重要性</div>
+                      <div className="font-bold text-slate-900">{selectedRisk.criticalityLabel}</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-50 border border-slate-100">
+                      <div className="text-slate-400">可利用性</div>
+                      <div className="font-mono font-bold text-rose-600">{selectedRisk.exploitabilityScore}/10</div>
+                    </div>
+                    <div className="p-2 rounded bg-slate-50 border border-slate-100">
+                      <div className="text-slate-400">SLA</div>
+                      <div className="font-mono font-bold text-indigo-700">{selectedRisk.slaHint}</div>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="font-bold text-slate-800">主机组件指纹</div>
+                    {expDetailLoading ? (
+                      <div className="text-slate-400 py-2">加载中...</div>
+                    ) : (
+                      <div className="space-y-1 max-h-[220px] overflow-y-auto">
+                        {(selectedExposureHost?.components || selectedExposureHost?.items || []).map((c: any, idx: number) => (
+                          <div key={idx} className="p-2 rounded bg-slate-50 flex items-center justify-between">
+                            <span className="font-bold text-slate-800">
+                              {c.name || c.software} <span className="font-mono text-indigo-600">{c.version || ''}</span>
+                            </span>
+                            {c.ports && <span className="font-mono text-amber-700">:{c.ports}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* SECTION 3: 弱口令 (工具扫描报告接口 + 人工上传 + EDR检测) */}
+      {activeSection === 'weak_pass' && (() => {
+        const extList =
+          sourceFilter === 'all' || sourceFilter === 'scanner_api' || sourceFilter === 'manual_upload'
+            ? weakFindings.filter((f) => sourceFilter === 'all' || f.source_type === sourceFilter)
+            : [];
+        const edrList = sourceFilter === 'all' || sourceFilter === 'edr' ? scoredWeakEdr : [];
+
+        return (
+          <div className="space-y-3 text-xs">
+            <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
+                <span className="font-bold text-slate-800">弱口令风险清单 ({extList.length + edrList.length})</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIngestTab('upload');
+                    setIngestOpen(true);
+                  }}
+                  className="text-[11px] text-indigo-600 font-semibold hover:underline cursor-pointer"
+                >
+                  + 上传弱口令报告
+                </button>
+              </div>
+              {extList.length === 0 && edrList.length === 0 ? (
+                <div className="p-8 text-center text-slate-400">暂无弱口令记录，支持工具接口推送或上传 JSON/CSV 报告</div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="bg-slate-50 text-slate-500 border-b border-slate-100">
                       <tr>
-                        <th className="py-2 px-3">主机 / IP</th>
-                        <th className="py-2 px-3">位置</th>
-                        <th className="py-2 px-3">风险分类</th>
-                        <th className="py-2 px-3">暴露端口与服务详情</th>
+                        <th className="py-2 px-4">资产 / IP</th>
+                        <th className="py-2 px-3">服务 / 端口</th>
+                        <th className="py-2 px-3">风险描述 / 弱账号</th>
+                        <th className="py-2 px-3">来源</th>
                         <th className="py-2 px-3">等级</th>
-                        <th className="py-2 px-3 text-right">操作</th>
+                        <th className="py-2 px-4 text-right">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredExposures.slice(0, 60).map((ex, idx) => {
-                        const isSel = selectedExposure?.id && selectedExposure.id === ex.id;
-                        const kindLabel =
-                          ex.kind === 'port'
-                            ? '高危端口'
-                            : ex.kind === 'weak_pass'
-                            ? '弱口令/认证'
-                            : ex.kind === 'vuln'
-                            ? '暴露漏洞'
-                            : ex.kind || ex.type || '-';
+                      {extList.map((f) => {
+                        const sb = SOURCE_BADGE[f.source_type] || SOURCE_BADGE.scanner_api;
                         return (
-                          <tr
-                            key={ex.id || idx}
-                            onClick={() => openExposureDetail(ex)}
-                            className={`cursor-pointer transition-colors ${
-                              isSel ? 'bg-indigo-50/70' : 'hover:bg-slate-50/70'
-                            }`}
-                          >
+                          <tr key={f.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 px-4 font-mono">
+                              <div className="font-bold text-slate-900">{f.asset_name}</div>
+                              <div className="text-[10px] text-slate-500">{f.asset_ip || '-'}</div>
+                            </td>
                             <td className="py-2.5 px-3 font-mono">
-                              <div className="font-bold text-slate-900">{ex.hostname || '-'}</div>
-                              <div className="text-[11px] text-slate-500">{ex.ip || '-'}</div>
+                              {f.service_name || '-'} {f.port ? <span className="text-amber-700 font-bold">:{f.port}</span> : ''}
                             </td>
                             <td className="py-2.5 px-3">
-                              <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                  ex.scope === 'internet' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'
-                                }`}
-                              >
-                                {ex.scope === 'internet' ? '外部公网' : '内部网络'}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-slate-700 font-medium">{kindLabel}</td>
-                            <td className="py-2.5 px-3">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {ex.port && (
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono font-bold text-[11px]">
-                                    :{ex.port}
-                                  </span>
-                                )}
-                                <span className="font-semibold text-slate-900">
-                                  {ex.issue || ex.reason || ex.component || ex.detail || ex.title || '-'}
+                              <div className="font-bold text-slate-900">{f.title}</div>
+                              {f.username && (
+                                <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-mono text-[10px] font-bold">
+                                  <KeyRound className="w-3 h-3" /> {f.username}
                                 </span>
-                                {ex.category && (
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
-                                    {ex.category}
-                                  </span>
-                                )}
-                                {ex.running && (
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
-                                    运行中
-                                  </span>
-                                )}
-                                {ex.cve && (
-                                  <span className="font-mono text-[10px] text-indigo-700 font-bold">{ex.cve}</span>
-                                )}
-                              </div>
+                              )}
                             </td>
-                            <td className="py-2.5 px-3 font-bold uppercase text-rose-600">
-                              {ex.severity || 'high'}
+                            <td className="py-2.5 px-3">
+                              <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${sb.cls}`}>{sb.label}</span>
+                              <span className="ml-1 text-[10px] text-slate-500">{f.scanner_name}</span>
                             </td>
-                            <td className="py-2.5 px-3 text-right">
+                            <td className="py-2.5 px-3">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${sevBadgeCls(f.severity)}`}>{f.severity}</span>
+                            </td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
                               <button
                                 type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openExposureDetail(ex);
-                                }}
-                                className="px-2 py-1 rounded border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50 text-indigo-700 font-semibold text-[11px] cursor-pointer"
+                                onClick={() => onLaunchSoar('', `${f.asset_name} 弱口令：${f.title}`, f.severity)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
                               >
-                                详情
+                                <Siren className="w-3 h-3" /> SOAR
                               </button>
+                              {statusBtn(f)}
                             </td>
                           </tr>
                         );
                       })}
+                      {edrList.map(({ ex, risk }, idx) => (
+                        <tr key={`edr-wp-${ex.id || idx}`} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-4 font-mono">
+                            <div className="font-bold text-slate-900">{ex.hostname || '-'}</div>
+                            <div className="text-[10px] text-slate-500">{ex.ip || '-'}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono">
+                            {ex.component || '-'} {ex.port ? <span className="text-amber-700 font-bold">:{ex.port}</span> : ''}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900">{ex.issue || ex.reason || ex.title || '-'}</td>
+                          <td className="py-2.5 px-3">
+                            <span className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-indigo-50 text-indigo-700 border-indigo-200">
+                              EDR对接
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${risk.priorityCls}`}>{risk.priority}</span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => onLaunchSoar('', `${ex.hostname} 弱口令/认证风险：${ex.issue || ex.port}`, 'critical')}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Siren className="w-3 h-3" /> SOAR
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
               )}
             </div>
-
-            {selectedExposure && (
-              <div className="xl:col-span-5 bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3.5">
-                <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase">
-                        {selectedExposure.severity || 'high'}
-                      </span>
-                      <span className="font-mono font-bold text-slate-900 text-sm">
-                        {selectedExposure.hostname}
-                      </span>
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-500">
-                      {selectedExposure.ip} · {selectedExposure.os_family || 'Linux'} · {selectedExposure.scope === 'internet' ? '外部公网暴露' : '内部横向暴露'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedExposure(null);
-                      setSelectedExposureHost(null);
-                    }}
-                    className="text-slate-400 hover:text-slate-700 font-bold px-1.5 py-0.5 cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                {/* Risk Detail Grid */}
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                    <div className="text-slate-400">暴露端口</div>
-                    <div className="mt-0.5 font-mono font-bold text-amber-700 text-sm">
-                      {selectedExposure.port ? `TCP ${selectedExposure.port}` : '—'}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                    <div className="text-slate-400">关联服务 / 分类</div>
-                    <div className="mt-0.5 font-bold text-slate-900">
-                      {selectedExposure.component || selectedExposure.reason || '—'}
-                      {selectedExposure.category ? ` (${selectedExposure.category})` : ''}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                    <div className="text-slate-400">运行状态</div>
-                    <div className="mt-0.5 font-semibold text-emerald-700">
-                      {selectedExposure.running ? '● 监听运行中' : '未监听 / 已停止'}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                    <div className="text-slate-400">当前状态</div>
-                    <div className="mt-0.5 font-semibold text-rose-600 uppercase">
-                      {selectedExposure.status || 'open'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Remediation Hint */}
-                <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900 space-y-1">
-                  <div className="font-bold">风险研判与加固建议</div>
-                  <div>
-                    主机 <b className="font-mono">{selectedExposure.ip}</b> 对
-                    {selectedExposure.scope === 'internet' ? '公网' : '内网'}开放高危服务端口{' '}
-                    <b className="font-mono">{selectedExposure.issue || selectedExposure.port}</b>
-                    。建议核查访问白名单（安全组/iptables）、关闭非必要监听地址，并校验是否存在默认口令或未授权访问。
-                  </div>
-                </div>
-
-                {/* Live Host Fingerprints */}
-                <div className="space-y-1.5">
-                  <div className="font-bold text-slate-800 text-xs">该主机已采集组件指纹</div>
-                  {expDetailLoading ? (
-                    <div className="text-slate-400 py-3">加载主机指纹中...</div>
-                  ) : (selectedExposureHost?.components || selectedExposureHost?.items || []).length === 0 ? (
-                    <div className="text-slate-400 py-2">暂无额外组件指纹</div>
-                  ) : (
-                    <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
-                      {(selectedExposureHost?.components || selectedExposureHost?.items || []).map((c: any, idx: number) => (
-                        <div key={idx} className="p-2 rounded-lg border border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-bold text-slate-800">
-                              {c.name || c.software} <span className="font-mono text-indigo-600">{c.version || ''}</span>
-                            </div>
-                            <div className="text-[10px] text-slate-500 truncate">{c.path || c.install_path || c.category || '-'}</div>
-                          </div>
-                          <div className="text-right font-mono text-[10px] shrink-0">
-                            {c.ports && <div className="text-amber-700 font-bold">:{c.ports}</div>}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onLaunchSoar(
-                        selectedExposure.cve || `EXP-${selectedExposure.hostname}-${selectedExposure.port || 'RISK'}`,
-                        `${selectedExposure.hostname} (${selectedExposure.ip}) 高危暴露：${selectedExposure.issue || selectedExposure.port}`,
-                        (String(selectedExposure.severity || 'high').toLowerCase() as any)
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
-                  >
-                    <Siren className="w-3.5 h-3.5" /> 启动应急处置
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         );
       })()}
+
+      {/* Unified Ingest / Upload Modal */}
+      {ingestOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setIngestOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <h3 className="text-sm font-bold flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-indigo-400" />
+                接入 / 上传报告 · {SECTION_LABELS[activeSection]}
+              </h3>
+              <button type="button" onClick={() => setIngestOpen(false)} className="text-slate-300 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-5 pt-3 border-b border-slate-100 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setIngestTab('api')}
+                className={`px-3 py-1.5 rounded-t-lg font-semibold border-b-2 cursor-pointer ${
+                  ingestTab === 'api' ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50' : 'border-transparent text-slate-500'
+                }`}
+              >
+                工具扫描报告 API
+              </button>
+              {activeCat === 'vuln' && (
+                <button
+                  type="button"
+                  onClick={() => setIngestTab('code_audit')}
+                  className={`px-3 py-1.5 rounded-t-lg font-semibold border-b-2 cursor-pointer ${
+                    ingestTab === 'code_audit' ? 'border-violet-600 text-violet-700 bg-violet-50/60' : 'border-transparent text-slate-500'
+                  }`}
+                >
+                  代码审计工具 API (SARIF/Semgrep/SonarQube)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIngestTab('upload')}
+                className={`px-3 py-1.5 rounded-t-lg font-semibold border-b-2 cursor-pointer ${
+                  ingestTab === 'upload' ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50' : 'border-transparent text-slate-500'
+                }`}
+              >
+                手工上传报告 / 录入
+              </button>
+            </div>
+
+            {ingestTab === 'code_audit' ? (
+              <div className="p-5 space-y-3">
+                <div className="text-[11px] text-slate-600">
+                  支持直接推送 <b>SARIF 2.1.0</b>（CodeQL / Semgrep / Checkmarx / Fortify / Snyk）、<b>Semgrep JSON</b>、<b>SonarQube JSON</b> 及通用 JSON 数组，自动归入统一漏洞库表。
+                </div>
+                <div className="p-3 rounded-lg bg-slate-900 text-violet-300 font-mono text-[11px] break-all">
+                  {codeAuditCurlExample}
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(codeAuditCurlExample);
+                      showToast('已复制代码审计 API 示例');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> 复制 Curl
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleTestCodeAuditPush}
+                    className="inline-flex items-center gap-1 px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-bold cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5" /> 模拟代码审计推送 (SARIF)
+                  </button>
+                </div>
+              </div>
+            ) : ingestTab === 'api' ? (
+              <div className="p-5 space-y-3">
+                <div className="p-3 rounded-lg bg-slate-900 text-sky-300 font-mono text-[11px] break-all">
+                  {apiCurlExample}
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(apiCurlExample);
+                      showToast('已复制接口示例');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> 复制 Curl
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleTestApiPush}
+                    className="inline-flex items-center gap-1 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5" /> 测试工具接口推送
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-5 space-y-4">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={scannerName}
+                      onChange={(e) => setScannerName(e.target.value)}
+                      placeholder={
+                        activeCat === 'vuln'
+                          ? '工具/来源名称（如 Nuclei / Trivy / OpenVAS）'
+                          : activeCat === 'port_acl'
+                          ? '工具/来源名称（如 Nmap / Masscan / Fscan）'
+                          : '工具/来源名称（如 Hydra / Fscan / 弱口令扫描器）'
+                      }
+                      className="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg"
+                    />
+                    <label className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 font-semibold cursor-pointer hover:bg-indigo-100">
+                      <Upload className="w-3.5 h-3.5" /> 选择文件 (SARIF/JSON/CSV{activeCat === 'port_acl' ? '/XML' : ''})
+                      <input type="file" accept=".json,.jsonl,.sarif,.csv,.xml,.txt" onChange={handleFileImport} className="hidden" />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={uploadText}
+                    onChange={(e) => setUploadText(e.target.value)}
+                    placeholder={
+                      activeCat === 'port_acl'
+                        ? '粘贴 Nmap XML、JSON 或 CSV 报告内容...'
+                        : activeCat === 'weak_pass'
+                        ? '粘贴 Hydra/Fscan JSON 或 CSV 报告（列: 主机,IP,端口,服务,账号,标题,等级）...'
+                        : '粘贴 SARIF 2.1.0、Semgrep JSON、SonarQube JSON、Nuclei JSON/JSONL、Trivy JSON 或 CSV 漏洞/代码审计报告...'
+                    }
+                    className="w-full p-2.5 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px]"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={busy || !uploadText.trim()}
+                      onClick={handleSubmitUpload}
+                      className="inline-flex items-center gap-1 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> 解析并导入
+                    </button>
+                  </div>
+                </div>
+
+                <form onSubmit={handleManualAdd} className="pt-3 border-t border-slate-100 space-y-2">
+                  <div className="font-bold text-slate-700">或快捷单条录入</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <input
+                      required
+                      value={manualForm.asset_name}
+                      onChange={(e) => setManualForm((p) => ({ ...p, asset_name: e.target.value }))}
+                      placeholder="资产/主机 *"
+                      className="px-2.5 py-1.5 border border-slate-200 rounded-lg"
+                    />
+                    <input
+                      value={manualForm.asset_ip}
+                      onChange={(e) => setManualForm((p) => ({ ...p, asset_ip: e.target.value }))}
+                      placeholder="IP"
+                      className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                    />
+                    {activeCat === 'vuln' ? (
+                      <input
+                        value={manualForm.service_name}
+                        onChange={(e) => setManualForm((p) => ({ ...p, service_name: e.target.value }))}
+                        placeholder="组件/服务"
+                        className="px-2.5 py-1.5 border border-slate-200 rounded-lg"
+                      />
+                    ) : (
+                      <input
+                        value={manualForm.port}
+                        onChange={(e) => setManualForm((p) => ({ ...p, port: e.target.value }))}
+                        placeholder="端口"
+                        className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                      />
+                    )}
+                    {activeCat === 'vuln' ? (
+                      <input
+                        value={manualForm.cve_id}
+                        onChange={(e) => setManualForm((p) => ({ ...p, cve_id: e.target.value }))}
+                        placeholder="CVE 编号"
+                        className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                      />
+                    ) : activeCat === 'port_acl' ? (
+                      <input
+                        value={manualForm.acl_policy}
+                        onChange={(e) => setManualForm((p) => ({ ...p, acl_policy: e.target.value }))}
+                        placeholder="ACL 策略"
+                        className="px-2.5 py-1.5 border border-slate-200 rounded-lg"
+                      />
+                    ) : (
+                      <input
+                        value={manualForm.username}
+                        onChange={(e) => setManualForm((p) => ({ ...p, username: e.target.value }))}
+                        placeholder="弱口令账号"
+                        className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                      />
+                    )}
+                    {activeCat === 'vuln' && (
+                      <>
+                        <input
+                          value={manualForm.repo_name}
+                          onChange={(e) => setManualForm((p) => ({ ...p, repo_name: e.target.value }))}
+                          placeholder="代码仓库(可选)"
+                          className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                        />
+                        <input
+                          value={manualForm.file_path}
+                          onChange={(e) => setManualForm((p) => ({ ...p, file_path: e.target.value }))}
+                          placeholder="文件路径(可选)"
+                          className="col-span-2 px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                        />
+                        <input
+                          value={manualForm.cwe_id}
+                          onChange={(e) => setManualForm((p) => ({ ...p, cwe_id: e.target.value }))}
+                          placeholder="CWE编号(可选)"
+                          className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                        />
+                      </>
+                    )}
+                    <input
+                      value={manualForm.title}
+                      onChange={(e) => setManualForm((p) => ({ ...p, title: e.target.value }))}
+                      placeholder="标题/风险描述"
+                      className="col-span-2 px-2.5 py-1.5 border border-slate-200 rounded-lg"
+                    />
+                    <select
+                      value={manualForm.severity}
+                      onChange={(e) => setManualForm((p) => ({ ...p, severity: e.target.value as any }))}
+                      className="px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="critical">严重</option>
+                      <option value="high">高危</option>
+                      <option value="medium">中危</option>
+                      <option value="low">低危</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                    >
+                      录入
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

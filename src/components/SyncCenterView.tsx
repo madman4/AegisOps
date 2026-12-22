@@ -33,6 +33,7 @@ import {
 } from '../api';
 import type { SyncLog, SyncSource } from '../types';
 import { safeExternalUrl } from '../utils/safeUrl';
+import { UnifiedConnectorsPanel } from './UnifiedConnectorsPanel';
 
 const SYNC_METHODS = [
   'Git增量同步',
@@ -53,8 +54,8 @@ const EMPTY_FORM = {
   description: '',
 };
 
-export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' }> = ({ initialTab = 'cve' }) => {
-  const [sectionTab, setSectionTab] = useState<'cve' | 'media'>(initialTab);
+export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connectors' }> = ({ initialTab = 'cve' }) => {
+  const [sectionTab, setSectionTab] = useState<'cve' | 'media' | 'connectors'>(initialTab);
   const [sources, setSources] = useState<SyncSource[]>([]);
   const [logs, setLogs] = useState<SyncLog[]>([]);
   const [loading, setLoading] = useState(true);
@@ -242,6 +243,15 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' }> = ({ ini
           >
             <Newspaper className="w-3.5 h-3.5" /> 安全媒体源与实时播报 ({mediaFeeds.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setSectionTab('connectors')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+              sectionTab === 'connectors' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" /> 统一连接器中心
+          </button>
         </div>
         {toast && (
           <div className="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-medium flex items-center gap-1.5">
@@ -250,6 +260,8 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' }> = ({ ini
           </div>
         )}
       </div>
+
+      {sectionTab === 'connectors' && <UnifiedConnectorsPanel />}
 
       {sectionTab === 'media' && (
         <div className="space-y-4 text-xs">

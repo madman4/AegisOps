@@ -246,26 +246,21 @@ const AgenticSocInner: React.FC<AgenticSocViewProps> = ({
       <div className="bg-white rounded-xl border border-slate-200/80 px-3.5 py-2 shadow-2xs space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex items-center gap-2 font-bold text-slate-900">
-              <Activity className={`w-4 h-4 ${health?.ok ? 'text-emerald-600' : 'text-amber-500'}`} />
-              <span>AgenticSOC 自主安全检测与研判中心</span>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                  health?.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700'
-                }`}
-              >
-                {health?.ok ? `PG Schema v${health.schemaVersion ?? 11} · ${health.latencyMs ?? 0}ms` : '连接引擎中'}
+            <div className="inline-flex items-center gap-1.5">
+              <span className={`w-2 h-2 rounded-full ${health?.ok ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+              <span className="text-[11px] font-mono text-slate-500">
+                {health?.ok ? `在线 · ${health.latencyMs ?? 0}ms` : '连接中'}
               </span>
             </div>
 
             {dutyStats && (
               <div className="inline-flex items-center gap-2 text-[11px] font-mono text-slate-500">
                 <span>
-                  待处置事件 <b className="text-rose-600">{dutyStats.open}</b>/{dutyStats.total}
+                  待处置 <b className="text-rose-600">{dutyStats.open}</b>/{dutyStats.total}
                 </span>
                 <span>·</span>
                 <span>
-                  配额状态{' '}
+                  配额{' '}
                   <b className={quota.overall === 'ok' ? 'text-emerald-700' : quota.overall === 'warn' ? 'text-amber-700' : 'text-rose-700'}>
                     {quota.overall.toUpperCase()}
                   </b>
@@ -274,18 +269,18 @@ const AgenticSocInner: React.FC<AgenticSocViewProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => dispatch({ type: 'guide-toggle' })}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold cursor-pointer ${
                 guideOpen
                   ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
                   : 'border-slate-200 hover:bg-slate-50 text-slate-700'
               }`}
             >
-              <GuidePet size={16} live={!guideOpen} />
-              <span>初始化引导</span>
+              <GuidePet size={14} live={!guideOpen} />
+              <span>引导</span>
               {!guideDone && <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />}
               {guideOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
             </button>
@@ -296,22 +291,21 @@ const AgenticSocInner: React.FC<AgenticSocViewProps> = ({
                 onLaunchSoar(
                   '',
                   activeCase
-                    ? `[AgenticSOC] ${activeCase.title} (${activeCase.asset || activeCase.id})`
-                    : '[AgenticSOC] 安全事件联动应急响应立案',
+                    ? `[安全事件] ${activeCase.title} (${activeCase.asset || activeCase.id})`
+                    : '[安全事件] 应急响应立案',
                   (activeCase?.severity as any) || 'high'
                 )
               }
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
-              title="将当前研判事件转交 AegisOps SOAR 应急指挥台发起协同处置与拉群"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
             >
               <Siren className="w-3.5 h-3.5" />
-              转交 SOAR 应急立案
+              转SOAR
             </button>
 
             <button
               type="button"
               onClick={loadTelemetry}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingHealth ? 'animate-spin' : ''}`} />
               刷新

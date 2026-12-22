@@ -44,6 +44,7 @@ services:
       PORT: 3001
       DATABASE_URL: postgresql://${POSTGRES_USER:-vulnhub}:${POSTGRES_PASSWORD:-vulnhub123}@postgres:5432/${POSTGRES_DB:-vulnhub}
       SOAR_API_URL: http://soar-api:8000
+      EDR_API_URL: http://edr:8088
       REQUIRE_AUTH: ${REQUIRE_AUTH:-false}
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
       APP_SECRET_KEY: ${APP_SECRET_KEY:-}

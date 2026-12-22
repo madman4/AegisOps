@@ -9,7 +9,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import { fetchLoginAuditLogs } from '../api';
+import { fetchLoginAuditLogs, fetchPlatformAuditLogs, type PlatformAuditLogItem } from '../api';
 import type { AuthUser, LoginAuditLog } from '../types';
 
 interface SecurityAuditViewProps {
@@ -41,21 +41,28 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
   const [statusFilter, setStatusFilter] = useState('');
   const [methodFilter, setMethodFilter] = useState('');
   const [searchQ, setSearchQ] = useState('');
+  const [auditTab, setAuditTab] = useState<'login' | 'platform'>('login');
+  const [platformLogs, setPlatformLogs] = useState<PlatformAuditLogItem[]>([]);
+  const [platformModule, setPlatformModule] = useState('all');
 
   const loadAudit = () => {
     setLoading(true);
-    fetchLoginAuditLogs({ status: statusFilter, method: methodFilter, q: searchQ.trim() })
-      .then((res) => {
+    Promise.all([
+      fetchLoginAuditLogs({ status: statusFilter, method: methodFilter, q: searchQ.trim() }),
+      fetchPlatformAuditLogs({ module: platformModule, limit: 120 }).catch(() => ({ items: [] })),
+    ])
+      .then(([res, pRes]) => {
         setLogs(res.logs);
         setStats(res.stats);
         setUsers(res.users);
+        setPlatformLogs(pRes.items || []);
       })
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
     loadAudit();
-  }, [statusFilter, methodFilter]);
+  }, [statusFilter, methodFilter, platformModule]);
 
   return (
     <div className="space-y-4">
@@ -156,7 +163,99 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
         </div>
       </div>
 
-      {/* Login Access Audit Log Table */}
+      {/* Audit View Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs text-xs">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setAuditTab('login')}
+            className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+              auditTab === 'login' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            登录与账号审计 ({logs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setAuditTab('platform')}
+            className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+              auditTab === 'platform' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            统一平台操作与自动化审计 ({platformLogs.length})
+          </button>
+        </div>
+        {auditTab === 'platform' && (
+          <select
+            value={platformModule}
+            onChange={(e) => setPlatformModule(e.target.value)}
+            className="px-2.5 py-1 border border-slate-200 rounded-lg bg-slate-50"
+          >
+            <option value="all">全部模块</option>
+            <option value="unified_assets">统一资产</option>
+            <option value="unified_risks">统一风险</option>
+            <option value="unified_alerts">统一告警</option>
+            <option value="soar_workflow">自动化工作流</option>
+            <option value="soar_approval">高风险审批</option>
+          </select>
+        )}
+      </div>
+
+      {auditTab === 'platform' ? (
+        <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden text-xs">
+          <div className="px-4 py-3 border-b border-slate-100 font-bold text-slate-900">
+            统一平台操作、审批与自动化执行审计 ({platformLogs.length})
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200/80">
+                <tr>
+                  <th className="py-2.5 px-4">时间</th>
+                  <th className="py-2.5 px-4">操作人</th>
+                  <th className="py-2.5 px-4">模块</th>
+                  <th className="py-2.5 px-4">动作</th>
+                  <th className="py-2.5 px-4">对象 ID</th>
+                  <th className="py-2.5 px-4">结果</th>
+                  <th className="py-2.5 px-4">详情</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {platformLogs.map((pl) => (
+                  <tr key={pl.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {new Date(pl.created_at).toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-4 font-semibold text-slate-900">{pl.actor}</td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-indigo-700">{pl.module}</td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-slate-800">{pl.action}</td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500">{pl.target_id || '-'}</td>
+                    <td className="py-2.5 px-4">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          pl.result === 'success'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : pl.result === 'denied'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {pl.result}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600">{pl.detail}</td>
+                  </tr>
+                ))}
+                {platformLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-400">暂无平台操作与自动化审计记录</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+      /* Login Access Audit Log Table */
       <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -265,6 +364,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 };

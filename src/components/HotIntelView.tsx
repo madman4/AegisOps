@@ -62,6 +62,23 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
     loadData();
   }, [category, component, days, sourceFilter]);
 
+  useEffect(() => {
+    let active = true;
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource('/api/hot-intel/stream');
+      es.addEventListener('hot_intel_updated', () => {
+        if (active) loadData();
+      });
+    } catch {
+      // ignore if EventSource unavailable
+    }
+    return () => {
+      active = false;
+      if (es) es.close();
+    };
+  }, [category, component, days, sourceFilter]);
+
   const handleRefreshMedia = async () => {
     setRefreshing(true);
     setToast(null);

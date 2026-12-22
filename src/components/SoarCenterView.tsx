@@ -649,6 +649,47 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
     }
   };
 
+  const handleLaunchFromIncidentCard = async (inc: SoarIncidentSummary) => {
+    setSelectedId(inc.id);
+    setBusyMsg(`launch-${inc.id}`);
+    setToast(null);
+    try {
+      let pbList = playbooks;
+      if (!pbList.length) {
+        const pbRes = await fetchSoarPlaybooks();
+        pbList = pbRes.items || [];
+        setPlaybooks(pbList);
+      }
+      const kind = classifyIncidentKind(inc);
+      const matchedPb =
+        (kind === 'soc'
+          ? pbList.find((p) => p.enabled && /SOC|入侵|安全事件/i.test(p.name))
+          : pbList.find((p) => p.enabled && /漏洞/i.test(p.name))) ||
+        pbList.find((p) => p.enabled && p.is_default) ||
+        pbList.find((p) => p.enabled) ||
+        pbList[0];
+
+      if (!matchedPb) {
+        setToast(`已定位至 ${inc.incident_no}，但当前暂无可用编排策略，请先在「应急流程编排」创建`);
+        return;
+      }
+      setRunPlaybookId(matchedPb.id);
+      const res = await runIncidentPlaybook(inc.id, {
+        playbook_id: matchedPb.id,
+        actor_name: actorName,
+      });
+      await Promise.all([loadListAndOverview(inc.id), loadDetail(inc.id)]);
+      const refLabel = inc.cve_id ? `${inc.cve_id} · ${inc.title}` : inc.title;
+      setToast(
+        `已自动匹配「${kind === 'soc' ? 'SOC安全事件' : '漏洞应急'}」编排策略「${res.run.playbook_name}」并自动执行（引用：${refLabel}），结果：${res.run.status}`
+      );
+    } catch (err: any) {
+      setToast(`启动应急响应失败：${err?.message}`);
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
   const handleRunPlaybookNow = async () => {
     if (!selectedId || !runPlaybookId) {
       setToast('请先选择一个应急编排剧本');
@@ -858,7 +899,7 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ['command', `事件作战室 (${incidents.length})`],
+              ['command', `安全事件作战室 (${incidents.length})`],
               ['work_orders', `工单与历史归档 (${overview?.total_work_orders ?? 0})`],
               ['playbooks', `应急流程编排 (${playbooks.length})`],
               ['responders', `人员与值班 (${responders.length})`],
@@ -877,33 +918,9 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
               {label}
             </button>
           ))}
-          {onJumpToEdr && (
-            <button
-              type="button"
-              onClick={onJumpToEdr}
-              className="ml-1 px-2.5 py-1.5 rounded-lg font-semibold bg-slate-50 border border-slate-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
-            >
-              资产中心 ({edrImpact?.total_edr_hosts ?? 0}) →
-            </button>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <form onSubmit={handleQuickCreate} className="flex items-center gap-1.5">
-            <input
-              value={quickCve}
-              onChange={(e) => setQuickCve(e.target.value)}
-              placeholder="输入CVE编号或SOC事件标题快速立案"
-              className="px-3 py-1.5 border border-slate-200 rounded-lg font-mono text-xs w-64 focus:outline-none focus:border-indigo-500"
-            />
-            <button
-              disabled={creating}
-              type="submit"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer disabled:opacity-50"
-            >
-              <Plus className="w-3.5 h-3.5" /> {creating ? '立案中...' : '启动应急响应'}
-            </button>
-          </form>
           <button
             type="button"
             onClick={handleOpenSocImport}
@@ -973,11 +990,19 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                 filteredIncidents.map((inc) => {
                   const active = inc.id === selectedId;
                   const kind = classifyIncidentKind(inc);
+                  const launchingThis = busyMsg === `launch-${inc.id}`;
                   return (
-                    <button
+                    <div
                       key={inc.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setSelectedId(inc.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedId(inc.id);
+                        }
+                      }}
                       className={`w-full text-left p-3.5 transition-colors cursor-pointer ${
                         active ? 'bg-indigo-50/70 border-l-4 border-l-indigo-600' : 'hover:bg-slate-50'
                       }`}
@@ -1003,17 +1028,34 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                         </span>
                       </div>
                       <div className="mt-1 text-xs font-semibold text-slate-800 line-clamp-2">{inc.title}</div>
-                      <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
-                        <span className="font-mono">{inc.cve_id || (kind === 'soc' ? 'SOC 安全事件' : '自定义漏洞事件')}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded font-semibold ${
-                            inc.status === 'closed'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-amber-50 text-amber-700'
-                          }`}
-                        >
-                          {inc.status_label} · {inc.progress_pct}%
-                        </span>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="font-mono truncate">{inc.cve_id || (kind === 'soc' ? 'SOC 安全事件' : '自定义漏洞事件')}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-semibold ${
+                              inc.status === 'closed'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {inc.status_label} · {inc.progress_pct}%
+                          </span>
+                          {inc.status !== 'closed' && (
+                            <button
+                              type="button"
+                              disabled={launchingThis}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleLaunchFromIncidentCard(inc);
+                              }}
+                              title={`自动引用 ${inc.cve_id || inc.incident_no} 启动应急响应编排`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <Siren className="w-3 h-3" />
+                              {launchingThis ? '启动中...' : '启动应急响应'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="mt-1.5 h-1.5 bg-slate-100 rounded-full overflow-hidden">
                         <div
@@ -1021,7 +1063,7 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                           style={{ width: `${inc.progress_pct}%` }}
                         />
                       </div>
-                    </button>
+                    </div>
                   );
                 })
               )}
@@ -1087,37 +1129,6 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      {playbooks.length > 0 && (
-                        <div className="inline-flex items-center gap-1">
-                          <select
-                            value={runPlaybookId}
-                            onChange={(e) => setRunPlaybookId(e.target.value)}
-                            className="px-2 py-1.5 border border-slate-200 rounded-lg bg-slate-50 text-[11px] font-semibold text-slate-700 max-w-[160px]"
-                          >
-                            {playbooks.map((pb) => (
-                              <option key={pb.id} value={pb.id}>
-                                {pb.name}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            disabled={busyMsg === 'run-pb'}
-                            onClick={handleRunPlaybookNow}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50"
-                          >
-                            <Play className="w-3 h-3" /> {busyMsg === 'run-pb' ? '执行中...' : '执行编排'}
-                          </button>
-                        </div>
-                      )}
-                      {classifyIncidentKind(detail.incident) === 'soc' && onJumpToAgenticSoc && (
-                        <button
-                          type="button"
-                          onClick={onJumpToAgenticSoc}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 font-semibold cursor-pointer"
-                        >
-                          <Activity className="w-3.5 h-3.5" /> AgenticSOC 调查取证 →
-                        </button>
-                      )}
                       {detail.incident.cve_id && (
                         <button
                           onClick={() => onJumpToAiStudio(detail.incident.cve_id!)}
@@ -1127,13 +1138,22 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                         </button>
                       )}
                       {detail.incident.status !== 'closed' ? (
-                        <button
-                          disabled={busyMsg === 'inc-status'}
-                          onClick={() => handleIncidentStatus('closed')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" /> 结案闭环
-                        </button>
+                        <>
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold"
+                            title="全部处置工单状态变更为「已验证」或「豁免」后，系统将自动结案闭环并归档 MTTR"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" /> 工单全验后自动结案
+                          </span>
+                          <button
+                            disabled={busyMsg === 'inc-status'}
+                            onClick={() => handleIncidentStatus('closed')}
+                            title="异常/误报场景可人工提前强制结案"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            手动结案
+                          </button>
+                        </>
                       ) : (
                         <button
                           disabled={busyMsg === 'inc-status'}
@@ -1312,72 +1332,34 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        disabled={edrBusy}
-                        onClick={async () => {
-                          if (!selectedId) return;
-                          setEdrBusy(true);
-                          try {
-                            await runIncidentEdrAction(selectedId, { action: 'scan', actor_name: actorName });
-                            const imp = await fetchIncidentEdrImpact(selectedId);
-                            setEdrImpact(imp);
-                            await loadDetail(selectedId);
-                            showToast(`暴露面复扫完成：共命中 ${imp.matched_hosts.length} 台受影响主机`);
-                          } catch (e: any) {
-                            showToast(`暴露面复扫失败：${e?.message}`);
-                          } finally {
-                            setEdrBusy(false);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${edrBusy ? 'animate-spin' : ''}`} /> 暴露面复扫
-                      </button>
-                      <button
-                        disabled={edrBusy || !edrImpact?.matched_hosts?.length}
-                        onClick={async () => {
-                          if (!selectedId) return;
-                          setEdrBusy(true);
-                          try {
-                            const r = await syncIncidentEdrWorkOrders(selectedId, actorName);
-                            await loadDetail(selectedId);
-                            showToast(`已从资产中心导入 ${r.created} 台受影响主机为处置工单`);
-                          } catch (e: any) {
-                            showToast(`导入工单失败：${e?.message}`);
-                          } finally {
-                            setEdrBusy(false);
-                          }
-                        }}
-                        className="px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[11px] cursor-pointer disabled:opacity-40"
-                      >
-                        导入暴露主机
-                      </button>
-                      <button
-                        disabled={edrBusy || !(edrImpact?.matched_vulns || []).some((v) => v.fixable)}
-                        onClick={async () => {
-                          if (!selectedId || !edrImpact) return;
-                          const ruleIds = edrImpact.matched_vulns
-                            .filter((v) => v.fixable && (v.rule_id || v.id))
-                            .map((v) => String(v.rule_id || v.id));
-                          setEdrBusy(true);
-                          try {
-                            await runIncidentEdrAction(selectedId, {
-                              action: 'fix',
-                              rule_ids: ruleIds,
-                              actor_name: actorName,
-                            });
-                            await loadDetail(selectedId);
-                            showToast(`已触发 Ansible 一键修复（${ruleIds.length} 条可修复规则）`);
-                          } catch (e: any) {
-                            showToast(`一键修复失败：${e?.message}`);
-                          } finally {
-                            setEdrBusy(false);
-                          }
-                        }}
-                        className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] cursor-pointer disabled:opacity-40"
-                      >
-                        Ansible一键修复
-                      </button>
+                      {(edrImpact?.matched_vulns || []).some((v) => v.fixable) && (
+                        <button
+                          disabled={edrBusy}
+                          onClick={async () => {
+                            if (!selectedId || !edrImpact) return;
+                            const ruleIds = edrImpact.matched_vulns
+                              .filter((v) => v.fixable && (v.rule_id || v.id))
+                              .map((v) => String(v.rule_id || v.id));
+                            setEdrBusy(true);
+                            try {
+                              await runIncidentEdrAction(selectedId, {
+                                action: 'fix',
+                                rule_ids: ruleIds,
+                                actor_name: actorName,
+                              });
+                              await loadDetail(selectedId);
+                              showToast(`已触发 Ansible 一键修复（${ruleIds.length} 条可修复规则）`);
+                            } catch (e: any) {
+                              showToast(`一键修复失败：${e?.message}`);
+                            } finally {
+                              setEdrBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] cursor-pointer disabled:opacity-40"
+                        >
+                          Ansible一键修复
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="overflow-x-auto">
@@ -1438,37 +1420,6 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                               </span>
                             </td>
                             <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
-                              {wo.external_sync_status !== 'synced' && wo.external_sync_status !== 'closed_remote' && (
-                                <button
-                                  type="button"
-                                  disabled={busyMsg === wo.id}
-                                  onClick={async () => {
-                                    setBusyMsg(wo.id);
-                                    try {
-                                      const res = await dispatchSoarWorkOrderExternal(wo.id, { actor_name: actorName });
-                                      if (selectedId) await loadDetail(selectedId);
-                                      setToast(`已下发至外部工单系统：${res.dispatch?.external_ticket_id || 'OK'}`);
-                                    } catch (err: any) {
-                                      setToast(err?.message || '请先在「应急流程编排 → 工单系统集成」配置外部工单连接器');
-                                    } finally {
-                                      setBusyMsg(null);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold bg-purple-50 text-purple-700 hover:bg-purple-100 cursor-pointer disabled:opacity-50"
-                                >
-                                  <Send className="w-3 h-3" /> 下发工单
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedWo(wo);
-                                  setWoNoteDraft(wo.note || '');
-                                }}
-                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                              >
-                                <Eye className="w-3 h-3" /> 详情
-                              </button>
                               {WO_NEXT_ACTIONS[wo.status].map((act) => (
                                 <button
                                   key={act.status}
@@ -1479,15 +1430,16 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                                   {act.label}
                                 </button>
                               ))}
-                              {wo.status !== 'verified' && wo.status !== 'exempted' && (
-                                <button
-                                  disabled={busyMsg === wo.id}
-                                  onClick={() => handleWorkOrderTransition(wo, 'exempted')}
-                                  className="px-2 py-1 rounded text-[11px] font-semibold border border-slate-200 text-slate-500 hover:bg-slate-50 cursor-pointer"
-                                >
-                                  豁免
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedWo(wo);
+                                  setWoNoteDraft(wo.note || '');
+                                }}
+                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" /> 详情
+                              </button>
                             </td>
                           </tr>
                         ))}
@@ -2469,6 +2421,27 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                         : '审批豁免'}
                     </button>
                   ))}
+                  {selectedWo.external_sync_status !== 'synced' && selectedWo.external_sync_status !== 'closed_remote' && (
+                    <button
+                      type="button"
+                      disabled={busyMsg === selectedWo.id}
+                      onClick={async () => {
+                        setBusyMsg(selectedWo.id);
+                        try {
+                          const res = await dispatchSoarWorkOrderExternal(selectedWo.id, { actor_name: actorName });
+                          if (selectedId) await loadDetail(selectedId);
+                          setToast(`已推送至外部工单系统：${res.dispatch?.external_ticket_id || 'OK'}`);
+                        } catch (err: any) {
+                          setToast(err?.message || '请先在「应急流程编排 → 工单系统集成」配置外部工单连接器');
+                        } finally {
+                          setBusyMsg(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-3 h-3" /> 推送至外部工单系统
+                    </button>
+                  )}
                 </div>
                 <button
                   type="button"

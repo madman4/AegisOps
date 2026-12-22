@@ -7,15 +7,11 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
-  EyeOff,
   FileSearch,
   FolderTree,
   GitFork,
   Globe,
-  KeyRound,
   Lock,
-  Play,
-  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -24,8 +20,6 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  createClassificationRule,
-  createMaskingPolicy,
   fetchClassificationRules,
   fetchDataAssets,
   fetchDataBaselines,
@@ -33,19 +27,20 @@ import {
   fetchDataLineage,
   fetchDataSecurityOverview,
   fetchMaskingPolicies,
-  toggleClassificationRule,
-  toggleMaskingPolicy,
-  transformApiMasking,
   triggerBaselineScan,
   triggerDataSecurityDiscover,
-  type ApiMaskTransformResult,
   type DataBaselineCheck,
   type DataClassificationRule,
+  type DataClassificationTemplate,
   type DataLineageEdge,
   type DataMaskingPolicy,
   type DataSecurityAsset,
   type DataSecurityOverview,
 } from '../api';
+
+import { DataLineageGraph } from './DataLineageGraph';
+import { DataClassificationPanel } from './DataClassificationPanel';
+import { DataMaskingPanel } from './DataMaskingPanel';
 
 export type DataSecuritySection =
   | 'assets'
@@ -58,6 +53,7 @@ export type DataSecuritySection =
 interface DataSecurityViewProps {
   activeSection: DataSecuritySection;
   onChangeSection: (section: DataSecuritySection) => void;
+  hideInPageTabs?: boolean;
   onOpenAgenticSocAudit?: () => void;
   onLaunchSoar: (cveId: string, title: string, severity?: 'critical' | 'high') => Promise<void> | void;
 }
@@ -85,6 +81,7 @@ const ASSET_TYPE_LABEL: Record<string, string> = {
 export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
   activeSection,
   onChangeSection,
+  hideInPageTabs = false,
   onOpenAgenticSocAudit,
 }) => {
   const [overview, setOverview] = useState<DataSecurityOverview | null>(null);
@@ -92,36 +89,13 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
   const [lineage, setLineage] = useState<{ nodes: DataSecurityAsset[]; edges: DataLineageEdge[] }>({ nodes: [], edges: [] });
   const [catalog, setCatalog] = useState<Array<{ category: string; count: number; maxSensitivity: string; items: DataSecurityAsset[] }>>([]);
   const [rules, setRules] = useState<DataClassificationRule[]>([]);
+  const [templates, setTemplates] = useState<DataClassificationTemplate[]>([]);
   const [masking, setMasking] = useState<DataMaskingPolicy[]>([]);
   const [baselines, setBaselines] = useState<DataBaselineCheck[]>([]);
 
   const [assetTypeFilter, setAssetTypeFilter] = useState<'all' | 'db_table' | 'api_endpoint' | 'account_data'>('all');
   const [sensitivityFilter, setSensitivityFilter] = useState('all');
   const [query, setQuery] = useState('');
-  const [maskSubTab, setMaskSubTab] = useState<'column_encryption' | 'data_encryption' | 'api_dynamic'>('column_encryption');
-  const [newMaskForm, setNewMaskForm] = useState({
-    name: '',
-    algorithm: 'AES-256-GCM',
-    target_table: '',
-    target_column: '',
-    kms_key_alias: 'alias/aegisops-cmk-v1',
-    api_endpoint: '',
-  });
-  const [apiMaskMode, setApiMaskMode] = useState<'auto_mask' | 'field_encrypt' | 'field_decrypt' | 'field_hash'>('auto_mask');
-  const [apiMaskFields, setApiMaskFields] = useState('phone,email,api_key');
-  const [apiMaskPayload, setApiMaskPayload] = useState(
-    JSON.stringify(
-      {
-        user: 'zhangwei',
-        phone: '13800001001',
-        email: 'zhangwei@corp.local',
-        api_key: 'sk-live-91f8c2a4d09b3e7712aa88ff',
-      },
-      null,
-      2
-    )
-  );
-  const [apiMaskResult, setApiMaskResult] = useState<ApiMaskTransformResult | null>(null);
   const [baselineRiskFilter, setBaselineRiskFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
   const [baselineStatusFilter, setBaselineStatusFilter] = useState<'all' | 'fail' | 'warn' | 'pass'>('all');
   const [catalogExpandedTypes, setCatalogExpandedTypes] = useState<Record<string, boolean>>({
@@ -134,7 +108,6 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
     category?: string;
   }>({ type: 'all' });
   const [selectedCatalogAssetId, setSelectedCatalogAssetId] = useState<string | null>(null);
-  const [newRule, setNewRule] = useState({ name: '', pattern: '', target_category: '个人隐私信息 (PII)', sensitivity_level: 'L3' as 'L1' | 'L2' | 'L3' | 'L4' });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -156,6 +129,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
       setLineage(lin);
       setCatalog(cat.groups || []);
       setRules(rl.items || []);
+      setTemplates(rl.templates || []);
       setMasking(mk.items || []);
       setBaselines(bs.items || []);
     } catch (e: any) {
@@ -181,39 +155,6 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
       setBusy(false);
     }
   };
-
-  const handleRunApiTransform = async () => {
-    setBusy(true);
-    try {
-      let parsed: any = apiMaskPayload;
-      try {
-        parsed = JSON.parse(apiMaskPayload);
-      } catch {
-        // treat as raw string if not JSON
-      }
-      const res = await transformApiMasking({
-        mode: apiMaskMode,
-        fields: apiMaskFields
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        payload: parsed,
-      });
-      setApiMaskResult(res);
-      if (apiMaskMode === 'field_encrypt') {
-        setApiMaskPayload(JSON.stringify(res.transformed, null, 2));
-      }
-    } catch (e: any) {
-      setNotice(`API 动态脱敏/加密调用失败：${e?.message}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const filteredMasking = useMemo(
-    () => masking.filter((m) => (m.policy_mode || 'api_dynamic') === maskSubTab),
-    [masking, maskSubTab]
-  );
 
   const filteredBaselines = useMemo(
     () =>
@@ -391,7 +332,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
           className="text-left bg-white rounded-xl border border-slate-200/80 hover:border-amber-300 px-3.5 py-2.5 shadow-2xs cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
-            <span>统一风险审计 (AgenticSOC)</span>
+            <span>统一风险审计 (安全事件)</span>
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
           </div>
           <div className="mt-1 text-xl font-extrabold font-mono text-amber-600">{overview?.openRiskEvents ?? 0}</div>
@@ -402,44 +343,46 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
         </button>
       </div>
 
-      {/* In-Page Navigation Tabs */}
-      <div className="bg-white rounded-xl border border-slate-200/80 px-3 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              ['assets', '数据资产'],
-              ['lineage', '数据血缘'],
-              ['catalog', '数据目录'],
-              ['classification', '分类分级'],
-              ['masking', '静态加密与动态脱敏'],
-              ['baselines', '数据安全基线'],
-            ] as Array<[DataSecuritySection, string]>
-          ).map(([key, label]) => (
+      {/* In-Page Navigation Tabs (hidden when sidebar provides the 6 sub-menus) */}
+      {!hideInPageTabs && (
+        <div className="bg-white rounded-xl border border-slate-200/80 px-3 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['assets', '数据资产'],
+                ['lineage', '数据血缘'],
+                ['catalog', '数据目录'],
+                ['classification', '分类分级'],
+                ['masking', '静态加密与动态脱敏'],
+                ['baselines', '数据安全基线'],
+              ] as Array<[DataSecuritySection, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onChangeSection(key)}
+                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                  activeSection === key
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {onOpenAgenticSocAudit && (
             <button
-              key={key}
               type="button"
-              onClick={() => onChangeSection(key)}
-              className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
-                activeSection === key
-                  ? 'bg-indigo-600 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-              }`}
+              onClick={onOpenAgenticSocAudit}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold cursor-pointer"
             >
-              {label}
+              <Activity className="w-3.5 h-3.5" />
+              前往安全事件 · 统一风险审计 →
             </button>
-          ))}
+          )}
         </div>
-        {onOpenAgenticSocAudit && (
-          <button
-            type="button"
-            onClick={onOpenAgenticSocAudit}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold cursor-pointer"
-          >
-            <Activity className="w-3.5 h-3.5" />
-            前往 AgenticSOC 统一风险审计 →
-          </button>
-        )}
-      </div>
+      )}
 
       {/* Action & Filter Strip */}
       <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -562,44 +505,9 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
         </div>
       )}
 
-      {/* 2. 数据血缘 (Lineage Flow) */}
+      {/* 2. 数据血缘 (Dataphin-style Interactive Hive ETL + Relational App-Call Lineage Graph) */}
       {activeSection === 'lineage' && (
-        <div className="space-y-4 text-xs">
-          <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <GitFork className="w-4 h-4 text-indigo-600" /> 全平台敏感数据流向与血缘图谱
-              </span>
-              <span className="text-[11px] text-slate-400">追踪敏感字段从数据源头 → API 网关 → 应急工单/审计表传播路径</span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {lineage.edges.map((e) => (
-                <div key={e.id} className="p-3 rounded-xl border border-slate-200/80 bg-slate-50/60 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-indigo-700">{e.pipeline_name}</span>
-                    <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${LEVEL_BADGE[e.sensitivity_propagated] || LEVEL_BADGE.L2}`}>
-                      传递密级 {e.sensitivity_propagated}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 min-w-0 p-2 rounded-lg bg-white border border-slate-200">
-                      <div className="text-[10px] text-slate-400">{ASSET_TYPE_LABEL[e.source.asset_type] || '上游源'}</div>
-                      <div className="font-mono font-bold text-slate-900 truncate">{e.source.name}</div>
-                    </div>
-                    <div className="text-center px-1 shrink-0 text-[10px] font-semibold text-indigo-600">
-                      <div>→</div>
-                      <div className="max-w-[90px] truncate">{e.transform_type}</div>
-                    </div>
-                    <div className="flex-1 min-w-0 p-2 rounded-lg bg-white border border-slate-200">
-                      <div className="text-[10px] text-slate-400">{ASSET_TYPE_LABEL[e.target.asset_type] || '下游目标'}</div>
-                      <div className="font-mono font-bold text-slate-900 truncate">{e.target.name}</div>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <DataLineageGraph nodes={lineage.nodes} edges={lineage.edges} />
       )}
 
       {/* 3. 数据目录 (Left Type/Domain Tree + Right Detail & Field Inspector) */}
@@ -877,389 +785,26 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
         </div>
       )}
 
-      {/* 4. 分类分级 (Sensitivity Distribution + Dynamic Rules) */}
+      {/* 4. 分类分级 (DataWorks 分类体系 + 识别规则 + 识别任务 + 人工核验与AI复核 + 测试沙箱) */}
       {activeSection === 'classification' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 text-xs">
-          <div className="xl:col-span-4 space-y-3">
-            <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-2.5">
-              <h3 className="text-sm font-bold text-slate-900">敏感分级统计分布</h3>
-              {(['L4', 'L3', 'L2', 'L1'] as const).map((lvl) => {
-                const cnt = overview?.byLevel[lvl] ?? 0;
-                const pct = overview?.totalAssets ? Math.round((cnt / overview.totalAssets) * 100) : 0;
-                return (
-                  <div key={lvl} className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-700">{LEVEL_LABEL[lvl]}</span>
-                      <span className="font-mono font-bold text-slate-900">{cnt} ({pct}%)</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${lvl === 'L4' ? 'bg-rose-500' : lvl === 'L3' ? 'bg-orange-500' : lvl === 'L2' ? 'bg-sky-500' : 'bg-slate-400'}`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!newRule.name.trim() || !newRule.pattern.trim()) return;
-                setBusy(true);
-                try {
-                  await createClassificationRule(newRule);
-                  setNewRule({ name: '', pattern: '', target_category: '个人隐私信息 (PII)', sensitivity_level: 'L3' });
-                  await loadAll();
-                  setNotice('已新增敏感识别规则并重算全库分类分级');
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-2.5"
-            >
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <Plus className="w-4 h-4 text-indigo-600" /> 新增分类分级识别规则
-              </h3>
-              <input
-                required
-                value={newRule.name}
-                onChange={(e) => setNewRule((p) => ({ ...p, name: e.target.value }))}
-                placeholder="规则名称（如 银行卡/身份证识别）*"
-                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg"
-              />
-              <input
-                required
-                value={newRule.pattern}
-                onChange={(e) => setNewRule((p) => ({ ...p, pattern: e.target.value }))}
-                placeholder="字段正则（如 bank_card|ssn|passport）*"
-                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg font-mono"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={newRule.target_category}
-                  onChange={(e) => setNewRule((p) => ({ ...p, target_category: e.target.value }))}
-                  placeholder="目标数据分类"
-                  className="px-3 py-1.5 border border-slate-200 rounded-lg"
-                />
-                <select
-                  value={newRule.sensitivity_level}
-                  onChange={(e) => setNewRule((p) => ({ ...p, sensitivity_level: e.target.value as any }))}
-                  className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white"
-                >
-                  <option value="L4">L4 极高敏</option>
-                  <option value="L3">L3 核心高敏</option>
-                  <option value="L2">L2 内部受控</option>
-                  <option value="L1">L1 常规公开</option>
-                </select>
-              </div>
-              <button
-                disabled={busy}
-                type="submit"
-                className="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
-              >
-                保存并重算匹配
-              </button>
-            </form>
-          </div>
-
-          <div className="xl:col-span-8 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-100 font-bold text-slate-900">
-              敏感数据自动识别与分级策略 ({rules.length})
-            </div>
-            <div className="divide-y divide-slate-100">
-              {rules.map((r) => (
-                <div key={r.id} className="p-3.5 flex items-center justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${LEVEL_BADGE[r.sensitivity_level] || LEVEL_BADGE.L2}`}>
-                        {r.sensitivity_level}
-                      </span>
-                      <span className="font-bold text-slate-900">{r.name}</span>
-                      <span className="text-[11px] text-slate-500">→ {r.target_category}</span>
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      Pattern: <span className="text-indigo-700">{r.pattern}</span> · 实测命中字段 <b className="text-slate-900">{r.hit_count}</b> 处
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await toggleClassificationRule(r.id, !r.enabled);
-                      await loadAll();
-                    }}
-                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
-                      r.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    {r.enabled ? '已启用' : '已停用'}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <DataClassificationPanel
+          overview={overview}
+          rules={rules}
+          templates={templates}
+          assets={assets}
+          onRefresh={loadAll}
+          onNotice={(msg) => setNotice(msg)}
+        />
       )}
 
-      {/* 5. 静态加密与动态脱敏 (列加密 + 数据加密 + 动态脱敏 API) */}
+      {/* 5. 静态加密与动态脱敏 (列加密 + 数据/卷加密 + 静态脱敏任务 + 动态脱敏与6+算法演练台) */}
       {activeSection === 'masking' && (
-        <div className="space-y-4 text-xs">
-          {/* 3-Mode Selector */}
-          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ['column_encryption', `静态加密 · 列加密 (${masking.filter((m) => m.policy_mode === 'column_encryption').length})`],
-                  ['data_encryption', `静态加密 · 数据加密 (${masking.filter((m) => m.policy_mode === 'data_encryption').length})`],
-                  ['api_dynamic', `动态脱敏 · API 实时加解密能力 (${masking.filter((m) => m.policy_mode === 'api_dynamic').length})`],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setMaskSubTab(mode)}
-                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
-                    maskSubTab === mode
-                      ? 'bg-indigo-600 text-white shadow-2xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <span className="text-[11px] text-slate-500">
-              静态存储分层加密 (列加密 / 卷与备份加密) + 对外动态脱敏加密 API 网关
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-            {/* Left: Filtered Policies */}
-            <div className="xl:col-span-7 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-100 font-bold text-slate-900 flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <KeyRound className="w-4 h-4 text-indigo-600" />
-                  {maskSubTab === 'column_encryption'
-                    ? '敏感字段列加密策略'
-                    : maskSubTab === 'data_encryption'
-                    ? '数据卷、备份与传输加密策略'
-                    : 'API 动态脱敏与字段加密策略'}
-                  （{filteredMasking.length}）
-                </span>
-                <span className="text-[11px] font-normal text-slate-400">支持 KMS 密钥别名绑定与启停审计</span>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {filteredMasking.map((m) => (
-                  <div key={m.id} className="p-3.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-bold text-slate-900 truncate">{m.name}</span>
-                        {m.kms_key_alias && (
-                          <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[10px]">
-                            {m.kms_key_alias}
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await toggleMaskingPolicy(m.id, !m.enabled);
-                          await loadAll();
-                        }}
-                        className={`shrink-0 px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
-                          m.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {m.enabled ? '生效中' : '已关闭'}
-                      </button>
-                    </div>
-                    <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
-                      <span>算法：{m.algorithm}</span>
-                      {(m.target_table || m.target_column) && (
-                        <span>
-                          目标对象：<code className="font-mono text-indigo-700">{m.target_table}.{m.target_column}</code>
-                        </span>
-                      )}
-                      {m.api_endpoint && (
-                        <span>
-                          接口：<code className="font-mono text-slate-700">{m.api_endpoint}</code>
-                        </span>
-                      )}
-                    </div>
-                    {(m.sample_before || m.sample_after) && (
-                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200/70">
-                        <span className="text-slate-400">原值: {m.sample_before}</span>
-                        <span className="text-indigo-500">→</span>
-                        <span className="text-emerald-700 font-bold">密文/脱敏: {m.sample_after}</span>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Right: Create Policy (for Column/Data Encryption) OR Live API Encryption & Masking Console */}
-            <div className="xl:col-span-5 space-y-4">
-              {maskSubTab === 'api_dynamic' ? (
-                <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                      <EyeOff className="w-4 h-4 text-purple-600" /> 动态脱敏与字段加密 API 网关联调台
-                    </h3>
-                    <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-purple-50 text-purple-700">
-                      POST /api/data-security/api-masking/transform
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    {(
-                      [
-                        ['auto_mask', '动态掩码脱敏'],
-                        ['field_encrypt', 'API字段加密'],
-                        ['field_decrypt', 'API字段解密'],
-                        ['field_hash', 'SHA256假名化'],
-                      ] as const
-                    ).map(([m, label]) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setApiMaskMode(m)}
-                        className={`px-2 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                          apiMaskMode === m ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-slate-600">目标敏感字段（逗号分隔，留空自动识别全字段）</span>
-                    <input
-                      value={apiMaskFields}
-                      onChange={(e) => setApiMaskFields(e.target.value)}
-                      placeholder="phone,email,api_key"
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
-                    />
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-slate-600">输入业务 API JSON 报文</span>
-                    <textarea
-                      rows={5}
-                      value={apiMaskPayload}
-                      onChange={(e) => setApiMaskPayload(e.target.value)}
-                      className="w-full p-2.5 border border-slate-200 rounded-lg font-mono text-[11px]"
-                    />
-                  </label>
-
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleRunApiTransform}
-                    className="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    调用实时 API 执行{apiMaskMode === 'field_encrypt' ? 'AES-256-GCM 加密' : apiMaskMode === 'field_decrypt' ? '字段解密' : apiMaskMode === 'field_hash' ? '哈希假名化' : '动态脱敏'}
-                  </button>
-
-                  {apiMaskResult && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>
-                          算法：<b className="text-slate-800">{apiMaskResult.algorithm}</b>
-                        </span>
-                        <span className="font-mono text-emerald-700 font-bold">
-                          命中 {apiMaskResult.hitCount} 字段 · {apiMaskResult.elapsedMs}ms
-                        </span>
-                      </div>
-                      <pre className="p-3 rounded-lg bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto max-h-48">
-                        {JSON.stringify(apiMaskResult.transformed, null, 2)}
-                      </pre>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!newMaskForm.name.trim()) return;
-                    setBusy(true);
-                    try {
-                      await createMaskingPolicy({
-                        policy_mode: maskSubTab,
-                        ...newMaskForm,
-                      });
-                      setNewMaskForm({
-                        name: '',
-                        algorithm: 'AES-256-GCM',
-                        target_table: '',
-                        target_column: '',
-                        kms_key_alias: 'alias/aegisops-cmk-v1',
-                        api_endpoint: '',
-                      });
-                      await loadAll();
-                      setNotice('已新增静态加密防护策略');
-                    } catch (err: any) {
-                      setNotice(`新增策略失败：${err?.message}`);
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3"
-                >
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                    <Plus className="w-4 h-4 text-indigo-600" />
-                    新增{maskSubTab === 'column_encryption' ? '列加密策略' : '数据加密策略'}
-                  </h3>
-                  <input
-                    required
-                    value={newMaskForm.name}
-                    onChange={(e) => setNewMaskForm((p) => ({ ...p, name: e.target.value }))}
-                    placeholder={maskSubTab === 'column_encryption' ? '例如：审计日志源IP列加密' : '例如：对象存储归档加密'}
-                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      value={newMaskForm.target_table}
-                      onChange={(e) => setNewMaskForm((p) => ({ ...p, target_table: e.target.value }))}
-                      placeholder="目标表/数据域 (如 public.users)"
-                      className="px-3 py-1.5 border border-slate-200 rounded-lg font-mono"
-                    />
-                    <input
-                      value={newMaskForm.target_column}
-                      onChange={(e) => setNewMaskForm((p) => ({ ...p, target_column: e.target.value }))}
-                      placeholder="加密列名/范围 (如 phone)"
-                      className="px-3 py-1.5 border border-slate-200 rounded-lg font-mono"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      value={newMaskForm.algorithm}
-                      onChange={(e) => setNewMaskForm((p) => ({ ...p, algorithm: e.target.value }))}
-                      placeholder="加密算法 (AES-256-GCM)"
-                      className="px-3 py-1.5 border border-slate-200 rounded-lg font-mono"
-                    />
-                    <input
-                      value={newMaskForm.kms_key_alias}
-                      onChange={(e) => setNewMaskForm((p) => ({ ...p, kms_key_alias: e.target.value }))}
-                      placeholder="KMS 密钥别名"
-                      className="px-3 py-1.5 border border-slate-200 rounded-lg font-mono"
-                    />
-                  </div>
-                  <button
-                    disabled={busy}
-                    type="submit"
-                    className="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
-                  >
-                    保存并启用策略
-                  </button>
-                </form>
-              )}
-            </div>
-          </div>
-        </div>
+        <DataMaskingPanel
+          masking={masking}
+          assets={assets}
+          onRefresh={loadAll}
+          onNotice={(msg) => setNotice(msg)}
+        />
       )}
 
       {/* 6. 数据安全基线 */}

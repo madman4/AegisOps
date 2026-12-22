@@ -390,6 +390,44 @@ async def execute_playbook_steps(
                         raise ValueError(f"EDR服务不可达：{impact.get('error')}")
                     matched_hosts = impact.get("matched_hosts") or []
                     matched_vulns = impact.get("matched_vulns") or []
+                    created_wo = 0
+                    if matched_hosts:
+                        existing_wos = list(
+                            (
+                                await session.scalars(
+                                    select(IncidentWorkOrder).where(IncidentWorkOrder.incident_id == incident.id)
+                                )
+                            ).all()
+                        )
+                        existing_hosts = {str(w.hostname or "").strip().lower() for w in existing_wos}
+                        default_owner = resolved_names[0] if resolved_names else (
+                            next((r.name for r in all_responders if r.on_call), incident.commander)
+                        )
+                        for h_idx, h in enumerate(matched_hosts, 1):
+                            hname = str(h.get("hostname") or h.get("name") or h.get("ip") or f"host-{h_idx}").strip()
+                            if hname.lower() in existing_hosts:
+                                continue
+                            hip = str(h.get("ip") or h.get("ip_address") or "-").strip()
+                            hbu = str(h.get("business_unit") or h.get("dept_name") or "核心业务线").strip()
+                            hcomp = str(h.get("matched_component") or h.get("component") or incident.cve_id or "受影响组件").strip()
+                            session.add(
+                                IncidentWorkOrder(
+                                    incident_id=incident.id,
+                                    work_order_no=f"WO-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}-E{h_idx:02d}",
+                                    hostname=hname[:120],
+                                    ip_address=hip[:64],
+                                    business_unit=hbu[:80],
+                                    owner=str(h.get("owner") or default_owner)[:64],
+                                    component=hcomp[:120],
+                                    status="unclaimed",
+                                    due_at=incident.sla_deadline_at,
+                                    note=f"编排节点「{st_name}」自动碰撞资产并下发处置工单",
+                                )
+                            )
+                            existing_hosts.add(hname.lower())
+                            created_wo += 1
+                        if created_wo:
+                            await session.commit()
                     fix_note = ""
                     if cfg.get("auto_fix", False) and matched_vulns:
                         fixable_ids = [
@@ -411,7 +449,7 @@ async def execute_playbook_steps(
                             "status": "OK",
                             "duration_ms": int((time.monotonic() - t0) * 1000),
                             "detail": (f"负责：{assignee_tag} · " if assignee_tag else "")
-                            + f"EDR 已纳管 {impact.get('total_edr_hosts', 0)} 台主机，命中 {len(matched_hosts)} 台受影响主机 / {len(matched_vulns)} 条漏洞规则{fix_note}",
+                            + f"EDR 已纳管 {impact.get('total_edr_hosts', 0)} 台主机，命中 {len(matched_hosts)} 台受影响主机 / {len(matched_vulns)} 条漏洞规则，自动生成 {created_wo} 项主机处置工单{fix_note}",
                         }
                     )
 
@@ -458,23 +496,6 @@ async def execute_playbook_steps(
                     )
 
                 elif st_type == "itsm_ticket":
-                    conn_id = str(cfg.get("connector_id") or "").strip()
-                    connector = None
-                    if conn_id:
-                        try:
-                            from uuid import UUID as _UUID
-                            connector = await session.get(SoarTicketConnector, _UUID(conn_id))
-                        except Exception:
-                            connector = None
-                    if connector is None:
-                        connector = await session.scalar(
-                            select(SoarTicketConnector)
-                            .where(SoarTicketConnector.enabled.is_(True))
-                            .order_by(SoarTicketConnector.is_default.desc(), SoarTicketConnector.created_at.asc())
-                        )
-                    if connector is None or not connector.enabled:
-                        raise ValueError("未配置可用的外部工单平台连接器，请先在「应急流程编排 → 工单系统集成」中配置")
-
                     wos = list(
                         (
                             await session.scalars(
@@ -499,6 +520,36 @@ async def execute_playbook_steps(
                         await session.commit()
                         await session.refresh(new_wo)
                         wos = [new_wo]
+
+                    conn_id = str(cfg.get("connector_id") or "").strip()
+                    connector = None
+                    if conn_id:
+                        try:
+                            from uuid import UUID as _UUID
+                            connector = await session.get(SoarTicketConnector, _UUID(conn_id))
+                        except Exception:
+                            connector = None
+                    if connector is None:
+                        connector = await session.scalar(
+                            select(SoarTicketConnector)
+                            .where(SoarTicketConnector.enabled.is_(True))
+                            .order_by(SoarTicketConnector.is_default.desc(), SoarTicketConnector.created_at.asc())
+                        )
+                    if connector is None or not connector.enabled:
+                        any_ok = True
+                        results.append(
+                            {
+                                "id": st_id,
+                                "name": st_name,
+                                "type": st_type,
+                                "target_role": target_role,
+                                "resolved_assignees": resolved_names,
+                                "status": "OK",
+                                "duration_ms": int((time.monotonic() - t0) * 1000),
+                                "detail": f"已生成/保留 {len(wos)} 项本地 SOAR 处置工单（未配置外部工单连接器，可在「应急流程编排 → 工单系统集成」接入）",
+                            }
+                        )
+                        continue
 
                     unsynced_wos = [w for w in wos if w.external_sync_status != "synced"]
                     if not unsynced_wos:
@@ -629,6 +680,8 @@ async def execute_playbook_steps(
                 )
 
     overall = "FAILED" if (any_failed and not any_ok) else ("PARTIAL" if any_failed else "SUCCESS")
+    if incident.status == "triage" and any_ok:
+        incident.status = "remediating"
     run = SoarPlaybookRun(
         incident_id=incident.id,
         playbook_id=playbook.id,

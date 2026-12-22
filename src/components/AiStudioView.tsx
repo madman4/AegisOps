@@ -1,18 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Bot,
   Check,
   CheckCircle2,
   Code2,
   Copy,
   Download,
+  Edit3,
   Eye,
   EyeOff,
+  FlaskConical,
   Loader2,
   Plus,
+  Send,
   Settings2,
   Shield,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Wifi,
@@ -20,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   createAiChannel,
+  createDefenseRule,
   deleteAiChannel,
   deleteAiRule,
   fetchAiOverview,
@@ -27,13 +33,18 @@ import {
   testAiChannel,
   testAiChannelDraft,
   updateAiChannel,
+  validateAiRule,
+  type AiRuleValidationResult,
   type AiTestResult,
+  type DefenseProductType,
 } from '../api';
 import type { AiChannel, AiGeneratedRule } from '../types';
 
 interface AiStudioViewProps {
   initialCveId?: string;
   initialPoc?: string;
+  embedded?: boolean;
+  onRulePublished?: () => void;
 }
 
 const RULE_TYPES = [
@@ -44,7 +55,26 @@ const RULE_TYPES = [
   { id: 'python_audit', label: 'Python自动化合规巡检脚本', ext: 'py' },
 ];
 
-export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', initialPoc = '' }) => {
+const DEFAULT_SAMPLE_PAYLOADS: Record<string, string> = {
+  waf_modsec: `PUT /api/v1/status/../../WEB-INF/web.xml HTTP/1.1\nHost: target.example.com\nContent-Range: bytes 0-100/200\nx-middleware-subrequest: src/middleware`,
+  suricata: `GET /api/v1/status?cmd=$(id)&path=../../etc/passwd HTTP/1.1\nHost: target.example.com\nUser-Agent: Mozilla/5.0`,
+  nuclei: `HTTP/1.1 200 OK\nServer: Apache Tomcat/10.1.34\nContent-Type: application/json\n\n{"status":"ok"}`,
+  sigma: `{"timestamp":"2026-12-22T03:00:00Z","cs-uri-stem":"/api/v1/status","sc-status":500,"c-ip":"198.51.100.10","method":"PUT"}`,
+  python_audit: `https://app.example.com`,
+};
+
+function mapRuleTypeToDefenseProduct(ruleType: string): DefenseProductType {
+  if (ruleType === 'waf_modsec') return 'waf';
+  if (ruleType === 'suricata' || ruleType === 'sigma') return 'siem_detection';
+  return 'edr';
+}
+
+export const AiStudioView: React.FC<AiStudioViewProps> = ({
+  initialCveId = '',
+  initialPoc = '',
+  embedded = false,
+  onRulePublished,
+}) => {
   const [subTab, setSubTab] = useState<'studio' | 'channels'>('studio');
   const [channels, setChannels] = useState<AiChannel[]>([]);
   const [rules, setRules] = useState<AiGeneratedRule[]>([]);
@@ -72,6 +102,15 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', i
   const [generating, setGenerating] = useState(false);
   const [activeRule, setActiveRule] = useState<AiGeneratedRule | null>(null);
   const [copied, setCopied] = useState(false);
+
+  // Rule Editing, Validation, Dry-Run Simulation & Publish to Defense Rules Center
+  const [editableCode, setEditableCode] = useState('');
+  const [isEditingCode, setIsEditingCode] = useState(false);
+  const [samplePayload, setSamplePayload] = useState(DEFAULT_SAMPLE_PAYLOADS.waf_modsec);
+  const [validating, setValidating] = useState(false);
+  const [validationResult, setValidationResult] = useState<AiRuleValidationResult | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [publishMessage, setPublishMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Add / Edit AI Channel Modal + Live Connectivity Test State
   const [chModal, setChModal] = useState(false);
@@ -195,6 +234,21 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', i
     if (initialPoc) setInputPoc(initialPoc);
   }, [initialCveId, initialPoc]);
 
+  useEffect(() => {
+    if (!activeRule) {
+      setEditableCode('');
+      setIsEditingCode(false);
+      setValidationResult(null);
+      setPublishMessage(null);
+      return;
+    }
+    setEditableCode(activeRule.generated_code || '');
+    setIsEditingCode(false);
+    setValidationResult(null);
+    setPublishMessage(null);
+    setSamplePayload(DEFAULT_SAMPLE_PAYLOADS[activeRule.rule_type] || '');
+  }, [activeRule?.id]);
+
   const enabledChannels = channels.filter((c) => c.enabled);
 
   const loadData = () => {
@@ -299,7 +353,7 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', i
 
   const handleCopy = () => {
     if (!activeRule) return;
-    navigator.clipboard?.writeText(activeRule.generated_code);
+    navigator.clipboard?.writeText(editableCode || activeRule.generated_code);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -307,13 +361,80 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', i
   const handleDownload = () => {
     if (!activeRule) return;
     const ext = RULE_TYPES.find((r) => r.id === activeRule.rule_type)?.ext || 'txt';
-    const blob = new Blob([activeRule.generated_code], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([editableCode || activeRule.generated_code], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `${activeRule.cve_id || 'custom'}-${activeRule.rule_type}.${ext}`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleValidateRule = async () => {
+    if (!activeRule || validating) return;
+    setValidating(true);
+    setPublishMessage(null);
+    try {
+      const res = await validateAiRule({
+        rule_type: activeRule.rule_type,
+        code: editableCode,
+        sample_payload: samplePayload,
+      });
+      setValidationResult(res);
+    } catch (err: any) {
+      setValidationResult({
+        ok: false,
+        valid: false,
+        rule_type: activeRule.rule_type,
+        score: 0,
+        summary: `校验请求失败：${err?.message || '未知错误'}`,
+        checks: [],
+        errors: [err?.message || '请求失败'],
+        warnings: [],
+        simulation: {
+          ran: false,
+          matched: false,
+          verdict: '未执行模拟测试',
+          matched_patterns: [],
+          tested_patterns: 0,
+        },
+      });
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const handlePublishToDefenseCenter = async () => {
+    if (!activeRule || publishing) return;
+    setPublishing(true);
+    setPublishMessage(null);
+    try {
+      const productType = mapRuleTypeToDefenseProduct(activeRule.rule_type);
+      const res = await createDefenseRule({
+        product_type: productType,
+        name: activeRule.title,
+        cve_id: activeRule.cve_id || '',
+        rule_content: editableCode || activeRule.generated_code,
+        description: activeRule.explanation || '由 AI检测和防护规则工坊生成并发布',
+        action: productType === 'waf' ? 'block' : 'alert',
+        severity: 'high',
+        status: 'draft',
+      });
+      const productLabel =
+        productType === 'waf' ? 'WAF' : productType === 'siem_detection' ? '检测模型' : 'EDR';
+      setPublishMessage({
+        type: 'ok',
+        text: `已发布至「防护规则中心 · ${productLabel}」(${res.rule.rule_code})，状态为草稿待审核下发`,
+      });
+      onRulePublished?.();
+    } catch (err: any) {
+      setPublishMessage({
+        type: 'err',
+        text: `发布失败：${err?.message || '未知错误'}`,
+      });
+    } finally {
+      setPublishing(false);
+    }
   };
 
   const handleSaveChannel = async (e: React.FormEvent) => {
@@ -349,38 +470,69 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', i
   };
 
   return (
-    <div className="space-y-5">
-      {/* Header Banner */}
-      <div className="rounded-xl bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 text-white p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1.5 max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-xs font-medium">
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            AI安全规则与自动化巡检工坊
+    <div className="space-y-4">
+      {/* Header Banner or Compact Embedded Switcher */}
+      {embedded ? (
+        <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold shrink-0">
+              <Sparkles className="w-3.5 h-3.5" /> AI检测和防护规则工坊
+            </span>
+            <span className="text-slate-500 truncate">辅助管理员生成、语法校验与报文模拟测试规则，一键发布至规则库</span>
           </div>
-          <h2 className="text-lg font-bold">基于漏洞情报与PoC自动生成检测/防护规则与脚本</h2>
-          <p className="text-xs text-indigo-100/85 leading-relaxed">
-            支持对接DeepSeek/OpenAI/通义千问/本地Ollama等OpenAI兼容大模型通道，自动输出ModSecurity WAF虚拟补丁、Suricata IDS规则、Nuclei无害检测模板、Sigma日志规则及Python合规巡检脚本，生成结果自动归档至本地规则库，支持一键导出与复用。
-          </p>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSubTab('studio')}
+              className={`px-3 py-1 rounded-md font-semibold cursor-pointer ${
+                subTab === 'studio' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              规则生成与验证 ({rules.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('channels')}
+              className={`px-3 py-1 rounded-md font-semibold cursor-pointer ${
+                subTab === 'channels' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              AI通道配置 ({channels.length})
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setSubTab('studio')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-              subTab === 'studio' ? 'bg-white text-indigo-900' : 'bg-white/10 text-white hover:bg-white/20'
-            }`}
-          >
-            规则生成工坊 ({rules.length})
-          </button>
-          <button
-            onClick={() => setSubTab('channels')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-              subTab === 'channels' ? 'bg-white text-indigo-900' : 'bg-white/10 text-white hover:bg-white/20'
-            }`}
-          >
-            AI通道配置 ({channels.length})
-          </button>
+      ) : (
+        <div className="rounded-xl bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 text-white p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-xs font-medium">
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              AI安全规则与自动化巡检工坊
+            </div>
+            <h2 className="text-lg font-bold">基于漏洞情报与PoC自动生成检测/防护规则与脚本</h2>
+            <p className="text-xs text-indigo-100/85 leading-relaxed">
+              支持对接DeepSeek/OpenAI/通义千问/本地Ollama等OpenAI兼容大模型通道，自动输出ModSecurity WAF虚拟补丁、Suricata IDS规则、Nuclei无害检测模板、Sigma日志规则及Python合规巡检脚本，生成结果自动归档至本地规则库，支持一键导出与复用。
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setSubTab('studio')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                subTab === 'studio' ? 'bg-white text-indigo-900' : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              规则生成工坊 ({rules.length})
+            </button>
+            <button
+              onClick={() => setSubTab('channels')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                subTab === 'channels' ? 'bg-white text-indigo-900' : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              AI通道配置 ({channels.length})
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {loading ? (
         <div className="h-72 bg-white rounded-xl border border-slate-200 animate-pulse" />
@@ -599,38 +751,120 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', i
             </div>
           </div>
 
-          {/* Right: Code Output Viewer */}
+          {/* Right: Code Output Viewer + Validation & Dry-Run Console */}
           <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200/80 shadow-2xs flex flex-col overflow-hidden">
             {activeRule ? (
               <>
                 <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[11px] font-bold">
                         {activeRule.rule_type}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[11px] font-semibold">
                         {activeRule.mode === 'live_ai' ? 'Live AI生成' : '内置防御规则引擎合成'}
                       </span>
+                      {validationResult && (
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-bold inline-flex items-center gap-1 ${
+                            validationResult.valid
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {validationResult.valid ? (
+                            <CheckCircle2 className="w-3 h-3" />
+                          ) : (
+                            <AlertCircle className="w-3 h-3" />
+                          )}
+                          {validationResult.valid ? `校验通过 · ${validationResult.score}分` : '语法有误'}
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-sm font-bold text-slate-900 mt-1">{activeRule.title}</h3>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
+                      type="button"
+                      onClick={() => setIsEditingCode((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        isEditingCode
+                          ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      {isEditingCode ? '完成编辑' : '编辑代码'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={validating}
+                      onClick={handleValidateRule}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 cursor-pointer disabled:opacity-60"
+                    >
+                      {validating ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FlaskConical className="w-3.5 h-3.5" />
+                      )}
+                      校验与测试
+                    </button>
+                    <button
+                      type="button"
+                      disabled={publishing}
+                      onClick={handlePublishToDefenseCenter}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                    >
+                      {publishing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      发布至防护规则中心
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleCopy}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
                     >
                       {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                       {copied ? '已复制' : '复制'}
                     </button>
                     <button
+                      type="button"
                       onClick={handleDownload}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" /> 导出文件
                     </button>
                   </div>
                 </div>
+
+                {publishMessage && (
+                  <div
+                    className={`px-5 py-2.5 text-xs flex items-center justify-between gap-2 border-b ${
+                      publishMessage.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      {publishMessage.type === 'ok' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      )}
+                      {publishMessage.text}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPublishMessage(null)}
+                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 {activeRule.explanation && (
                   <div className="px-5 py-3 bg-emerald-50/60 border-b border-emerald-100 text-xs text-emerald-900 flex items-start gap-2">
@@ -639,8 +873,140 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ initialCveId = '', i
                   </div>
                 )}
 
-                <div className="flex-1 bg-slate-950 text-slate-100 p-5 font-mono text-xs overflow-auto min-h-[400px]">
-                  <pre className="whitespace-pre-wrap leading-relaxed">{activeRule.generated_code}</pre>
+                <div className="bg-slate-950 text-slate-100 font-mono text-xs overflow-auto min-h-[260px] max-h-[420px]">
+                  {isEditingCode ? (
+                    <textarea
+                      value={editableCode}
+                      onChange={(e) => setEditableCode(e.target.value)}
+                      spellCheck={false}
+                      className="w-full min-h-[300px] p-5 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed outline-none resize-y"
+                    />
+                  ) : (
+                    <pre className="p-5 whitespace-pre-wrap leading-relaxed">{editableCode || activeRule.generated_code}</pre>
+                  )}
+                </div>
+
+                {/* Rule Syntax Validation & Dry-Run Payload Simulation Panel */}
+                <div className="border-t border-slate-200 bg-slate-50/80 p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                      <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                      <span>规则语法校验与模拟测试台</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSamplePayload(DEFAULT_SAMPLE_PAYLOADS[activeRule.rule_type] || '')
+                        }
+                        className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600 cursor-pointer"
+                      >
+                        填充示例样本
+                      </button>
+                      <button
+                        type="button"
+                        disabled={validating}
+                        onClick={handleValidateRule}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        {validating ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FlaskConical className="w-3.5 h-3.5" />
+                        )}
+                        运行校验与模拟测试
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      模拟测试样本（HTTP请求/响应报文、日志JSON或目标URL）
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={samplePayload}
+                      onChange={(e) => setSamplePayload(e.target.value)}
+                      placeholder="输入待模拟匹配的流量报文、日志 JSON 或检测目标..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white font-mono text-[11px] text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none"
+                    />
+                  </div>
+
+                  {validationResult && (
+                    <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-bold">
+                          {validationResult.valid ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> 语法校验通过
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                              <AlertCircle className="w-3.5 h-3.5" /> 存在语法错误
+                            </span>
+                          )}
+                          <span className="text-slate-700 font-medium">{validationResult.summary}</span>
+                        </div>
+                        {validationResult.simulation.ran && (
+                          <span
+                            className={`px-2 py-0.5 rounded font-semibold text-[11px] ${
+                              validationResult.simulation.matched
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            {validationResult.simulation.matched ? '模拟命中拦截/检出' : '模拟未命中'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[11px] px-2.5 py-2 rounded bg-slate-50 border border-slate-100 text-slate-700">
+                        <span className="font-semibold text-slate-800">模拟判定：</span>
+                        {validationResult.simulation.verdict}
+                        {validationResult.simulation.matched_patterns.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {validationResult.simulation.matched_patterns.map((pat, idx) => (
+                              <span
+                                key={`${pat}-${idx}`}
+                                className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[10px] border border-indigo-100"
+                              >
+                                {pat}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {validationResult.checks.length > 0 && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                          {validationResult.checks.map((chk, idx) => (
+                            <div
+                              key={`${chk.name}-${idx}`}
+                              className={`flex items-start gap-1.5 px-2.5 py-1.5 rounded border text-[11px] ${
+                                chk.status === 'pass'
+                                  ? 'bg-emerald-50/40 border-emerald-100 text-emerald-900'
+                                  : chk.status === 'warn'
+                                  ? 'bg-amber-50/50 border-amber-100 text-amber-900'
+                                  : 'bg-rose-50/60 border-rose-100 text-rose-900'
+                              }`}
+                            >
+                              {chk.status === 'pass' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                              ) : chk.status === 'warn' ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-semibold">{chk.name}</div>
+                                <div className="text-[10px] opacity-85 break-words">{chk.detail}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </>
             ) : (

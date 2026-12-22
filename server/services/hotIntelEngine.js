@@ -100,6 +100,28 @@ export function matchEnterpriseComponents(text) {
   return matched;
 }
 
+export function matchVulnEnterpriseComponents(v) {
+  if (!v) return [];
+  const textBlob = `${v.vendor || ''} ${v.product || ''} ${v.title || ''}`;
+  const matched = matchEnterpriseComponents(textBlob);
+  const vendor = String(v.vendor || '').trim().toLowerCase();
+  const product = String(v.product || '').trim().toLowerCase();
+  if (
+    vendor === 'linux' &&
+    ['linux', 'linux_kernel', 'linux kernel', 'kernel'].includes(product) &&
+    !matched.includes('Linux kernel')
+  ) {
+    matched.push('Linux kernel');
+  }
+  if (
+    (vendor === 'nodejs' || ['node', 'node.js', 'nodejs'].includes(product)) &&
+    !matched.includes('Node.js')
+  ) {
+    matched.push('Node.js');
+  }
+  return matched.slice(0, 6);
+}
+
 export function matchHypeKeywords(text) {
   if (!text) return [];
   const lower = text.toLowerCase();
@@ -444,7 +466,7 @@ export async function refreshHotIntelFeeds(reason = 'manual') {
 }
 
 // 4. Compute Exploit Ease (0~100, higher = easier to exploit) & Hype Score (0~100)
-function computeExploitEase(vuln) {
+function computeExploitEase(vuln, { hasExploitMedia = false, hasDirectExploitMedia = false, hasAnyMedia = false } = {}) {
   let score = 0;
   if (vuln.is_kev === 1) score += 35;
   score += Math.min(25, Math.round((Number(vuln.epss_score) || 0) * 25));
@@ -455,10 +477,23 @@ function computeExploitEase(vuln) {
   if (vec.includes('PR:N')) score += 7;
   if (!vec && vuln.is_remotely_exploitable === 1) score += 12;
 
+  // Unauthenticated remote full-compromise / RCE inherent risk even prior to KEV listing
+  if (
+    vec.includes('AV:N') &&
+    vec.includes('PR:N') &&
+    (vec.includes('C:H/I:H/A:H') || /remote code execution|\brce\b/i.test(vuln.title || ''))
+  ) {
+    score += hasAnyMedia ? 17 : 12;
+  }
+
   if (vuln.exploit_maturity === 'Weaponized / Nuclei' || vuln.exploit_maturity === 'Exploited in the Wild') {
     score += 15;
   } else if (vuln.has_public_exploit === 1) {
     score += 10;
+  } else if (hasDirectExploitMedia) {
+    score += 24;
+  } else if (hasExploitMedia) {
+    score += 12;
   }
   return Math.min(100, Math.round(score));
 }
@@ -474,6 +509,34 @@ function getExploitDifficultyLabel(easeScore) {
 const ENTERPRISE_SQL_REGEX =
   '(linux kernel|openssh|openssl|glibc|libcurl|zlib|libxml2|libssh|gnutls|mozilla nss|\\bsudo\\b|expat|sqlite|keepalived|net-snmp|dnsmasq|\\bbind\\b|\\bnginx\\b|apache http|apache httpd|openresty|tomcat|tongweb|weblogic|jboss|jetty|spring boot|spring framework|kibana|tengine|websphere|fastjson|mysql|mariadb|sql server|postgresql|dameng|kingbase|oracle database|db2|tdengine|shardingsphere|mongodb|clickhouse|tidb|tikv|oceanbase|opengauss|presto|apache spark|apache flink|hadoop|\\bhive\\b|hbase|doris|starrocks|redis|memcached|kafka|rocketmq|rabbitmq|activemq|zookeeper|emqx|opensearch|elasticsearch|logstash|fluentd|prometheus|grafana|zabbix|jaeger|\\bloki\\b|docker|containerd|kubernetes|\\betcd\\b|harbor|coredns|istio|gitlab|haproxy|envoy|\\bkong\\b|jenkins|nacos|openjdk|node\\.js|golang|\\.net framework)';
 
+const ENTERPRISE_MATCH_SQL = `(
+  v.title ~* $3
+  OR v.product ~* $3
+  OR v.vendor ~* $3
+  OR (LOWER(COALESCE(v.vendor, '')) = 'linux' AND LOWER(COALESCE(v.product, '')) IN ('linux', 'linux_kernel', 'linux kernel', 'kernel'))
+  OR LOWER(COALESCE(v.vendor, '')) = 'nodejs'
+  OR LOWER(COALESCE(v.product, '')) IN ('node', 'node.js', 'nodejs')
+)`;
+
+const CORRELATION_KEYWORDS = [
+  'json.parse',
+  'rce',
+  'remote code',
+  'tls',
+  'tcp',
+  'nvmet',
+  'http/2',
+  'privilege',
+  'root',
+  'use-after-free',
+  'overflow',
+  'memory corruption',
+  'bypass',
+  'dos',
+];
+
+const EXPLOIT_MEDIA_RE = /\b(exploit|0-day|zero-day|in the wild|dirty\b|actively exploited|poc)\b/i;
+
 const hotRankCache = new Map();
 const HOT_RANK_CACHE_TTL_MS = 30 * 60 * 1000; // 30m (explicitly invalidated on sync/click)
 
@@ -487,46 +550,82 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
   if (cached && Date.now() - cached.ts < HOT_RANK_CACHE_TTL_MS) {
     return cached.data;
   }
-  // 1. Aggregate media mentions per CVE from intel_articles
-  const { rows: artRows } = await pool.query(`
-    SELECT cve, COUNT(*)::int AS mentions,
-           SUM(authority_weight)::float AS weight_sum,
-           ARRAY_AGG(DISTINCT source_name) AS media_sources,
-           MAX(published_at) AS latest_media_at
-    FROM intel_articles, UNNEST(extracted_cves) AS cve
-    GROUP BY cve
-  `);
+
+  // 1. Aggregate direct media mentions per CVE + load recent 45d articles for component-time correlation
+  const [{ rows: artRows }, { rows: recentArticles }, { rows: hsRows }] = await Promise.all([
+    pool.query(`
+      SELECT cve, COUNT(*)::int AS mentions,
+             SUM(authority_weight)::float AS weight_sum,
+             ARRAY_AGG(DISTINCT source_name) AS media_sources,
+             ARRAY_AGG(title) AS media_titles,
+             MAX(published_at) AS latest_media_at
+      FROM intel_articles, UNNEST(extracted_cves) AS cve
+      GROUP BY cve
+    `),
+    pool.query(`
+      SELECT source_name, title, published_at, extracted_cves, matched_components, hype_keywords, authority_weight
+      FROM intel_articles
+      WHERE published_at >= NOW() - INTERVAL '45 days'
+    `),
+    pool.query('SELECT * FROM intel_hotspots'),
+  ]);
+
   const mediaByCve = new Map();
   for (const r of artRows) {
     mediaByCve.set(r.cve, r);
   }
-
-  // 2. Load existing click counts & AI verdicts from intel_hotspots
-  const { rows: hsRows } = await pool.query('SELECT * FROM intel_hotspots');
   const hsByCve = new Map(hsRows.map((r) => [r.cve_id, r]));
 
-  // 3. Query high/critical CVEs matching 90+ enterprise components OR directly mentioned in recent security media
+  // Pre-filter articles without extracted CVE IDs for temporal component correlation
+  const unlinkedMedia = recentArticles
+    .filter((a) => (!a.extracted_cves || a.extracted_cves.length === 0) && Array.isArray(a.matched_components) && a.matched_components.length > 0)
+    .map((a) => ({
+      source_name: a.source_name,
+      title: String(a.title || ''),
+      titleLower: String(a.title || '').toLowerCase(),
+      ts: new Date(a.published_at).getTime(),
+      comps: new Set(a.matched_components.map((c) => String(c).toLowerCase())),
+      weight: Number(a.authority_weight) || 1.0,
+      hasExploitKw: EXPLOIT_MEDIA_RE.test(`${a.title || ''} ${(a.hype_keywords || []).join(' ')}`),
+    }));
+
+  // 2. 3-way UNION candidate pool so newly disclosed CRITICAL/HIGH enterprise CVEs are never crowded out
   const mediaCves = [...mediaByCve.keys()];
   const { rows: vulnRows } = await pool.query(
     `WITH candidates AS (
-       SELECT v.cve_id, v.avd_id, v.title, v.description, v.severity, v.cvss_v3_score, v.cvss_v3_vector,
-              v.epss_score, v.is_kev, v.has_public_exploit, v.is_remotely_exploitable, v.exploit_maturity,
-              v.poc_count, v.vendor, v.product, v.ecosystem, v.published_date
-       FROM vulnerabilities v
-       WHERE (
-         v.cve_id = ANY($1::text[])
-         OR (
-           v.severity IN ('CRITICAL', 'HIGH')
-           AND v.published_date >= (CURRENT_DATE - ($2::int || ' days')::interval)::date::text
-           AND (
-             v.title ~* $3
-             OR v.product ~* $3
-             OR v.vendor ~* $3
-           )
-         )
+       (
+         SELECT v.cve_id, v.avd_id, v.title, v.description, v.severity, v.cvss_v3_score, v.cvss_v3_vector,
+                v.epss_score, v.is_kev, v.has_public_exploit, v.is_remotely_exploitable, v.exploit_maturity,
+                v.poc_count, v.vendor, v.product, v.ecosystem, v.published_date
+         FROM vulnerabilities v
+         WHERE v.cve_id = ANY($1::text[])
        )
-       ORDER BY v.is_kev DESC, v.has_public_exploit DESC, v.epss_score DESC, v.cvss_v3_score DESC NULLS LAST
-       LIMIT 220
+       UNION
+       (
+         SELECT v.cve_id, v.avd_id, v.title, v.description, v.severity, v.cvss_v3_score, v.cvss_v3_vector,
+                v.epss_score, v.is_kev, v.has_public_exploit, v.is_remotely_exploitable, v.exploit_maturity,
+                v.poc_count, v.vendor, v.product, v.ecosystem, v.published_date
+         FROM vulnerabilities v
+         WHERE v.severity IN ('CRITICAL', 'HIGH')
+           AND v.published_date >= (CURRENT_DATE - ($2::int || ' days')::interval)::date::text
+           AND ${ENTERPRISE_MATCH_SQL}
+         ORDER BY v.is_kev DESC, v.has_public_exploit DESC, v.epss_score DESC, v.cvss_v3_score DESC NULLS LAST
+         LIMIT 180
+       )
+       UNION
+       (
+         SELECT v.cve_id, v.avd_id, v.title, v.description, v.severity, v.cvss_v3_score, v.cvss_v3_vector,
+                v.epss_score, v.is_kev, v.has_public_exploit, v.is_remotely_exploitable, v.exploit_maturity,
+                v.poc_count, v.vendor, v.product, v.ecosystem, v.published_date
+         FROM vulnerabilities v
+         WHERE v.severity IN ('CRITICAL', 'HIGH')
+           AND v.published_date >= (CURRENT_DATE - INTERVAL '30 days')::date::text
+           AND ${ENTERPRISE_MATCH_SQL}
+         ORDER BY CASE WHEN v.severity = 'CRITICAL' THEN 2 ELSE 1 END DESC,
+                  v.cvss_v3_score DESC NULLS LAST,
+                  v.published_date DESC
+         LIMIT 120
+       )
      )
      SELECT c.*, COALESCE(p.max_stars, 0)::int AS github_stars
      FROM candidates c
@@ -542,10 +641,11 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
     for (const item of g.items) compToCat.set(item.toLowerCase(), g.category);
   }
 
+  const nowMs = Date.now();
+  const DAY_MS = 24 * 3600 * 1000;
   const ranked = [];
   for (const v of vulnRows) {
-    const textBlob = `${v.vendor || ''} ${v.product || ''} ${v.title || ''}`;
-    const matchedComps = matchEnterpriseComponents(textBlob);
+    const matchedComps = matchVulnEnterpriseComponents(v);
     const media = mediaByCve.get(v.cve_id);
     const hs = hsByCve.get(v.cve_id);
 
@@ -555,15 +655,56 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
     if (component && !matchedComps.some((c) => c.toLowerCase() === component.toLowerCase())) continue;
     if (category && !matchedComps.some((c) => compToCat.get(c.toLowerCase()) === category)) continue;
 
-    const exploitEase = computeExploitEase(v);
+    const pubMs = v.published_date ? new Date(v.published_date).getTime() : NaN;
+    const ageDays = Number.isNaN(pubMs) ? 365 : Math.max(0, (nowMs - pubMs) / DAY_MS);
+    const cvssVal = Number(v.cvss_v3_score) || 0;
+    const titleLower = `${v.title || ''} ${v.description || ''}`.toLowerCase();
+
+    // Direct + Temporal Component-Correlated Media Signals
+    const mediaSourcesSet = new Set(media?.media_sources || []);
+    let mediaMentions = media?.mentions || 0;
+    let directMediaWeight = media?.weight_sum || 0;
+    let indirectWeight = 0;
+    let indirectMentions = 0;
+    let hasDirectExploitMedia = Boolean(
+      media && Array.isArray(media.media_titles) && media.media_titles.some((t) => EXPLOIT_MEDIA_RE.test(String(t || '')))
+    );
+    let hasExploitMedia = hasDirectExploitMedia;
+
+    if (!media && matchedComps.length > 0 && !Number.isNaN(pubMs)) {
+      const compSetLower = new Set(matchedComps.map((c) => c.toLowerCase()));
+      for (const art of unlinkedMedia) {
+        if (Math.abs(art.ts - pubMs) > 4 * DAY_MS) continue;
+        let sharesComp = false;
+        for (const c of compSetLower) {
+          if (art.comps.has(c)) {
+            sharesComp = true;
+            break;
+          }
+        }
+        if (!sharesComp) continue;
+        const sharesKw = CORRELATION_KEYWORDS.some((kw) => art.titleLower.includes(kw) && titleLower.includes(kw));
+        if (v.severity === 'CRITICAL' || cvssVal >= 7.8 || sharesKw) {
+          indirectMentions += 1;
+          indirectWeight += art.weight;
+          mediaSourcesSet.add(art.source_name);
+          if (art.hasExploitKw) hasExploitMedia = true;
+        }
+      }
+    }
+
+    const hasAnyMedia = mediaMentions > 0 || indirectMentions > 0;
+    const exploitEase = computeExploitEase(v, { hasExploitMedia, hasDirectExploitMedia, hasAnyMedia });
     const clicks = hs?.click_count || 0;
-    const mediaMentions = media?.mentions || 0;
-    const mediaWeight = media?.weight_sum || 0;
     const stars = v.github_stars || 0;
 
-    // Hype Score (0~100): Media coverage + GitHub PoC stars + In-platform clicks + KEV/Trending signal
+    // Hype Score (0~100): Direct & correlated media coverage + GitHub PoC stars + clicks + KEV
+    const mediaContribution = media
+      ? Math.min(45, directMediaWeight * 16)
+      : Math.min(28, indirectWeight * 15);
     const hypeRaw =
-      Math.min(45, mediaWeight * 16) +
+      mediaContribution +
+      (hasDirectExploitMedia ? 10 : 0) +
       Math.min(25, stars > 0 ? Math.round(Math.log10(stars + 1) * 10) : v.poc_count > 0 ? 8 : 0) +
       Math.min(15, clicks * 3) +
       (v.is_kev === 1 ? 15 : 0);
@@ -571,14 +712,31 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
 
     const staticRisk = Math.min(
       100,
-      Math.round((Number(v.cvss_v3_score) || (v.severity === 'CRITICAL' ? 9.2 : 7.8)) * 10)
+      Math.round((cvssVal || (v.severity === 'CRITICAL' ? 9.2 : 7.8)) * 10)
     );
-    const enterpriseBonus = matchedComps.length > 0 ? 100 : 50;
+    const enterpriseBonus = matchedComps.length > 0 ? 100 : 35;
 
-    // Composite Emergency Score: Exploit Ease (40%) + Hype (30%) + Static Severity (15%) + Enterprise Core (15%)
-    const emergencyScore = Math.min(
-      100,
-      Math.round(exploitEase * 0.4 + hypeScore * 0.3 + staticRisk * 0.15 + enterpriseBonus * 0.15)
+    // Recency surge for newly disclosed enterprise CVEs + aging decay for stale non-trending CVEs
+    let recencyDelta = 0;
+    if (matchedComps.length > 0) {
+      if (ageDays <= 14 && (v.severity === 'CRITICAL' || cvssVal >= 9.0)) recencyDelta = 24;
+      else if (ageDays <= 14 && v.severity === 'HIGH' && (mediaMentions > 0 || indirectMentions > 0)) recencyDelta = 18;
+      else if (ageDays <= 14 && v.severity === 'HIGH') recencyDelta = 12;
+      else if (ageDays <= 30 && (v.severity === 'CRITICAL' || cvssVal >= 9.0)) recencyDelta = 14;
+      else if (ageDays <= 30 && v.severity === 'HIGH') recencyDelta = 6;
+    }
+    if (mediaMentions === 0 && indirectMentions === 0) {
+      if (ageDays > 180) recencyDelta -= 14;
+      else if (ageDays > 90) recencyDelta -= 8;
+    }
+
+    // Composite Emergency Score: Exploit Ease (40%) + Hype (30%) + Static Severity (15%) + Enterprise Core (15%) + Recency
+    const emergencyScore = Math.max(
+      0,
+      Math.min(
+        100,
+        Math.round(exploitEase * 0.4 + hypeScore * 0.3 + staticRisk * 0.15 + enterpriseBonus * 0.15 + recencyDelta)
+      )
     );
 
     const priorityTier =
@@ -604,8 +762,8 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
       product: v.product,
       published_date: v.published_date,
       matched_components: matchedComps,
-      media_mentions: mediaMentions,
-      media_sources: media?.media_sources || [],
+      media_mentions: mediaMentions + indirectMentions,
+      media_sources: [...mediaSourcesSet],
       click_count: clicks,
       hype_score: hypeScore,
       exploit_ease_score: exploitEase,
@@ -619,7 +777,13 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
     });
   }
 
-  ranked.sort((a, b) => b.emergency_score - a.emergency_score || b.hype_score - a.hype_score);
+  ranked.sort(
+    (a, b) =>
+      b.emergency_score - a.emergency_score ||
+      (b.matched_components.length > 0 ? 1 : 0) - (a.matched_components.length > 0 ? 1 : 0) ||
+      b.hype_score - a.hype_score ||
+      String(b.published_date || '').localeCompare(String(a.published_date || ''))
+  );
   const sliced = ranked.slice(0, limit);
   hotRankCache.set(cacheKey, { ts: Date.now(), data: sliced });
   return sliced;
