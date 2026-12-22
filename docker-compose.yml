@@ -105,6 +105,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      soar-api:
+        condition: service_healthy
 
   edr:
     build:
@@ -169,6 +171,7 @@ services:
       - backend
       - soar-api
       - edr
+      - agentic-soc
     ports:
       - "${WEB_PORT:-8080}:80"
     healthcheck:

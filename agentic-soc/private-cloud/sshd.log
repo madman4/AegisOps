@@ -1,0 +1,8 @@
+Sep 20 06:15:22 server1 sshd[12345]: Invalid user admin from 192.168.1.100 port 45232 ssh2
+Sep 20 06:15:22 server1 sshd[12345]: Connection closed by authenticating user admin 192.168.1.100 port 45232 [preauth]
+Sep 20 06:15:25 server1 sshd[12348]: Invalid user root from 192.168.1.100 port 45236 ssh2
+Sep 20 06:15:25 server1 sshd[12348]: Failed password for invalid user root from 192.168.1.100 port 45236 ssh2
+Sep 20 06:15:28 server1 sshd[12352]: Invalid user user from 192.168.1.100 port 45240 ssh2
+Sep 20 06:15:28 server1 sshd[12352]: Failed password for invalid user user from 192.168.1.100 port 45240 ssh2
+Sep 20 06:15:31 server1 sshd[12356]: Failed password for root from 192.168.1.100 port 45244 ssh2
+Sep 20 06:15:34 server1 sshd[12360]: Failed password for root from 192.168.1.100 port 45248 ssh2

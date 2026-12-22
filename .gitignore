@@ -2,6 +2,7 @@
 node_modules/
 dist/
 *.log
+!agentic-soc/private-cloud/sshd.log
 npm-debug.log*
 
 # 下载的漏洞数据源、压缩包、本地数据库与嵌套仓库
