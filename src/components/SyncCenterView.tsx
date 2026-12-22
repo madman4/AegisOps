@@ -61,6 +61,20 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
   const [loading, setLoading] = useState(true);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [lastSyncReport, setLastSyncReport] = useState<{
+    targetId: string;
+    syncedAt: string;
+    results: Array<{ id: string; status: string; fetched?: number; matched?: number; durationMs?: number; note?: string; message?: string }>;
+    error?: string;
+  } | null>(null);
+  const [showRawSyncJson, setShowRawSyncJson] = useState(false);
+
+  const [lastMediaReport, setLastMediaReport] = useState<{
+    refreshedAt: string;
+    totalInserted: number;
+    sources: Array<{ id: string; name: string; ok: boolean; count: number; error?: string; ms?: number }>;
+    error?: string;
+  } | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -106,17 +120,34 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
   const handleSync = async (id: string) => {
     setSyncingId(id);
     setToast(null);
+    setShowRawSyncJson(false);
     try {
       const res = await triggerSyncSource(id);
       setSources(res.sources);
       setLogs(res.logs || []);
+      const results = res.results || [];
+      const okCnt = results.filter((r) => r.status === 'SYNCED').length;
+      const failCnt = results.length - okCnt;
+      const totalMatched = results.reduce((acc, r) => acc + (Number(r.matched) || 0), 0);
+      setLastSyncReport({
+        targetId: id,
+        syncedAt: res.syncedAt || new Date().toISOString(),
+        results,
+      });
       setToast(
         id === 'all'
-          ? `已完成全部已启用数据源的增量同步校验（${new Date(res.syncedAt).toLocaleTimeString()}）`
-          : `已完成数据源 [${id}] 同步校验（${new Date(res.syncedAt).toLocaleTimeString()}）`
+          ? `同步完成：成功 ${okCnt} / 异常 ${failCnt}，匹配入库 ${totalMatched.toLocaleString()} 条（${new Date(res.syncedAt).toLocaleTimeString()}）`
+          : `数据源 [${id}] 同步完成：${results[0]?.status === 'SYNCED' ? '成功' : '异常'} · ${results[0]?.message || results[0]?.note || ''}`
       );
     } catch (e: any) {
-      setToast(`同步异常：${e.message}`);
+      const errMsg = e?.message || '请求失败';
+      setLastSyncReport({
+        targetId: id,
+        syncedAt: new Date().toISOString(),
+        results: [],
+        error: errMsg,
+      });
+      setToast(`同步请求异常：${errMsg}`);
     } finally {
       setSyncingId(null);
     }
@@ -190,10 +221,23 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
     try {
       const r = await refreshHotIntelMedia();
       const okCnt = (r.sources || []).filter((s) => s.ok).length;
-      setToast(`媒体情报抓取完成：${okCnt}/${(r.sources || []).length} 个源成功，共入库 ${r.totalInserted} 篇（已实时推送至前端）`);
+      const failCnt = (r.sources || []).length - okCnt;
+      setLastMediaReport({
+        refreshedAt: r.lastRefreshedAt || new Date().toISOString(),
+        totalInserted: r.totalInserted || 0,
+        sources: r.sources || [],
+      });
+      setToast(`媒体情报抓取完成：成功 ${okCnt} / 失败 ${failCnt}，共入库 ${r.totalInserted} 篇`);
       loadData();
     } catch (e: any) {
-      setToast(`抓取失败：${e?.message || '需要管理员权限'}`);
+      const errMsg = e?.message || '需要管理员权限';
+      setLastMediaReport({
+        refreshedAt: new Date().toISOString(),
+        totalInserted: 0,
+        sources: [],
+        error: errMsg,
+      });
+      setToast(`抓取失败：${errMsg}`);
     } finally {
       setMediaBusy(false);
     }
@@ -337,6 +381,56 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
             </div>
           </div>
 
+          {/* Media RSS Last Refresh Diagnostic Panel */}
+          {lastMediaReport && (
+            <div className="bg-white rounded-xl border border-indigo-200/80 shadow-2xs overflow-hidden">
+              <div className="px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold text-indigo-950">
+                  <Zap className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>本次抓取请求返回结果（排错详情）</span>
+                  <span className="font-mono text-[11px] font-normal text-indigo-700">
+                    {new Date(lastMediaReport.refreshedAt).toLocaleTimeString('zh-CN')} · 入库 {lastMediaReport.totalInserted} 篇
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLastMediaReport(null)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title="关闭结果面板"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {lastMediaReport.error ? (
+                <div className="p-3 text-rose-700 bg-rose-50/60 font-mono text-[11px]">
+                  请求报错：{lastMediaReport.error}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                  {lastMediaReport.sources.map((s) => (
+                    <div key={s.id} className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 min-w-[200px]">
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                            s.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {s.ok ? 'OK' : 'FAIL'}
+                        </span>
+                        <span className="font-semibold text-slate-800">{s.name}</span>
+                        <span className="font-mono text-slate-400">({s.id})</span>
+                      </div>
+                      <div className="flex-1 font-mono text-slate-600 truncate" title={s.error || `解析 ${s.count} 篇`}>
+                        {s.ok ? `抓取成功，提取 ${s.count} 篇情报` : `错误原因：${s.error || '未知错误'}`}
+                      </div>
+                      <span className="font-mono text-slate-400 shrink-0">{s.ms ?? 0}ms</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Media RSS Feeds Table */}
           <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
             <table className="w-full text-left">
@@ -463,6 +557,87 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
           </div>
         )}
       </div>
+
+      {/* CVE Sync Last Request Response Diagnostics */}
+      {lastSyncReport && (
+        <div className="bg-white rounded-xl border border-indigo-200/80 shadow-2xs overflow-hidden text-xs">
+          <div className="px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Zap className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="font-bold text-indigo-950">
+                本次同步请求返回结果（{lastSyncReport.targetId === 'all' ? '全量启用源' : lastSyncReport.targetId}）
+              </span>
+              <span className="font-mono text-[11px] text-indigo-700">
+                {new Date(lastSyncReport.syncedAt).toLocaleTimeString('zh-CN')}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRawSyncJson((v) => !v)}
+                className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 text-[11px] font-semibold cursor-pointer"
+              >
+                {showRawSyncJson ? '隐藏原始 JSON' : '查看原始 JSON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLastSyncReport(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                title="关闭结果面板"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {lastSyncReport.error ? (
+            <div className="p-3.5 bg-rose-50/60 text-rose-700 font-mono text-[11px]">
+              接口请求异常：{lastSyncReport.error}
+            </div>
+          ) : lastSyncReport.results.length === 0 ? (
+            <div className="p-3.5 text-amber-700 bg-amber-50/60 text-[11px]">
+              未匹配到任何已启用的数据源，请检查数据源是否已启用。
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {lastSyncReport.results.map((r) => {
+                const srcName = sources.find((s) => s.id === r.id)?.name || r.id;
+                const ok = r.status === 'SYNCED';
+                return (
+                  <div key={r.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 min-w-[200px]">
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                          ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {ok ? '成功' : '失败/回退'}
+                      </span>
+                      <span className="font-bold text-slate-800">{srcName}</span>
+                      <span className="font-mono text-slate-400">({r.id})</span>
+                    </div>
+                    <div className="font-mono text-slate-600 shrink-0">
+                      拉取 <b>{(r.fetched ?? 0).toLocaleString()}</b> / 入库匹配 <b>{(r.matched ?? 0).toLocaleString()}</b>
+                    </div>
+                    <div
+                      className={`flex-1 min-w-[220px] font-mono break-all ${ok ? 'text-slate-600' : 'text-rose-700'}`}
+                    >
+                      {r.message || r.note || '-'}
+                    </div>
+                    <span className="font-mono text-slate-400 shrink-0">{r.durationMs ?? 0}ms</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {showRawSyncJson && (
+            <pre className="p-3 bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto max-h-56 border-t border-slate-200">
+              {JSON.stringify(lastSyncReport, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
 
       {/* Sources Grid */}
       {loading ? (

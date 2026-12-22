@@ -163,7 +163,15 @@ export function deleteSyncSource(id: string): Promise<{ ok: boolean }> {
 export function triggerSyncSource(sourceId = 'all'): Promise<{
   ok: boolean;
   syncedAt: string;
-  results: Array<{ id: string; status: string; note?: string; message?: string }>;
+  results: Array<{
+    id: string;
+    status: string;
+    fetched?: number;
+    matched?: number;
+    durationMs?: number;
+    note?: string;
+    message?: string;
+  }>;
   sources: SyncSource[];
   logs: SyncLog[];
 }> {
