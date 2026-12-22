@@ -4,14 +4,17 @@ import { assertSafeOutboundUrl, decryptSecret } from './securityGuard.js';
 
 // 1. Official Security Media, Community & Vendor Security Blog Feeds (from user's curated source list)
 export const INTEL_MEDIA_FEEDS = [
+  { id: 'cisa_advisories', domain: 'cisa.gov', name: 'CISA 官方安全通告', url: 'https://www.cisa.gov/cybersecurity-advisories/all.xml', weight: 1.7 },
+  { id: 'msrc_blog', domain: 'msrc.microsoft.com', name: 'Microsoft MSRC 安全响应', url: 'https://msrc.microsoft.com/blog/feed', weight: 1.6 },
+  { id: 'wiz_blog', domain: 'www.wiz.io/blog', name: 'Wiz Threat Research', url: 'https://www.wiz.io/feed/rss.xml', weight: 1.6 },
+  { id: 'freebuf', domain: 'freebuf.com', name: 'FreeBuf 安全媒体', url: 'https://www.freebuf.com/feed', weight: 1.4 },
   { id: 'bleepingcomputer', domain: 'bleepingcomputer.com', name: 'BleepingComputer', url: 'https://www.bleepingcomputer.com/feed/', weight: 1.5 },
+  { id: 'arstechnica', domain: 'arstechnica.com', name: 'Ars Technica Security', url: 'https://arstechnica.com/security/feed/', weight: 1.2 },
+  { id: 'wired', domain: 'wired.com', name: 'WIRED Security', url: 'https://www.wired.com/feed/category/security/latest/rss', weight: 1.1 },
   { id: 'thehackernews', domain: 'thehackernews.com', name: 'The Hacker News', url: 'https://feeds.feedburner.com/TheHackersNews', weight: 1.5 },
+  { id: 'google_cloud_sec', domain: 'cloud.google.com/blog', name: 'Google Cloud Security', url: 'https://cloudblog.withgoogle.com/products/identity-security/rss/', weight: 1.6 },
   { id: 'reddit_netsec', domain: 'reddit.com/r/netsec', name: 'Reddit r/netsec', url: 'https://www.reddit.com/r/netsec/.rss', weight: 1.3 },
   { id: 'reddit_cyber', domain: 'reddit.com/r/cybersecurity', name: 'Reddit r/cybersecurity', url: 'https://www.reddit.com/r/cybersecurity/.rss', weight: 1.2 },
-  { id: 'wiz_blog', domain: 'www.wiz.io/blog', name: 'Wiz Threat Research', url: 'https://www.wiz.io/feed/rss.xml', weight: 1.6 },
-  { id: 'google_cloud_sec', domain: 'cloud.google.com/blog', name: 'Google Cloud Security', url: 'https://cloudblog.withgoogle.com/products/identity-security/rss/', weight: 1.6 },
-  { id: 'arstechnica', domain: 'arstechnica.com', name: 'Ars Technica Security', url: 'https://feeds.arstechnica.com/arstechnica/security', weight: 1.2 },
-  { id: 'wired', domain: 'wired.com', name: 'WIRED Security', url: 'https://www.wired.com/feed/category/security/latest/rss', weight: 1.1 },
 ];
 
 // 2. Curated 90+ Enterprise Common Components (eliminates obscure WordPress/long-tail plugin noise)
@@ -81,9 +84,11 @@ const ALL_COMPONENTS = ENTERPRISE_COMPONENT_GROUPS.flatMap((g) =>
 );
 
 const HYPE_KEYWORDS = [
-  'zero-day', '0-day', 'exploited in the wild', 'active exploitation',
+  'zero-day', '0-day', '0day', 'exploited in the wild', 'active exploitation',
   'critical', 'RCE', 'remote code execution', 'PoC', 'unauthenticated',
-  'trending', 'ransomware', 'bypass', 'privilege escalation',
+  'trending', 'ransomware', 'bypass', 'privilege escalation', 'vulnerability',
+  'exploit', 'flaw', 'patch', 'advisory', 'backdoor', 'malware', 'breach',
+  '漏洞', '高危', '严重', '远程代码执行', '勒索', '攻击', '安全', '越权', '注入', '补丁', '后门', '木马',
 ];
 
 const CVE_GLOBAL_RE = /CVE-\d{4}-\d{4,7}/gi;
@@ -171,8 +176,8 @@ function parseRssOrAtom(xml, feed) {
     const components = matchEnterpriseComponents(fullText);
     const keywords = matchHypeKeywords(fullText);
 
-    // Keep security-relevant articles (mentions CVE, enterprise component, or strong security keywords)
-    if (!cves.length && !components.length && keywords.length < 2) continue;
+    // Keep security-relevant articles (mentions CVE, enterprise component, or any security keyword)
+    if (!cves.length && !components.length && keywords.length < 1) continue;
 
     let pubDate = new Date();
     if (dateMatch?.[1]) {
@@ -237,6 +242,11 @@ export async function ensureDefaultMediaFeedsAndSettings() {
       [feed.id, feed.name, feed.domain, feed.url, feed.weight]
     );
   }
+  // Auto-heal known broken legacy Ars Technica 404 RSS URL
+  await pool.query(
+    `UPDATE intel_media_feeds SET url = 'https://arstechnica.com/security/feed/'
+     WHERE id = 'arstechnica' AND url = 'https://feeds.arstechnica.com/arstechnica/security'`
+  );
   await pool.query(
     `INSERT INTO platform_settings (key, value_json)
      VALUES ('hot_intel_broadcast', $1::jsonb)
@@ -394,10 +404,13 @@ export async function refreshHotIntelFeeds(reason = 'manual') {
         try {
           const res = await fetch(feed.url, {
             headers: {
-              'User-Agent': 'AegisOps-IntelBot/1.0 (+https://github.com/madman4/aegisops)',
-              Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9',
+              'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.8',
+              'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
             },
-            signal: AbortSignal.timeout(9000),
+            redirect: 'follow',
+            signal: AbortSignal.timeout(15000),
           });
           if (!res.ok) {
             const errMsg = `HTTP ${res.status}`;
@@ -441,7 +454,15 @@ export async function refreshHotIntelFeeds(reason = 'manual') {
           );
           results.push({ id: feed.id, name: feed.name, ok: true, count: items.length, ms: Date.now() - start });
         } catch (err) {
-          const errMsg = (err.message || 'fetch error').slice(0, 120);
+          const code = err?.cause?.code || err?.name || '';
+          const rawMsg = err?.message || 'fetch error';
+          const errMsg = (
+            code === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT'
+              ? '连接超时（境外源可能需配置代理）'
+              : code === 'ECONNRESET' || code === 'ENOTFOUND' || rawMsg === 'fetch failed'
+              ? `网络不可达/${code || '需检查外网或代理'}`
+              : rawMsg
+          ).slice(0, 120);
           await pool.query(
             `UPDATE intel_media_feeds SET last_synced_at = NOW(), last_status = 'failed', last_count = 0, last_error = $1 WHERE id = $2`,
             [errMsg, feed.id]

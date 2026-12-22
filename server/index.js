@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { initSchema, pool, waitForDatabase } from './db.js';
-import { triggerSync } from './sync/runSync.js';
+import { ensureDefaultSyncSources, triggerSync } from './sync/runSync.js';
 import {
   dispatchToChannel,
   runAllEnabledSubscriptionsDispatch,
@@ -1054,6 +1054,7 @@ app.get('/api/vendors', async (req, res, next) => {
 // =========================================================================
 app.get('/api/sync/sources', async (_req, res, next) => {
   try {
+    await ensureDefaultSyncSources();
     const [srcRes, logRes] = await Promise.all([
       pool.query('SELECT * FROM sync_sources ORDER BY created_at ASC'),
       pool.query('SELECT * FROM sync_logs ORDER BY created_at DESC LIMIT 20'),
@@ -3872,6 +3873,7 @@ async function bootstrap() {
   await waitForDatabase();
   await initSchema();
   await ensureDefaultAdmin();
+  await ensureDefaultSyncSources();
   await ensureDefaultMediaFeedsAndSettings();
   seedAndDiscoverDataSecurity(pool)
     .then(() => console.log('[Data Security] Initial database/API/account discovery completed.'))

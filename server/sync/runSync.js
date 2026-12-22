@@ -309,56 +309,244 @@ export async function syncCveListV5Delta() {
   };
 }
 
-export async function syncCisaKev() {
-  const url = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
-  const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+export const DEFAULT_SYNC_SOURCES = [
+  {
+    id: 'cvelistV5',
+    name: 'CVEProject cvelistV5',
+    category: '权威漏洞主库',
+    sync_method: 'Git增量同步',
+    source_url: 'https://github.com/CVEProject/cvelistV5/releases/latest',
+    cron_expr: '0 */2 * * *',
+    description: 'CVE 官方组织实时发布的 cvelistV5 每日/每小时增量漏洞库',
+  },
+  {
+    id: 'cisa_kev',
+    name: 'CISA KEV',
+    category: '实战在野利用',
+    sync_method: '静态JSON直链',
+    source_url: 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
+    cron_expr: '0 */2 * * *',
+    description: '美国 CISA 确认已在野积极利用的高危漏洞目录与勒索软件关联标记',
+  },
+  {
+    id: 'first_epss',
+    name: 'FIRST EPSS',
+    category: '利用概率预测',
+    sync_method: '静态CSV压缩包',
+    source_url: 'https://epss.cyentia.com/epss_scores-current.csv.gz',
+    cron_expr: '30 4 * * *',
+    description: 'FIRST 组织每日发布的未来 30 天漏洞在野利用概率与百分位预测模型',
+  },
+  {
+    id: 'exploit_db',
+    name: 'Exploit-DB',
+    category: '分层 PoC 证据 (Tier 2)',
+    sync_method: '静态CSV直链',
+    source_url: 'https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv',
+    cron_expr: '0 5 * * *',
+    description: '经过人工审核验证的武器化利用脚本与 EDB-ID 关联映射',
+  },
+  {
+    id: 'osv',
+    name: 'Google OSV',
+    category: '精准版本区间',
+    sync_method: '静态JSON直链',
+    source_url: 'https://api.osv.dev/v1/vulns/GHSA-jfh8-c2jp-5v3q',
+    cron_expr: '0 3 * * *',
+    description: '开源生态漏洞与精准受影响组件版本区间数据源',
+  },
+];
+
+export async function ensureDefaultSyncSources() {
+  for (const src of DEFAULT_SYNC_SOURCES) {
+    await pool.query(
+      `INSERT INTO sync_sources (id, name, category, sync_method, source_url, cron_expr, enabled, status, description)
+       VALUES ($1, $2, $3, $4, $5, $6, TRUE, 'READY', $7)
+       ON CONFLICT (id) DO NOTHING`,
+      [src.id, src.name, src.category, src.sync_method, src.source_url, src.cron_expr, src.description]
+    );
+  }
+}
+
+export async function syncCisaKev(sourceId = 'cisa_kev', sourceUrl = '') {
+  const url = sourceUrl && sourceUrl.startsWith('http')
+    ? sourceUrl
+    : 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AegisOps/1.0)' },
+    signal: AbortSignal.timeout(20000),
+  });
   if (!res.ok) throw new Error(`CISA KEV HTTP ${res.status}`);
   const data = await res.json();
   const vulns = data.vulnerabilities || [];
 
-  let matched = 0;
+  let upserted = 0;
   for (const v of vulns) {
-    const r = await pool.query(
-      `UPDATE vulnerabilities
-       SET is_kev = 1, kev_date_added = $1, kev_due_date = $2, kev_ransomware = $3,
-           exploit_maturity = 'Exploited in Wild', has_public_exploit = 1
-       WHERE cve_id = $4`,
-      [v.dateAdded || null, v.dueDate || null, v.knownRansomwareCampaignUse || 'Unknown', v.cveID]
+    if (!v.cveID || !String(v.cveID).startsWith('CVE-')) continue;
+    const cveId = String(v.cveID).trim().toUpperCase();
+    const avdId = cveId.replace('CVE-', 'AVD-');
+    const title = String(v.vulnerabilityName || `${v.vendorProject || ''} ${v.product || ''} ${cveId}`).trim().slice(0, 300);
+    const desc = String(v.shortDescription || v.requiredAction || title).slice(0, 4000);
+    const vendor = String(v.vendorProject || 'Unknown').trim().slice(0, 120);
+    const product = String(v.product || 'Unknown').trim().slice(0, 120);
+    const pubDate = v.dateAdded || new Date().toISOString().slice(0, 10);
+    const cweId = Array.isArray(v.cwes) && v.cwes[0] ? String(v.cwes[0]) : null;
+    const ransomware = v.knownRansomwareCampaignUse || 'Unknown';
+    const isRemote = /(remote|network|unauthenticated|rce|web|http|browser|server)/i.test(`${title} ${desc}`) ? 1 : 0;
+
+    await pool.query(
+      `INSERT INTO vulnerabilities (
+         cve_id, avd_id, title, description, severity, cvss_v3_score, cwe_id, vendor, product,
+         published_date, updated_date, state, is_solvable, is_remotely_exploitable,
+         is_kev, kev_date_added, kev_due_date, kev_ransomware, exploit_maturity, has_public_exploit, references_json
+       ) VALUES (
+         $1,$2,$3,$4,'CRITICAL',9.0,$5,$6,$7,$8,$8,'PUBLISHED',1,$9,
+         1,$10,$11,$12,'Exploited in Wild',1,'[]'::jsonb
+       )
+       ON CONFLICT (cve_id) DO UPDATE SET
+         is_kev = 1,
+         kev_date_added = EXCLUDED.kev_date_added,
+         kev_due_date = EXCLUDED.kev_due_date,
+         kev_ransomware = EXCLUDED.kev_ransomware,
+         exploit_maturity = 'Exploited in Wild',
+         has_public_exploit = 1,
+         vendor = CASE WHEN vulnerabilities.vendor = 'Unknown' OR vulnerabilities.vendor IS NULL THEN EXCLUDED.vendor ELSE vulnerabilities.vendor END,
+         product = CASE WHEN vulnerabilities.product = 'Unknown' OR vulnerabilities.product IS NULL THEN EXCLUDED.product ELSE vulnerabilities.product END`,
+      [cveId, avdId, title, desc, cweId, vendor, product, pubDate, isRemote, v.dateAdded || null, v.dueDate || null, ransomware]
     );
-    if (r.rowCount > 0) matched++;
+    upserted++;
   }
   await pool.query(
-    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = 'cisa_kev'`,
-    [vulns.length]
+    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`,
+    [upserted, sourceId]
   );
-  return { fetched: vulns.length, matched, message: `Live CISA KEV synced (${vulns.length} fetched, ${matched} matched)` };
+  return { fetched: vulns.length, matched: upserted, message: `Live CISA KEV synced (${vulns.length} fetched, ${upserted} upserted)` };
 }
 
-export async function syncFirstEpss() {
-  const url = 'https://epss.cyentia.com/epss_scores-current.csv.gz';
-  const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+export async function syncFirstEpss(sourceId = 'first_epss', sourceUrl = '') {
+  const url = sourceUrl && sourceUrl.startsWith('http')
+    ? sourceUrl
+    : 'https://epss.cyentia.com/epss_scores-current.csv.gz';
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AegisOps/1.0)' },
+    signal: AbortSignal.timeout(25000),
+  });
   if (!res.ok) throw new Error(`FIRST EPSS HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
   const csv = zlib.gunzipSync(buf).toString('utf8');
   const lines = csv.split('\n');
 
+  // Pre-load existing CVE IDs in DB so we only run UPDATE for matching CVEs (100x faster!)
+  const { rows: existingRows } = await pool.query('SELECT cve_id FROM vulnerabilities');
+  const existingSet = new Set(existingRows.map((r) => r.cve_id));
+
+  let fetched = 0;
   let matched = 0;
-  for (let i = 2; i < lines.length; i++) {
+  for (let i = 1; i < lines.length; i++) {
     const line = lines[i].trim();
-    if (!line) continue;
+    if (!line || line.startsWith('#') || line.startsWith('cve,')) continue;
     const [cveId, epss, percentile] = line.split(',');
     if (!cveId || !cveId.startsWith('CVE-')) continue;
+    fetched++;
+    if (!existingSet.has(cveId)) continue;
     const r = await pool.query(
       `UPDATE vulnerabilities SET epss_score = $1, epss_percentile = $2 WHERE cve_id = $3`,
       [parseFloat(epss) || 0, parseFloat(percentile) || 0, cveId]
     );
     if (r.rowCount > 0) matched++;
   }
-  await pool.query(`UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED' WHERE id = 'first_epss'`);
-  return { fetched: lines.length - 2, matched, message: `Live FIRST EPSS synced (${matched} updated)` };
+  await pool.query(
+    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`,
+    [matched > 0 ? matched : fetched, sourceId]
+  );
+  return { fetched, matched, message: `Live FIRST EPSS synced (${fetched} fetched, ${matched} matched in DB)` };
+}
+
+export async function syncExploitDb(sourceId = 'exploit_db', sourceUrl = '') {
+  const url = sourceUrl && sourceUrl.startsWith('http')
+    ? sourceUrl
+    : 'https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv';
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AegisOps/1.0)' },
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!res.ok) throw new Error(`Exploit-DB HTTP ${res.status}`);
+  const csv = await res.text();
+  const lines = csv.split('\n');
+
+  const { rows: existingRows } = await pool.query('SELECT cve_id FROM vulnerabilities');
+  const existingSet = new Set(existingRows.map((r) => r.cve_id));
+
+  let fetched = 0;
+  let matched = 0;
+  const matchedCves = new Set();
+  const cveRe = /CVE-\d{4}-\d{4,7}/gi;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const cves = line.match(cveRe);
+    if (!cves) continue;
+    fetched++;
+    const cols = line.split(',');
+    const edbId = String(cols[0] || '').replace(/"/g, '').trim();
+    const title = String(cols[2] || '').replace(/^"|"$/g, '').slice(0, 240);
+    const datePublished = String(cols[3] || '').replace(/"/g, '').trim();
+    for (const rawCve of new Set(cves.map((c) => c.toUpperCase()))) {
+      if (!existingSet.has(rawCve)) continue;
+      matchedCves.add(rawCve);
+      if (matched < 1500) {
+        await pool.query(
+          `INSERT INTO poc_evidences (cve_id, source, tier, ref_id, title, url, verified, created_at)
+           SELECT $1, 'Exploit-DB', 2, $2, $3, $4, 1, $5
+           WHERE NOT EXISTS (SELECT 1 FROM poc_evidences WHERE cve_id = $1 AND source = 'Exploit-DB' AND ref_id = $2)`,
+          [rawCve, `EDB-${edbId}`, title || `Exploit-DB #${edbId}`, `https://www.exploit-db.com/exploits/${edbId}`, datePublished || new Date().toISOString().slice(0, 10)]
+        );
+      }
+      matched++;
+    }
+  }
+  if (matchedCves.size > 0) {
+    await pool.query(
+      `UPDATE vulnerabilities SET has_public_exploit = 1 WHERE cve_id = ANY($1::text[])`,
+      [Array.from(matchedCves)]
+    );
+  }
+  await pool.query(
+    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`,
+    [matched > 0 ? matched : fetched, sourceId]
+  );
+  return { fetched, matched, message: `Live Exploit-DB synced (${fetched} CVE exploits fetched, ${matched} matched in DB)` };
+}
+
+async function syncGenericUrlSource(src) {
+  const url = String(src.source_url || '').trim();
+  if (!url || !url.startsWith('http')) {
+    throw new Error('数据源 URL 无效');
+  }
+  const headers = { 'User-Agent': 'Mozilla/5.0 (compatible; AegisOps/1.0)', ...(src.headers_json || {}) };
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  const cves = [...new Set((text.match(/CVE-\d{4}-\d{4,7}/gi) || []).map((c) => c.toUpperCase()))];
+  let matched = 0;
+  if (cves.length > 0) {
+    const r = await pool.query(`SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE cve_id = ANY($1::text[])`, [cves.slice(0, 5000)]);
+    matched = r.rows[0]?.c || 0;
+  }
+  const count = cves.length > 0 ? cves.length : text.length > 0 ? 1 : 0;
+  await pool.query(
+    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`,
+    [count, src.id]
+  );
+  return {
+    fetched: count,
+    matched,
+    message: `Live HTTP feed synced (${cves.length} CVE refs extracted, ${matched} matched in DB)`,
+  };
 }
 
 export async function triggerSync(sourceId = 'all') {
+  await ensureDefaultSyncSources();
   const { rows: allSources } =
     sourceId === 'all'
       ? await pool.query('SELECT * FROM sync_sources WHERE enabled = TRUE ORDER BY created_at ASC')
@@ -368,21 +556,23 @@ export async function triggerSync(sourceId = 'all') {
 
   for (const src of allSources) {
     const start = Date.now();
+    const urlLow = String(src.source_url || '').toLowerCase();
+    const nameLow = String(src.name || '').toLowerCase();
     try {
       let info;
-      if (src.id === 'cvelistV5') {
+      if (src.id === 'cvelistV5' || urlLow.includes('cvelistv5') || nameLow.includes('cvelist')) {
         info = await syncCveListV5Delta();
-      } else if (src.id === 'cisa_kev') {
-        info = await syncCisaKev();
-      } else if (src.id === 'first_epss') {
-        info = await syncFirstEpss();
+        if (src.id !== 'cvelistV5') {
+          await pool.query(`UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`, [info.matched || info.fetched || 0, src.id]);
+        }
+      } else if (src.id === 'cisa_kev' || urlLow.includes('known_exploited_vulnerabilities') || nameLow.includes('cisa kev')) {
+        info = await syncCisaKev(src.id, src.source_url);
+      } else if (src.id === 'first_epss' || urlLow.includes('epss_scores') || nameLow.includes('epss')) {
+        info = await syncFirstEpss(src.id, src.source_url);
+      } else if (src.id === 'exploit_db' || urlLow.includes('files_exploits.csv') || nameLow.includes('exploit-db')) {
+        info = await syncExploitDb(src.id, src.source_url);
       } else {
-        await pool.query(`UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED' WHERE id = $1`, [src.id]);
-        info = {
-          fetched: src.record_count || 0,
-          matched: src.record_count || 0,
-          message: `Incremental snapshot verified (${src.sync_method})`,
-        };
+        info = await syncGenericUrlSource(src);
       }
       const duration = Date.now() - start;
       await pool.query(
@@ -393,13 +583,14 @@ export async function triggerSync(sourceId = 'all') {
       results.push({ id: src.id, status: 'SYNCED', ...info, durationMs: duration });
     } catch (err) {
       const duration = Date.now() - start;
+      const reason = err?.cause?.code ? `${err.message} (${err.cause.code})` : err.message;
       await pool.query(`UPDATE sync_sources SET last_sync_at = NOW(), status = 'LOCAL_CACHE' WHERE id = $1`, [src.id]);
       await pool.query(
         `INSERT INTO sync_logs (source_id, status, fetched_count, matched_count, message, duration_ms)
          VALUES ($1, 'LOCAL_CACHE', 0, 0, $2, $3)`,
-        [src.id, `Fallback to PG local cache: ${err.message}`, duration]
+        [src.id, `拉取失败（保留本地缓存）: ${reason}`, duration]
       );
-      results.push({ id: src.id, status: 'LOCAL_CACHE', note: err.message, durationMs: duration });
+      results.push({ id: src.id, status: 'LOCAL_CACHE', note: reason, durationMs: duration });
     }
   }
 
