@@ -281,6 +281,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
     environment: AssetEnvironment;
     data_sensitivity: AssetSensitivity;
     owner: string;
+    business_owner: string;
     tags: string[];
   } | null>(null);
 
@@ -366,6 +367,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
     environment: AssetEnvironment;
     data_sensitivity: AssetSensitivity;
     owner: string;
+    business_owner: string;
     tags: string[];
   } | null>(null);
 
@@ -648,6 +650,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
         environment: prof.environment,
         data_sensitivity: prof.data_sensitivity,
         owner: prof.owner || 'Agent采集',
+        business_owner: (prof as any).business_owner || '',
         tags: prof.tags || [],
         source_type: 'edr_fingerprint',
         ports: '',
@@ -675,6 +678,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
         environment: (p.environment || prof.environment || 'prod') as AssetEnvironment,
         data_sensitivity: (p.data_sensitivity || prof.data_sensitivity || 'L2') as AssetSensitivity,
         owner: p.owner || prof.owner || '运维值班',
+        business_owner: p.business_owner || (prof as any).business_owner || '',
         tags: Array.isArray(p.tags_json) && p.tags_json.length ? p.tags_json : prof.tags || [],
         source_type: p.source_type || 'manual',
         ports: p.ports || '',
@@ -1521,8 +1525,9 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                                 {item.data_sensitivity}
                               </span>
                             </div>
-                            <div className="text-[11px] text-slate-600 truncate max-w-[220px]" title={`${item.business_unit} · ${item.business_system} · ${item.owner}`}>
-                              {item.business_system} · {item.owner}
+                            <div className="text-[11px] text-slate-600 truncate max-w-[240px]" title={`${item.business_unit} · ${item.business_system} · 运维:${item.owner}${item.business_owner ? ` · 业务负责人:${item.business_owner}` : ''}`}>
+                              {item.business_system} · 运维:{item.owner}
+                              {item.business_owner && <span className="text-indigo-700 font-semibold ml-1">· 业务:{item.business_owner}</span>}
                             </div>
                             {Array.isArray(item.tags) && item.tags.length > 0 && (
                               <div className="flex flex-wrap gap-1 pt-0.5">
@@ -1588,11 +1593,11 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  launchHostSoar();
+                                  openDrawer();
                                 }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
                               >
-                                <Siren className="w-3 h-3" /> SOAR处置
+                                <Server className="w-3 h-3" /> 详情
                               </button>
                               <button
                                 type="button"
@@ -1609,16 +1614,6 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                                   onClick={(e) => e.stopPropagation()}
                                   className="absolute right-0 top-full mt-1 z-30 w-36 rounded-xl border border-slate-200 bg-white shadow-xl py-1 text-left text-[11px]"
                                 >
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenActionMenuId(null);
-                                      launchHostSoar();
-                                    }}
-                                    className="w-full px-3 py-1.5 hover:bg-rose-50 text-rose-700 font-semibold flex items-center gap-2 cursor-pointer"
-                                  >
-                                    <Siren className="w-3.5 h-3.5" /> SOAR处置
-                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1649,6 +1644,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                                         environment: item.environment,
                                         data_sensitivity: item.data_sensitivity,
                                         owner: item.owner,
+                                        business_owner: item.business_owner || '',
                                         tags: Array.isArray(item.tags) ? item.tags : [],
                                       });
                                     }}
@@ -1926,6 +1922,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                                   environment: (db.environment || 'prod') as AssetEnvironment,
                                   data_sensitivity: (db.data_sensitivity || 'L3') as AssetSensitivity,
                                   owner: db.owner,
+                                  business_owner: db.business_owner || '',
                                   tags: Array.isArray(db.tags_json) ? db.tags_json : [],
                                 })
                               }
@@ -1949,13 +1946,6 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
                             >
                               <Radar className="w-3 h-3" /> 检测
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onLaunchSoar('', `[数据库核查] ${db.name} (${db.host}:${db.port})`, 'high')}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
-                            >
-                              <Siren className="w-3 h-3" /> SOAR处置
                             </button>
                             <button
                               type="button"
@@ -2342,6 +2332,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                                     environment: (w.environment || 'prod') as AssetEnvironment,
                                     data_sensitivity: (w.data_sensitivity || 'L2') as AssetSensitivity,
                                     owner: w.owner,
+                                    business_owner: w.business_owner || '',
                                     tags: Array.isArray(w.tags_json) ? w.tags_json : [],
                                   })
                                 }
@@ -2365,13 +2356,6 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
                               >
                                 <Radar className="w-3 h-3" /> 检测
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onLaunchSoar('', `[网站安全核查] ${w.protocol}://${w.target}:${w.port}`, 'high')}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold cursor-pointer"
-                              >
-                                <Siren className="w-3 h-3" /> SOAR处置
                               </button>
                               <button
                                 type="button"
@@ -3205,7 +3189,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">承载数据密级</label>
                   <select
@@ -3222,10 +3206,19 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">业务责任人</label>
+                  <label className="block font-semibold text-slate-700 mb-1">运维/技术责任人</label>
                   <input
                     value={editingProfile.owner}
                     onChange={(e) => setEditingProfile((p) => (p ? { ...p, owner: e.target.value } : p))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">业务负责人</label>
+                  <input
+                    value={editingProfile.business_owner}
+                    onChange={(e) => setEditingProfile((p) => (p ? { ...p, business_owner: e.target.value } : p))}
+                    placeholder="填写业务侧负责人"
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg"
                   />
                 </div>
@@ -3327,6 +3320,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                           environment: env,
                           data_sensitivity: (resolvedProf.data_sensitivity || 'L2') as AssetSensitivity,
                           owner: resolvedProf.owner || '运维值班',
+                          business_owner: (resolvedProf as any).business_owner || '',
                           tags: Array.isArray(resolvedProf.tags) ? resolvedProf.tags : Array.isArray(resolvedProf.tags_json) ? resolvedProf.tags_json : [],
                         });
                       }}
@@ -3342,7 +3336,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                       {resolvedProf.data_sensitivity || 'L2'}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] text-slate-600">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px] text-slate-600">
                     <div>
                       <div className="text-slate-400">业务系统</div>
                       <div className="font-semibold text-slate-800 truncate">{resolvedProf.business_system || '-'}</div>
@@ -3352,21 +3346,18 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                       <div className="font-semibold text-slate-800 truncate">{resolvedProf.business_unit || '-'}</div>
                     </div>
                     <div>
-                      <div className="text-slate-400">责任人</div>
+                      <div className="text-slate-400">运维责任人</div>
                       <div className="font-semibold text-slate-800 truncate">{resolvedProf.owner || '-'}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">业务负责人</div>
+                      <div className="font-semibold text-indigo-700 truncate">{(resolvedProf as any).business_owner || '未指定'}</div>
                     </div>
                   </div>
                 </div>
 
                 {/* Quick Actions */}
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onLaunchSoar('', `主机资产安全核查：${selectedHostDetail.hostname}`, 'high')}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
-                  >
-                    <Siren className="w-3.5 h-3.5" /> 发起 SOAR 应急处置
-                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -4293,6 +4284,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                       environment: editingHost.environment,
                       data_sensitivity: editingHost.data_sensitivity,
                       owner: editingHost.owner,
+                      business_owner: editingHost.business_owner,
                       tags_json: editingHost.tags || [],
                     }) as any;
                     alertCount = updRes?.acl_audit_alert?.affected_rule_count || 0;
@@ -4312,6 +4304,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                       environment: editingHost.environment,
                       data_sensitivity: editingHost.data_sensitivity,
                       owner: editingHost.owner,
+                      business_owner: editingHost.business_owner,
                       tags_json: editingHost.tags || [],
                     });
                   }
@@ -4327,6 +4320,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                       environment: editingHost.environment,
                       data_sensitivity: editingHost.data_sensitivity,
                       owner: editingHost.owner,
+                      business_owner: editingHost.business_owner,
                       tags_json: editingHost.tags || [],
                     });
                   }
@@ -4463,10 +4457,19 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="font-semibold text-slate-700">业务责任人</span>
+                    <span className="font-semibold text-slate-700">运维/技术责任人</span>
                     <input
                       value={editingHost.owner}
                       onChange={(e) => setEditingHost((p) => (p ? { ...p, owner: e.target.value } : p))}
+                      className="w-full px-3 py-1.5 border border-slate-200 rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">业务负责人</span>
+                    <input
+                      value={editingHost.business_owner}
+                      onChange={(e) => setEditingHost((p) => (p ? { ...p, business_owner: e.target.value } : p))}
+                      placeholder="填写业务侧负责人"
                       className="w-full px-3 py-1.5 border border-slate-200 rounded-lg"
                     />
                   </label>

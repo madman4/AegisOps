@@ -83,8 +83,8 @@ async function mirrorAssetBusinessProfile(pool, row) {
   const tags = hasTags ? normalizeTags(row.tags_json ?? row.tags) : null;
   await pool.query(
     `INSERT INTO asset_business_profiles
-       (asset_key, hostname, ip_address, business_unit, business_system, criticality, environment, data_sensitivity, owner, tags_json, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::jsonb, '[]'::jsonb), NOW())
+       (asset_key, hostname, ip_address, business_unit, business_system, criticality, environment, data_sensitivity, owner, business_owner, tags_json, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::jsonb, '[]'::jsonb), NOW())
      ON CONFLICT (asset_key) DO UPDATE SET
        hostname = COALESCE(NULLIF(EXCLUDED.hostname, ''), asset_business_profiles.hostname),
        ip_address = COALESCE(NULLIF(EXCLUDED.ip_address, ''), asset_business_profiles.ip_address),
@@ -94,7 +94,8 @@ async function mirrorAssetBusinessProfile(pool, row) {
        environment = EXCLUDED.environment,
        data_sensitivity = EXCLUDED.data_sensitivity,
        owner = EXCLUDED.owner,
-       tags_json = CASE WHEN $10::jsonb IS NOT NULL THEN $10::jsonb ELSE COALESCE(asset_business_profiles.tags_json, '[]'::jsonb) END,
+       business_owner = CASE WHEN EXCLUDED.business_owner <> '' THEN EXCLUDED.business_owner ELSE asset_business_profiles.business_owner END,
+       tags_json = CASE WHEN $11::jsonb IS NOT NULL THEN $11::jsonb ELSE COALESCE(asset_business_profiles.tags_json, '[]'::jsonb) END,
        updated_at = NOW()`,
     [
       key,
@@ -106,6 +107,7 @@ async function mirrorAssetBusinessProfile(pool, row) {
       normalizeEnvironment(row.environment),
       normalizeSensitivity(row.data_sensitivity),
       String(row.owner || '运维值班').trim(),
+      String(row.business_owner || '').trim(),
       tags !== null ? JSON.stringify(tags) : null,
     ]
   );
@@ -282,8 +284,9 @@ export async function updatePlatformHost(pool, id, payload) {
          environment = $12,
          data_sensitivity = $13,
          owner = $14,
-         tags_json = $15::jsonb
-     WHERE id = $16
+         business_owner = $15,
+         tags_json = $16::jsonb
+     WHERE id = $17
      RETURNING *`,
     [
       String(payload.hostname ?? cur.hostname ?? '').trim() || cur.hostname,
@@ -300,6 +303,7 @@ export async function updatePlatformHost(pool, id, payload) {
       normalizeEnvironment(payload.environment, cur.environment || 'prod'),
       normalizeSensitivity(payload.data_sensitivity, cur.data_sensitivity || 'L2'),
       String(payload.owner ?? cur.owner ?? '运维值班').trim(),
+      String(payload.business_owner ?? cur.business_owner ?? '').trim(),
       JSON.stringify(tags),
       id,
     ]
@@ -343,8 +347,8 @@ export async function createPlatformDatabase(pool, payload) {
   const id = `pdb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const { rows } = await pool.query(
     `INSERT INTO asset_platform_databases
-       (id, name, engine, version, host, port, business_unit, business_system, criticality, environment, data_sensitivity, owner, source_type, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending')
+       (id, name, engine, version, host, port, business_unit, business_system, criticality, environment, data_sensitivity, owner, business_owner, source_type, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending')
      RETURNING *`,
     [
       id,
@@ -359,6 +363,7 @@ export async function createPlatformDatabase(pool, payload) {
       normalizeEnvironment(payload.environment, 'prod'),
       normalizeSensitivity(payload.data_sensitivity, 'L3'),
       String(payload.owner || 'DBA团队').trim(),
+      String(payload.business_owner || '').trim(),
       String(payload.source_type || 'manual').trim(),
     ]
   );
@@ -381,8 +386,9 @@ export async function updatePlatformDatabase(pool, id, payload) {
          environment = $4,
          data_sensitivity = $5,
          owner = $6,
-         tags_json = $7::jsonb
-     WHERE id = $8
+         business_owner = $7,
+         tags_json = $8::jsonb
+     WHERE id = $9
      RETURNING *`,
     [
       String(payload.business_unit ?? cur.business_unit ?? '数据中心').trim(),
@@ -391,6 +397,7 @@ export async function updatePlatformDatabase(pool, id, payload) {
       normalizeEnvironment(payload.environment, cur.environment || 'prod'),
       normalizeSensitivity(payload.data_sensitivity, cur.data_sensitivity || 'L3'),
       String(payload.owner ?? cur.owner ?? 'DBA团队').trim(),
+      String(payload.business_owner ?? cur.business_owner ?? '').trim(),
       JSON.stringify(tags),
       id,
     ]
@@ -603,15 +610,16 @@ export async function createPlatformWebsite(pool, payload) {
   const id = `pweb_${parsed.target.replace(/[^a-zA-Z0-9]/g, '_')}_${parsed.port}`;
   const { rows } = await pool.query(
     `INSERT INTO asset_platform_websites
-       (id, target, target_type, root_domain, protocol, port, business_unit, business_system, criticality, environment, data_sensitivity, owner, source_type, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending')
+       (id, target, target_type, root_domain, protocol, port, business_unit, business_system, criticality, environment, data_sensitivity, owner, business_owner, source_type, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending')
      ON CONFLICT (id) DO UPDATE SET
        business_unit = EXCLUDED.business_unit,
        business_system = EXCLUDED.business_system,
        criticality = EXCLUDED.criticality,
        environment = EXCLUDED.environment,
        data_sensitivity = EXCLUDED.data_sensitivity,
-       owner = EXCLUDED.owner
+       owner = EXCLUDED.owner,
+       business_owner = CASE WHEN EXCLUDED.business_owner <> '' THEN EXCLUDED.business_owner ELSE asset_platform_websites.business_owner END
      RETURNING *`,
     [
       id,
@@ -626,6 +634,7 @@ export async function createPlatformWebsite(pool, payload) {
       normalizeEnvironment(payload.environment, 'prod'),
       normalizeSensitivity(payload.data_sensitivity, 'L2'),
       String(payload.owner || '安全运营').trim(),
+      String(payload.business_owner || '').trim(),
       String(payload.source_type || 'manual').trim(),
     ]
   );
@@ -648,8 +657,9 @@ export async function updatePlatformWebsite(pool, id, payload) {
          environment = $4,
          data_sensitivity = $5,
          owner = $6,
-         tags_json = $7::jsonb
-     WHERE id = $8
+         business_owner = $7,
+         tags_json = $8::jsonb
+     WHERE id = $9
      RETURNING *`,
     [
       String(payload.business_unit ?? cur.business_unit ?? 'Web业务线').trim(),
@@ -658,6 +668,7 @@ export async function updatePlatformWebsite(pool, id, payload) {
       normalizeEnvironment(payload.environment, cur.environment || 'prod'),
       normalizeSensitivity(payload.data_sensitivity, cur.data_sensitivity || 'L2'),
       String(payload.owner ?? cur.owner ?? '安全运营').trim(),
+      String(payload.business_owner ?? cur.business_owner ?? '').trim(),
       JSON.stringify(tags),
       id,
     ]
@@ -1520,13 +1531,14 @@ export async function upsertAssetBusinessProfile(pool, payload) {
   const environment = normalizeEnvironment(payload.environment, 'prod');
   const dataSensitivity = normalizeSensitivity(payload.data_sensitivity, 'L2');
   const owner = String(payload.owner || '运维值班').trim();
+  const businessOwner = String(payload.business_owner || '').trim();
   const hasTags = payload.tags_json !== undefined || payload.tags !== undefined;
   const tags = hasTags ? normalizeTags(payload.tags_json ?? payload.tags) : null;
 
   const { rows } = await pool.query(
     `INSERT INTO asset_business_profiles
-       (asset_key, hostname, ip_address, business_unit, business_system, criticality, environment, data_sensitivity, owner, tags_json, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::jsonb, '[]'::jsonb), NOW())
+       (asset_key, hostname, ip_address, business_unit, business_system, criticality, environment, data_sensitivity, owner, business_owner, tags_json, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::jsonb, '[]'::jsonb), NOW())
      ON CONFLICT (asset_key) DO UPDATE SET
        hostname = COALESCE(NULLIF(EXCLUDED.hostname, ''), asset_business_profiles.hostname),
        ip_address = COALESCE(NULLIF(EXCLUDED.ip_address, ''), asset_business_profiles.ip_address),
@@ -1536,7 +1548,8 @@ export async function upsertAssetBusinessProfile(pool, payload) {
        environment = EXCLUDED.environment,
        data_sensitivity = EXCLUDED.data_sensitivity,
        owner = EXCLUDED.owner,
-       tags_json = CASE WHEN $10::jsonb IS NOT NULL THEN $10::jsonb ELSE COALESCE(asset_business_profiles.tags_json, '[]'::jsonb) END,
+       business_owner = EXCLUDED.business_owner,
+       tags_json = CASE WHEN $11::jsonb IS NOT NULL THEN $11::jsonb ELSE COALESCE(asset_business_profiles.tags_json, '[]'::jsonb) END,
        updated_at = NOW()
      RETURNING *`,
     [
@@ -1549,6 +1562,7 @@ export async function upsertAssetBusinessProfile(pool, payload) {
       environment,
       dataSensitivity,
       owner,
+      businessOwner,
       tags !== null ? JSON.stringify(tags) : null,
     ]
   );

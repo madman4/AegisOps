@@ -663,12 +663,16 @@ export async function initSchema() {
     ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS environment TEXT DEFAULT 'prod';
     ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS data_sensitivity TEXT DEFAULT 'L3';
     ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS tags_json JSONB DEFAULT '[]'::jsonb;
+    ALTER TABLE asset_platform_databases ADD COLUMN IF NOT EXISTS business_owner TEXT DEFAULT '';
 
     ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS business_system TEXT DEFAULT '默认业务系统';
     ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS criticality TEXT DEFAULT 'important';
     ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS environment TEXT DEFAULT 'prod';
     ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS data_sensitivity TEXT DEFAULT 'L2';
     ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS tags_json JSONB DEFAULT '[]'::jsonb;
+    ALTER TABLE asset_platform_websites ADD COLUMN IF NOT EXISTS business_owner TEXT DEFAULT '';
+
+    ALTER TABLE asset_platform_hosts ADD COLUMN IF NOT EXISTS business_owner TEXT DEFAULT '';
 
     CREATE TABLE IF NOT EXISTS asset_business_profiles (
       asset_key TEXT PRIMARY KEY,
@@ -680,10 +684,12 @@ export async function initSchema() {
       environment TEXT NOT NULL DEFAULT 'prod',
       data_sensitivity TEXT NOT NULL DEFAULT 'L2',
       owner TEXT DEFAULT '运维值班',
+      business_owner TEXT DEFAULT '',
       tags_json JSONB DEFAULT '[]'::jsonb,
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
     ALTER TABLE asset_business_profiles ADD COLUMN IF NOT EXISTS tags_json JSONB DEFAULT '[]'::jsonb;
+    ALTER TABLE asset_business_profiles ADD COLUMN IF NOT EXISTS business_owner TEXT DEFAULT '';
 
     CREATE TABLE IF NOT EXISTS attack_surface_findings (
       id TEXT PRIMARY KEY,
@@ -1009,6 +1015,8 @@ export async function initSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_approval_records_status ON approval_records (status, created_at DESC);
+    ALTER TABLE approval_records ADD COLUMN IF NOT EXISTS external_ticket_id TEXT DEFAULT '';
+    ALTER TABLE approval_records ADD COLUMN IF NOT EXISTS external_dispatch_json JSONB DEFAULT '{}'::jsonb;
 
     CREATE TABLE IF NOT EXISTS workflow_action_runs (
       id TEXT PRIMARY KEY,

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -44,6 +44,7 @@ import {
   fetchSoarAssets,
   fetchSoarImApps,
   fetchSoarIncidentDetail,
+  fetchSoarIncidentLoop,
   fetchSoarIncidents,
   fetchSoarOverview,
   fetchSoarPlaybooks,
@@ -55,6 +56,7 @@ import {
   runIncidentPlaybook,
   saveSoarImApp,
   syncIncidentEdrWorkOrders,
+  triggerSoarIncidentLoopStageApi,
   triggerSoarSlaCheck,
   updateSoarIncidentStatus,
   updateSoarWorkOrder,
@@ -65,6 +67,7 @@ import {
   type SoarEdrImpact,
   type SoarImApp,
   type SoarIncidentDetail,
+  type SoarIncidentLoopData,
   type SoarIncidentSummary,
   type SoarLinkedRule,
   type SoarOverview,
@@ -153,25 +156,254 @@ const TIMELINE_CATEGORY_META: Record<string, { label: string; dot: string; badge
   command: { label: '指挥反馈', dot: 'bg-slate-700 ring-slate-200', badge: 'bg-slate-100 text-slate-700' },
 };
 
-const WO_NEXT_ACTIONS: Record<SoarWorkOrder['status'], Array<{ status: SoarWorkOrder['status']; label: string; cls: string }>> = {
-  unclaimed: [
-    { status: 'claimed', label: '认领排查', cls: 'bg-indigo-600 text-white hover:bg-indigo-700' },
-    { status: 'waf_patched', label: 'WAF防护', cls: 'bg-sky-600 text-white hover:bg-sky-700' },
-  ],
-  claimed: [
-    { status: 'waf_patched', label: 'WAF防护', cls: 'bg-sky-600 text-white hover:bg-sky-700' },
-    { status: 'upgraded', label: '已升级修复', cls: 'bg-amber-600 text-white hover:bg-amber-700' },
-  ],
-  waf_patched: [
-    { status: 'upgraded', label: '已升级修复', cls: 'bg-amber-600 text-white hover:bg-amber-700' },
-    { status: 'verified', label: '复测通过', cls: 'bg-emerald-600 text-white hover:bg-emerald-700' },
-  ],
-  upgraded: [
-    { status: 'verified', label: '复测验证闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700' },
-  ],
-  verified: [],
-  exempted: [],
+type ResponseCategory =
+  | 'web_attack'
+  | 'host_system'
+  | 'acl_policy'
+  | 'port_exposure'
+  | 'weak_password'
+  | 'data_security';
+
+interface ResponseCategoryProfile {
+  label: string;
+  badgeCls: string;
+  guidance: string;
+  protectionSubtitle: string;
+  protectionBtnLabel: string;
+  statusLabels: Record<SoarWorkOrder['status'], string>;
+  nextActions: Record<
+    SoarWorkOrder['status'],
+    Array<{ status: SoarWorkOrder['status']; label: string; cls: string; defaultNote: string }>
+  >;
+}
+
+const RESPONSE_PROFILES: Record<ResponseCategory, ResponseCategoryProfile> = {
+  web_attack: {
+    label: 'Web 攻击 / Web 应用漏洞',
+    badgeCls: 'bg-sky-50 text-sky-700 border-sky-200',
+    guidance: '建议流程：认领排查 → 下发 WAF 虚拟补丁拦截 → 应用升级/代码修复 → 复测闭环',
+    protectionSubtitle: 'Web 防护阻断：ModSecurity / 云 WAF 虚拟补丁下发与拦截验证',
+    protectionBtnLabel: '下发WAF防护',
+    statusLabels: {
+      unclaimed: '待认领',
+      claimed: '排查中',
+      waf_patched: 'WAF已防护',
+      upgraded: '已升级修复',
+      verified: '已复测闭环',
+      exempted: '已豁免',
+    },
+    nextActions: {
+      unclaimed: [
+        { status: 'claimed', label: '认领排查', cls: 'bg-indigo-600 text-white hover:bg-indigo-700', defaultNote: '已认领 Web 攻击/漏洞排查' },
+        { status: 'waf_patched', label: 'WAF防护', cls: 'bg-sky-600 text-white hover:bg-sky-700', defaultNote: '已下发 WAF 虚拟补丁规则拦截攻击流量' },
+      ],
+      claimed: [
+        { status: 'waf_patched', label: 'WAF防护', cls: 'bg-sky-600 text-white hover:bg-sky-700', defaultNote: '已下发 WAF 虚拟补丁规则拦截攻击流量' },
+        { status: 'upgraded', label: '补丁升级', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已完成 Web 组件升级或代码修复' },
+      ],
+      waf_patched: [
+        { status: 'upgraded', label: '补丁升级', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已完成 Web 组件升级或代码修复' },
+        { status: 'verified', label: '复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: 'WAF 拦截与 Web 复测通过，闭环' },
+      ],
+      upgraded: [
+        { status: 'verified', label: '复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: 'Web 漏洞修复复测通过，闭环' },
+      ],
+      verified: [],
+      exempted: [],
+    },
+  },
+  host_system: {
+    label: '主机系统 / EDR 漏洞与入侵',
+    badgeCls: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    guidance: '建议流程：认领排查 → EDR 终端检测/隔离 → 系统补丁或 Ansible 修复 → 复测闭环（不适用 WAF）',
+    protectionSubtitle: '终端检测与修复：EDR 进程查杀/主机隔离 · Ansible 软件包补丁修复',
+    protectionBtnLabel: 'EDR检测/修复',
+    statusLabels: {
+      unclaimed: '待认领',
+      claimed: '排查中',
+      waf_patched: 'EDR已检测/隔离',
+      upgraded: '已补丁/EDR修复',
+      verified: '已复测闭环',
+      exempted: '已豁免',
+    },
+    nextActions: {
+      unclaimed: [
+        { status: 'claimed', label: '认领排查', cls: 'bg-indigo-600 text-white hover:bg-indigo-700', defaultNote: '已认领主机系统漏洞/入侵排查' },
+        { status: 'waf_patched', label: 'EDR检测/隔离', cls: 'bg-sky-600 text-white hover:bg-sky-700', defaultNote: '已触发 EDR 全盘检测/主机微隔离' },
+      ],
+      claimed: [
+        { status: 'waf_patched', label: 'EDR检测/隔离', cls: 'bg-sky-600 text-white hover:bg-sky-700', defaultNote: '已触发 EDR 全盘检测/主机微隔离' },
+        { status: 'upgraded', label: '系统修复/打补丁', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已通过系统补丁或 EDR/Ansible 完成主机修复' },
+      ],
+      waf_patched: [
+        { status: 'upgraded', label: '系统修复/打补丁', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已通过系统补丁或 EDR/Ansible 完成主机修复' },
+        { status: 'verified', label: '复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: 'EDR 复扫无风险，主机闭环' },
+      ],
+      upgraded: [
+        { status: 'verified', label: '复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '主机漏洞与基线复测通过，闭环' },
+      ],
+      verified: [],
+      exempted: [],
+    },
+  },
+  acl_policy: {
+    label: '防火墙 ACL 合规治理',
+    badgeCls: 'bg-amber-50 text-amber-800 border-amber-200',
+    guidance: '建议流程：认领核查 → 收敛过粗网段/端口 ACL → 清理冗余/过期/孤儿策略 → 策略复核闭环（仅处置 ACL 本身）',
+    protectionSubtitle: '防火墙策略治理：收敛 Any-to-Any / 宽网段 ACL · 清理过期或孤儿策略',
+    protectionBtnLabel: '收敛ACL策略',
+    statusLabels: {
+      unclaimed: '待核查',
+      claimed: '核查中',
+      waf_patched: '已收敛ACL策略',
+      upgraded: '已下线/清理策略',
+      verified: '策略复核闭环',
+      exempted: '已审批豁免',
+    },
+    nextActions: {
+      unclaimed: [
+        { status: 'claimed', label: '认领核查', cls: 'bg-indigo-600 text-white hover:bg-indigo-700', defaultNote: '已认领防火墙 ACL 合规核查' },
+        { status: 'waf_patched', label: '收敛ACL策略', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已将过粗 ACL 收敛为最小权限源目网段与端口' },
+      ],
+      claimed: [
+        { status: 'waf_patched', label: '收敛ACL策略', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已将过粗 ACL 收敛为最小权限源目网段与端口' },
+        { status: 'upgraded', label: '清理/下线策略', cls: 'bg-slate-700 text-white hover:bg-slate-800', defaultNote: '已清理冗余/过期/下线资产关联的防火墙策略' },
+      ],
+      waf_patched: [
+        { status: 'verified', label: '复核闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '防火墙策略变更已复核生效，闭环' },
+      ],
+      upgraded: [
+        { status: 'verified', label: '复核闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '过期/冗余策略清理完毕并复核通过，闭环' },
+      ],
+      verified: [],
+      exempted: [],
+    },
+  },
+  port_exposure: {
+    label: '高危端口 / 服务暴露',
+    badgeCls: 'bg-orange-50 text-orange-700 border-orange-200',
+    guidance: '建议流程：认领排查 → 防火墙/安全组收敛端口 → 关闭或下架非必要服务 → 端口复测闭环',
+    protectionSubtitle: '边界访问控制：安全组/防火墙封堵高危端口 · 关闭或下架暴露服务',
+    protectionBtnLabel: '收敛暴露端口',
+    statusLabels: {
+      unclaimed: '待认领',
+      claimed: '排查中',
+      waf_patched: '已收敛端口访问',
+      upgraded: '已关闭/下架服务',
+      verified: '端口复测闭环',
+      exempted: '已豁免',
+    },
+    nextActions: {
+      unclaimed: [
+        { status: 'claimed', label: '认领排查', cls: 'bg-indigo-600 text-white hover:bg-indigo-700', defaultNote: '已认领高危端口暴露排查' },
+        { status: 'waf_patched', label: '收敛端口策略', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已通过防火墙/安全组限制该高危端口访问源 IP' },
+      ],
+      claimed: [
+        { status: 'waf_patched', label: '收敛端口策略', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已通过防火墙/安全组限制该高危端口访问源 IP' },
+        { status: 'upgraded', label: '关闭/下架服务', cls: 'bg-rose-600 text-white hover:bg-rose-700', defaultNote: '已关闭非必要端口监听或下架服务' },
+      ],
+      waf_patched: [
+        { status: 'verified', label: '端口复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '端口探测复测不可达，闭环' },
+      ],
+      upgraded: [
+        { status: 'verified', label: '端口复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '服务下架后端口复测已关闭，闭环' },
+      ],
+      verified: [],
+      exempted: [],
+    },
+  },
+  weak_password: {
+    label: '弱口令 / 账号凭证风险',
+    badgeCls: 'bg-rose-50 text-rose-700 border-rose-200',
+    guidance: '建议流程：人工认领 → 修改强口令 / 禁用或下架风险账号 → 复测闭环（直接人工处置，不适用 WAF）',
+    protectionSubtitle: '身份凭证治理：人工强制修改强口令 · 禁用/下架默认或弱口令账号',
+    protectionBtnLabel: '修改口令/禁用',
+    statusLabels: {
+      unclaimed: '待处置',
+      claimed: '处置中',
+      waf_patched: '已修改强口令',
+      upgraded: '已禁用/下架账号',
+      verified: '已复测闭环',
+      exempted: '已豁免',
+    },
+    nextActions: {
+      unclaimed: [
+        { status: 'claimed', label: '认领处置', cls: 'bg-indigo-600 text-white hover:bg-indigo-700', defaultNote: '已认领弱口令/凭证风险人工处置' },
+        { status: 'waf_patched', label: '已修改口令', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已人工重置为高强度随机口令并通知责任人' },
+        { status: 'upgraded', label: '禁用/下架', cls: 'bg-rose-600 text-white hover:bg-rose-700', defaultNote: '已禁用涉事弱口令账号或下架相关服务' },
+      ],
+      claimed: [
+        { status: 'waf_patched', label: '已修改口令', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已人工重置为高强度随机口令' },
+        { status: 'upgraded', label: '禁用/下架', cls: 'bg-rose-600 text-white hover:bg-rose-700', defaultNote: '已禁用涉事弱口令账号或下架相关服务' },
+      ],
+      waf_patched: [
+        { status: 'verified', label: '复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '口令强度复核通过，弱口令风险闭环' },
+      ],
+      upgraded: [
+        { status: 'verified', label: '复测闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '账号禁用/下架已核验生效，闭环' },
+      ],
+      verified: [],
+      exempted: [],
+    },
+  },
+  data_security: {
+    label: '数据安全 / 外泄与权限审计',
+    badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    guidance: '建议流程：认领研判 → 吊销异常访问权限/阻断外传 → 脱敏加密与基线加固 → 审计复核闭环',
+    protectionSubtitle: '数据安全防护：吊销异常会话/账号权限 · 启用列加密与动态脱敏策略',
+    protectionBtnLabel: '阻断并加固',
+    statusLabels: {
+      unclaimed: '待研判',
+      claimed: '研判中',
+      waf_patched: '已阻断/吊销权限',
+      upgraded: '已脱敏/基线加固',
+      verified: '审计复核闭环',
+      exempted: '已豁免',
+    },
+    nextActions: {
+      unclaimed: [
+        { status: 'claimed', label: '认领研判', cls: 'bg-indigo-600 text-white hover:bg-indigo-700', defaultNote: '已认领数据安全风险研判' },
+        { status: 'waf_patched', label: '阻断/吊销权限', cls: 'bg-rose-600 text-white hover:bg-rose-700', defaultNote: '已吊销异常数据访问权限并阻断外传通道' },
+      ],
+      claimed: [
+        { status: 'waf_patched', label: '阻断/吊销权限', cls: 'bg-rose-600 text-white hover:bg-rose-700', defaultNote: '已吊销异常数据访问权限并阻断外传通道' },
+        { status: 'upgraded', label: '脱敏/基线加固', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已完成敏感字段加密脱敏与数据安全基线加固' },
+      ],
+      waf_patched: [
+        { status: 'upgraded', label: '脱敏/基线加固', cls: 'bg-amber-600 text-white hover:bg-amber-700', defaultNote: '已完成敏感字段加密脱敏与数据安全基线加固' },
+        { status: 'verified', label: '审计复核闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '数据访问日志复核无异常，闭环' },
+      ],
+      upgraded: [
+        { status: 'verified', label: '审计复核闭环', cls: 'bg-emerald-600 text-white hover:bg-emerald-700', defaultNote: '数据安全加固验收通过，闭环' },
+      ],
+      verified: [],
+      exempted: [],
+    },
+  },
 };
+
+function classifyResponseCategory(
+  inc?: Pick<SoarIncidentSummary, 'title' | 'trigger_source' | 'cve_id' | 'summary'> | null,
+  wo?: Pick<SoarWorkOrder, 'component' | 'hostname'> | null
+): ResponseCategory {
+  const text = `${inc?.title || ''} ${inc?.summary || ''} ${inc?.trigger_source || ''} ${wo?.component || ''}`.toLowerCase();
+  if (/acl|防火墙策略|过粗策略|冗余策略|过期策略|孤儿策略|any-to-any|security.?group|firewall.?policy/i.test(text)) {
+    return 'acl_policy';
+  }
+  if (/弱口令|weak.?pass|默认口令|空密码|密码泄露|凭证暴露|brute|爆破|暴破|credential/i.test(text)) {
+    return 'weak_password';
+  }
+  if (/端口暴露|高危端口|port.?expos|暴露端口|:\d{2,5}\b|5432|6379|3306|3389|27017/i.test(text) && !/webshell|sql|xss|http|waf/i.test(text)) {
+    return 'port_exposure';
+  }
+  if (/数据安全|外传|外泄|脱敏|分类分级|drop\s+table|高敏数据|data_security|dlp|数据基线/i.test(text)) {
+    return 'data_security';
+  }
+  if (/webshell|sql\s*注|xss|ssrf|csrf|waf|nginx|apache|tomcat|spring|drupal|weblogic|fortiweb|vite|teamcity|axis|roller|http|web\s|api|portal|ingress|struts|fastjson/i.test(text)) {
+    return 'web_attack';
+  }
+  return 'host_system';
+}
 
 type IncidentKind = 'vuln' | 'soc';
 
@@ -241,6 +473,8 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
   const [playbookMode, setPlaybookMode] = useState<'playbooks' | 'itsm'>('playbooks');
   const [warRoomTab, setWarRoomTab] = useState<'workorders' | 'defense' | 'collab'>('workorders');
   const [edrImpact, setEdrImpact] = useState<SoarEdrImpact | null>(null);
+  const [incidentLoop, setIncidentLoop] = useState<SoarIncidentLoopData | null>(null);
+  const [loopBusyStage, setLoopBusyStage] = useState<'discovery' | 'detection' | 'protection' | null>(null);
   const [edrBusy, setEdrBusy] = useState(false);
   const [imApps, setImApps] = useState<SoarImApp[]>([]);
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
@@ -335,6 +569,56 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
       // ignore
     }
   };
+
+  const loadIncidentLoop = useCallback(async (d: SoarIncidentDetail | null) => {
+    if (!d) {
+      setIncidentLoop(null);
+      return;
+    }
+    try {
+      const hostnames = (d.work_orders || []).map((w) => w.hostname).filter(Boolean).join(',');
+      const ips = (d.work_orders || []).map((w) => w.ip_address).filter(Boolean).join(',');
+      const res = await fetchSoarIncidentLoop({
+        incident_id: d.incident.id,
+        cve_id: d.incident.cve_id || '',
+        hostnames,
+        ips,
+      });
+      setIncidentLoop(res);
+    } catch {
+      setIncidentLoop(null);
+    }
+  }, []);
+
+  const handleTriggerLoopStage = async (stage: 'discovery' | 'detection' | 'protection') => {
+    if (!detail) return;
+    setLoopBusyStage(stage);
+    try {
+      const firstWo = detail.work_orders?.[0];
+      const cat = classifyResponseCategory(detail.incident, firstWo);
+      const res = await triggerSoarIncidentLoopStageApi({
+        stage,
+        incident_id: detail.incident.id,
+        cve_id: detail.incident.cve_id || '',
+        category: cat,
+        target_ip: firstWo?.ip_address || '',
+        hostname: firstWo?.hostname || '',
+      });
+      setToast(res.message || '阶段联动执行完成');
+      await loadIncidentLoop(detail);
+      if (selectedId) {
+        await loadDetail(selectedId);
+      }
+    } catch (err: any) {
+      setToast(`阶段联动失败：${err?.message}`);
+    } finally {
+      setLoopBusyStage(null);
+    }
+  };
+
+  useEffect(() => {
+    loadIncidentLoop(detail);
+  }, [detail?.incident.id, detail?.work_orders?.length, loadIncidentLoop]);
 
   const loadPlaybooksAndResponders = async () => {
     try {
@@ -456,18 +740,18 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
         {
           key: 'protection' as RuleCategory,
           step: '03',
-          title: '防护阶段',
-          subtitle: '防护阻断验证：ModSecurity / 云WAF 虚拟补丁 · 阻断生效核验',
+          title: '防护与处置阶段',
+          subtitle: RESPONSE_PROFILES[classifyResponseCategory(detail?.incident)].protectionSubtitle,
           icon: <Shield className="w-4 h-4 text-emerald-600" />,
           headerBg: 'bg-emerald-50/80 border-emerald-200/80',
           titleCls: 'text-emerald-900',
           countCls: 'bg-emerald-100 text-emerald-700',
-          btnLabel: '下发WAF防护',
+          btnLabel: RESPONSE_PROFILES[classifyResponseCategory(detail?.incident)].protectionBtnLabel,
           items: byCat.protection,
         },
       ],
     };
-  }, [detail?.linked_rules]);
+  }, [detail?.linked_rules, detail?.incident]);
 
   const incidentCounts = useMemo(() => {
     let vuln = 0;
@@ -718,6 +1002,9 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
         note: customNote !== undefined ? customNote : wo.note,
         actor_name: actorName,
       });
+      if (selectedWo && selectedWo.id === wo.id && (nextStatus === 'verified' || nextStatus === 'exempted')) {
+        setSelectedWo(null);
+      }
       if (selectedId) {
         await Promise.all([loadListAndOverview(selectedId), loadDetail(selectedId)]);
       }
@@ -1117,9 +1404,22 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                         )}
                       </div>
                       <h3 className="mt-1.5 text-sm font-bold text-slate-900">{detail.incident.title}</h3>
-                      <div className="mt-1 text-[11px] text-slate-500">
-                        负责人：<b>{detail.incident.commander}</b> · 来源：{detail.incident.trigger_source} · SLA截止：
-                        <span className="font-mono ml-1">{formatDateTime(detail.incident.sla_deadline_at)}</span>
+                      <div className="mt-1 text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>负责人：<b>{detail.incident.commander}</b></span>
+                        <span>· 来源：{detail.incident.trigger_source}</span>
+                        <span>· SLA截止：<span className="font-mono">{formatDateTime(detail.incident.sla_deadline_at)}</span></span>
+                        {(() => {
+                          const cat = classifyResponseCategory(detail.incident);
+                          const prof = RESPONSE_PROFILES[cat];
+                          return (
+                            <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${prof.badgeCls}`}>
+                              处置分类：{prof.label}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                        {RESPONSE_PROFILES[classifyResponseCategory(detail.incident)].guidance}
                       </div>
                       {detail.incident.summary && classifyIncidentKind(detail.incident) === 'soc' && (
                         <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-purple-50/70 border border-purple-200/70 text-[11px] text-purple-900">
@@ -1165,8 +1465,8 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                       )}
                     </div>
                   </div>
-                  {/* SOC Rapid Containment Bar */}
-                  {classifyIncidentKind(detail.incident) === 'soc' && (
+                  {/* SOC Rapid Containment Bar (hidden when incident is already closed) */}
+                  {classifyIncidentKind(detail.incident) === 'soc' && detail.incident.status !== 'closed' && (
                     <div className="pt-2.5 border-t border-purple-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-purple-800 flex items-center gap-1">
@@ -1302,7 +1602,7 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    发现·检测·防护 ({ruleStages.total + (edrImpact?.exposures?.length || 0) + (edrImpact?.matched_vulns?.length || 0) + exposedApis.length})
+                    发现·检测·防护 ({ruleStages.total + (incidentLoop ? (incidentLoop.discovery.counts.vulns + incidentLoop.discovery.counts.ports + incidentLoop.discovery.counts.weakPasswords + incidentLoop.discovery.counts.riskyAcls + incidentLoop.discovery.counts.exposedApis + incidentLoop.detection.totalRuleCount + incidentLoop.detection.openAlertCount + incidentLoop.protection.totalRuleCount + incidentLoop.protection.actionRuns.length) : ((edrImpact?.exposures?.length || 0) + (edrImpact?.matched_vulns?.length || 0) + exposedApis.length))})
                   </button>
                   <button
                     type="button"
@@ -1404,27 +1704,33 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                             </td>
                             <td className="py-2.5 px-3 text-slate-600">{wo.component}</td>
                             <td className="py-2.5 px-3">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  wo.status === 'verified' || wo.status === 'exempted'
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : wo.status === 'waf_patched' || wo.status === 'upgraded'
-                                    ? 'bg-sky-50 text-sky-700'
-                                    : wo.overdue
-                                    ? 'bg-rose-50 text-rose-700'
-                                    : 'bg-amber-50 text-amber-700'
-                                }`}
-                              >
-                                {wo.status_label}
-                                {wo.overdue ? ' (超期)' : ''}
-                              </span>
+                              {(() => {
+                                const cat = classifyResponseCategory(detail.incident, wo);
+                                const prof = RESPONSE_PROFILES[cat];
+                                return (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      wo.status === 'verified' || wo.status === 'exempted'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : wo.status === 'waf_patched' || wo.status === 'upgraded'
+                                        ? 'bg-sky-50 text-sky-700'
+                                        : wo.overdue
+                                        ? 'bg-rose-50 text-rose-700'
+                                        : 'bg-amber-50 text-amber-700'
+                                    }`}
+                                  >
+                                    {prof.statusLabels[wo.status] || wo.status_label}
+                                    {wo.overdue && wo.status !== 'verified' && wo.status !== 'exempted' ? ' (超期)' : ''}
+                                  </span>
+                                );
+                              })()}
                             </td>
                             <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
-                              {WO_NEXT_ACTIONS[wo.status].map((act) => (
+                              {RESPONSE_PROFILES[classifyResponseCategory(detail.incident, wo)].nextActions[wo.status].map((act) => (
                                 <button
                                   key={act.status}
                                   disabled={busyMsg === wo.id}
-                                  onClick={() => handleWorkOrderTransition(wo, act.status)}
+                                  onClick={() => handleWorkOrderTransition(wo, act.status, wo.note || act.defaultNote)}
                                   className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${act.cls}`}
                                 >
                                   {act.label}
@@ -1449,30 +1755,52 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                 </div>
                 )}
 
-                {/* Tab 2: 3-Stage Discovery -> Detection -> Protection Loop */}
-                {warRoomTab === 'defense' && (
-                <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+                {/* Tab 2: Real 3-Stage Discovery -> Detection -> Protection Loop */}
+                {warRoomTab === 'defense' && (() => {
+                  const disc = incidentLoop?.discovery;
+                  const det = incidentLoop?.detection;
+                  const prot = incidentLoop?.protection;
+                  const discTotal =
+                    (disc?.counts.vulns || 0) +
+                    (disc?.counts.ports || 0) +
+                    (disc?.counts.weakPasswords || 0) +
+                    (disc?.counts.riskyAcls || 0) +
+                    (disc?.counts.exposedApis || 0) +
+                    (edrImpact?.exposures?.length || 0);
+                  const detTotal = (det?.totalRuleCount || 0) + (det?.openAlertCount || 0);
+                  const protTotal = (prot?.totalRuleCount || 0) + (prot?.actionRuns?.length || 0);
+                  const curCat = classifyResponseCategory(detail.incident, detail.work_orders?.[0]);
+                  const curProf = RESPONSE_PROFILES[curCat];
+                  return (
+                <div className="bg-white rounded-lg border border-slate-200 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-bold text-slate-800 flex items-center gap-1.5">
                       <Bot className="w-4 h-4 text-indigo-600" />
-                      发现 → 检测 → 防护 闭环（暴露面发现 {(edrImpact?.exposures?.length || 0) + (edrImpact?.matched_vulns?.length || 0) + exposedApis.length} · AI规则 {ruleStages.total}）
+                      发现 → 检测 → 防护 实战闭环（暴露面发现 {discTotal} · 检测规则与告警 {detTotal} · 防护策略与处置 {protTotal}）
                     </span>
-                    {detail.incident.cve_id && (
-                      <button
-                        type="button"
-                        onClick={() => onJumpToAiStudio(detail.incident.cve_id!)}
-                        className="text-indigo-600 hover:underline font-semibold cursor-pointer"
-                      >
-                        前往AI工坊批量生成 →
-                      </button>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {incidentLoop?.refreshedAt && (
+                        <span className="font-mono text-[10px] text-slate-400">
+                          实时联动：{new Date(incidentLoop.refreshedAt).toLocaleTimeString('zh-CN')}
+                        </span>
+                      )}
+                      {detail.incident.cve_id && (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToAiStudio(detail.incident.cve_id!)}
+                          className="text-indigo-600 hover:underline font-semibold cursor-pointer"
+                        >
+                          前往规则工坊生成 →
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
                     {ruleStages.stages.map((st) => (
                       <div
                         key={st.key}
-                        className="rounded-xl border border-slate-200/90 overflow-hidden flex flex-col bg-slate-50/40"
+                        className="rounded-lg border border-slate-200 overflow-hidden flex flex-col bg-slate-50/40"
                       >
                         <div className={`px-3.5 py-2.5 border-b ${st.headerBg}`}>
                           <div className="flex items-center justify-between gap-2">
@@ -1483,162 +1811,254 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                             </div>
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-mono ${st.countCls}`}>
                               {st.key === 'discovery'
-                                ? `${st.items.length + (edrImpact?.exposures?.length || 0) + (edrImpact?.matched_vulns?.length || 0) + exposedApis.length} 项`
-                                : `${st.items.length} 条`}
+                                ? `${discTotal + st.items.length} 项`
+                                : st.key === 'detection'
+                                ? `${detTotal + st.items.length} 条`
+                                : `${protTotal + st.items.length} 条`}
                             </span>
                           </div>
                           <div className="text-[10px] text-slate-500 mt-1">{st.subtitle}</div>
                         </div>
 
                         <div className="p-2.5 space-y-2 flex-1">
-                          {/* Stage 01: Exposure Surface Discovery (Vulns / High-Risk Ports / Weak Traffic / Exposed APIs) */}
-                          {st.key === 'discovery' && (() => {
-                            const exps = edrImpact?.exposures || [];
-                            const portCount = exps.filter((e) => String(e.kind || '').toLowerCase().includes('port')).length;
-                            const weakCount = exps.filter((e) =>
-                              /weak|pass|auth|弱口令|弱流量|未授权|http|telnet|ftp|5432|6379|3306|22|3389/i.test(
-                                `${e.kind || ''} ${e.id || ''} ${e.title || ''} ${e.detail || ''}`
-                              )
+                          {/* Stage 01: Real Exposure Surface Discovery */}
+                          {st.key === 'discovery' && (
+                            <div className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[11px] font-bold text-slate-900">
+                                  真实暴露面台账联动{disc?.scoped ? '（已命中本事件资产）' : '（全局活跃暴露）'}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={loopBusyStage === 'discovery'}
+                                  onClick={() => handleTriggerLoopStage('discovery')}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  <RefreshCw className={`w-3 h-3 ${loopBusyStage === 'discovery' ? 'animate-spin' : ''}`} />
+                                  复扫刷新
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1 text-[10px]">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-700 font-semibold">
+                                  漏洞 {(disc?.counts.vulns || 0) + (edrImpact?.matched_vulns?.length || 0)}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                                  高危端口 {disc?.counts.ports || 0}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                                  弱口令 {disc?.counts.weakPasswords || 0}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-700 font-semibold">
+                                  风险ACL {disc?.counts.riskyAcls || 0}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold">
+                                  高敏API {disc?.counts.exposedApis || 0}
+                                </span>
+                              </div>
+                              {(disc?.findings?.length || 0) > 0 || (disc?.exposedApis?.length || 0) > 0 ? (
+                                <div className="space-y-1 max-h-44 overflow-y-auto">
+                                  {(disc?.findings || []).slice(0, 5).map((f) => (
+                                    <div
+                                      key={f.id}
+                                      className="px-2 py-1 rounded bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-1.5 text-[10px]"
+                                    >
+                                      <span className="font-mono text-slate-800 truncate" title={f.title}>
+                                        [{f.category}] {f.asset_name} · {f.title}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold uppercase shrink-0">
+                                        {f.severity}
+                                      </span>
+                                    </div>
+                                  ))}
+                                  {(disc?.exposedApis || []).slice(0, 2).map((api) => (
+                                    <div
+                                      key={api.id}
+                                      className="px-2 py-1 rounded bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-1.5 text-[10px]"
+                                    >
+                                      <span className="font-mono text-slate-800 truncate">API · {api.name}</span>
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold shrink-0">
+                                        {api.sensitivity_level}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="text-[10px] text-slate-400">暂无活跃暴露项，可点击右上角「复扫刷新」同步</div>
+                              )}
+                              {onJumpToEdr && (
+                                <button
+                                  type="button"
+                                  onClick={onJumpToEdr}
+                                  className="text-[10px] text-indigo-600 hover:underline font-semibold cursor-pointer"
+                                >
+                                  前往暴露面管理台账 →
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Stage 02: Real Detection Rules + Real Captured Security Alerts */}
+                          {st.key === 'detection' && (
+                            <div className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[11px] font-bold text-slate-900">
+                                  真实检测规则与入侵告警联动
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={loopBusyStage === 'detection'}
+                                  onClick={() => handleTriggerLoopStage('detection')}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  <Radar className="w-3 h-3" />
+                                  {loopBusyStage === 'detection' ? '归并中...' : '关联检测'}
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1 text-[10px] font-mono">
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
+                                  生效检测规则 {det?.activeRuleCount || 0}/{det?.totalRuleCount || 0}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                                  捕获告警 {det?.openAlertCount || 0} 条
+                                </span>
+                              </div>
+                              {(det?.alerts?.length || 0) > 0 || (det?.rules?.length || 0) > 0 ? (
+                                <div className="space-y-1 max-h-44 overflow-y-auto">
+                                  {(det?.alerts || []).slice(0, 4).map((a) => (
+                                    <div
+                                      key={a.alert_id}
+                                      className="px-2 py-1 rounded bg-rose-50/50 border border-rose-200/70 flex items-center justify-between gap-1.5 text-[10px]"
+                                    >
+                                      <span className="text-slate-800 truncate" title={a.title}>
+                                        [告警] {a.title}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold uppercase shrink-0">
+                                        {a.severity}
+                                      </span>
+                                    </div>
+                                  ))}
+                                  {(det?.rules || []).slice(0, 3).map((r) => (
+                                    <div
+                                      key={r.id}
+                                      className="px-2 py-1 rounded bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-1.5 text-[10px]"
+                                    >
+                                      <span className="font-mono text-slate-700 truncate" title={r.name}>
+                                        [规则] {r.name}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold shrink-0">
+                                        {r.status}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="text-[10px] text-slate-400">暂未匹配到检测规则或入侵告警</div>
+                              )}
+                              {onJumpToAgenticSoc && (
+                                <button
+                                  type="button"
+                                  onClick={onJumpToAgenticSoc}
+                                  className="inline-flex items-center gap-1 text-[10px] text-indigo-600 hover:underline font-semibold cursor-pointer"
+                                >
+                                  前往安全事件与检测中心 →
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Stage 03: Real Protection Rules + Controlled Remediation Runs */}
+                          {st.key === 'protection' && (() => {
+                            const wos = detail.work_orders || [];
+                            const protectedCount = wos.filter((w) =>
+                              ['waf_patched', 'upgraded', 'verified'].includes(w.status)
                             ).length;
-                            const vulnCount = edrImpact?.matched_vulns?.length || 0;
+                            const allProtected = wos.length > 0 && protectedCount === wos.length;
+                            const partialProtected = protectedCount > 0 || (prot?.deployedRuleCount || 0) > 0 || (prot?.succeededRunCount || 0) > 0;
                             return (
-                              <div className="p-2.5 rounded-lg border border-sky-200/80 bg-sky-50/40 space-y-2">
+                              <div className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-2">
                                 <div className="flex items-center justify-between gap-1">
-                                  <span className="text-[11px] font-bold text-sky-900">
-                                    暴露面实测发现（漏洞 · 端口 · 弱流量 · 裸露API）
+                                  <span className="text-[11px] font-bold text-slate-900">
+                                    防护策略与受控处置联动
                                   </span>
-                                  {onJumpToEdr && (
+                                  {detail.incident.status !== 'closed' && (
                                     <button
                                       type="button"
-                                      onClick={onJumpToEdr}
-                                      className="text-[10px] text-indigo-600 hover:underline font-semibold cursor-pointer"
+                                      disabled={loopBusyStage === 'protection'}
+                                      onClick={() => handleTriggerLoopStage('protection')}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
                                     >
-                                      详情 →
+                                      <Shield className="w-3 h-3" />
+                                      {loopBusyStage === 'protection' ? '发起中...' : curProf.protectionBtnLabel}
                                     </button>
                                   )}
                                 </div>
-                                <div className="flex flex-wrap gap-1 text-[10px]">
-                                  <span className="px-1.5 py-0.5 rounded bg-white border border-sky-200 text-slate-700 font-semibold">
-                                    主机漏洞 {vulnCount}
+                                <div className="flex flex-wrap gap-1 text-[10px] font-mono">
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
+                                    生效防护规则 {prot?.deployedRuleCount || 0}/{prot?.totalRuleCount || 0}
                                   </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-white border border-rose-200 text-rose-700 font-semibold">
-                                    高危端口 {portCount}
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-700 font-semibold">
+                                    工单处置 {protectedCount}/{wos.length}
                                   </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-amber-800 font-semibold">
-                                    弱口令/弱流量 {weakCount}
-                                  </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-white border border-purple-200 text-purple-700 font-semibold">
-                                    裸露API接口 {exposedApis.length}
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded font-bold ${
+                                      allProtected
+                                        ? 'bg-emerald-600 text-white'
+                                        : partialProtected
+                                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                    }`}
+                                  >
+                                    {allProtected ? '已闭环' : partialProtected ? '防护中' : '待下发'}
                                   </span>
                                 </div>
-                                {exps.length > 0 || exposedApis.length > 0 ? (
-                                  <div className="space-y-1">
-                                    {exps.slice(0, 3).map((ex, idx) => (
+                                {(prot?.rules?.length || 0) > 0 || (prot?.actionRuns?.length || 0) > 0 ? (
+                                  <div className="space-y-1 max-h-44 overflow-y-auto">
+                                    {(prot?.actionRuns || []).slice(0, 3).map((run) => (
                                       <div
-                                        key={`exp-${idx}`}
-                                        className="px-2 py-1 rounded bg-white border border-slate-200/70 flex items-center justify-between gap-1.5 text-[10px]"
+                                        key={run.id}
+                                        className="px-2 py-1 rounded bg-indigo-50/50 border border-indigo-200/70 flex items-center justify-between gap-1.5 text-[10px]"
                                       >
                                         <span className="font-mono text-slate-800 truncate">
-                                          {ex.hostname || ex.ip} · {ex.id || ex.port || ex.kind}
+                                          [处置] {run.action_name}
                                         </span>
-                                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold uppercase shrink-0">
-                                          {ex.severity || 'high'}
+                                        <span className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 font-bold shrink-0">
+                                          {run.status}
                                         </span>
                                       </div>
                                     ))}
-                                    {exposedApis.slice(0, 2).map((api) => (
+                                    {(prot?.rules || []).slice(0, 4).map((r) => (
                                       <div
-                                        key={api.id}
-                                        className="px-2 py-1 rounded bg-white border border-purple-200/70 flex items-center justify-between gap-1.5 text-[10px]"
+                                        key={r.id}
+                                        className="px-2 py-1 rounded bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-1.5 text-[10px]"
                                       >
-                                        <span className="font-mono text-slate-800 truncate">
-                                          API · {api.name}
+                                        <span className="font-mono text-slate-700 truncate" title={r.name}>
+                                          [{r.product_type.toUpperCase()}] {r.name}
                                         </span>
-                                        <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 font-bold shrink-0">
-                                          {api.sensitivity_level} 未脱敏
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold shrink-0">
+                                          {r.status}
                                         </span>
                                       </div>
                                     ))}
                                   </div>
                                 ) : (
                                   <div className="text-[10px] text-slate-400">
-                                    暂未检出暴露项（点击「暴露面复扫」刷新）
+                                    暂无已关联防护策略或自动化处置记录，可点击右上角「{curProf.protectionBtnLabel}」发起受控审批处置
                                   </div>
                                 )}
                               </div>
                             );
                           })()}
 
-                          {/* Stage 02: IDS / Traffic & Intrusion Behavior Detection */}
-                          {st.key === 'detection' && (
-                            <div className="p-2.5 rounded-lg border border-purple-200/80 bg-purple-50/40 space-y-1.5">
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-bold text-purple-900">
-                                  IDS / 流量与入侵行为检测
-                                </span>
-                                <span className="font-mono text-[10px] font-bold text-purple-700">
-                                  已部署 {st.items.filter((r) => r.linked).length}/{st.items.length}
-                                </span>
-                              </div>
-                              <div className="text-[10px] text-slate-600 leading-relaxed">
-                                通过 Suricata IDS、NDR 流量分析及 Sigma 日志规则，持续检测针对上述暴露面的扫描探测与入侵利用行为。
-                              </div>
-                              {onJumpToAgenticSoc && (
-                                <button
-                                  type="button"
-                                  onClick={onJumpToAgenticSoc}
-                                  className="inline-flex items-center gap-1 text-[10px] text-purple-700 hover:underline font-semibold cursor-pointer"
-                                >
-                                  前往 AgenticSOC 查入侵流量与告警 →
-                                </button>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Stage 03: Protection Verification */}
-                          {st.key === 'protection' && (() => {
-                            const wos = detail.work_orders || [];
-                            const protectedCount = wos.filter((w) =>
-                              ['waf_patched', 'upgraded', 'verified'].includes(w.status)
-                            ).length;
-                            const linkedWafCount = st.items.filter((r) => r.linked).length;
-                            const allProtected = wos.length > 0 && protectedCount === wos.length;
-                            const partialProtected = protectedCount > 0 || linkedWafCount > 0;
-                            return (
-                              <div className="p-2.5 rounded-lg border border-emerald-200/80 bg-emerald-50/40 space-y-1.5">
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="text-[11px] font-bold text-emerald-900">
-                                    攻击行为防护成效核验
-                                  </span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                      allProtected
-                                        ? 'bg-emerald-600 text-white'
-                                        : partialProtected
-                                        ? 'bg-amber-100 text-amber-800'
-                                        : 'bg-rose-100 text-rose-700'
-                                    }`}
-                                  >
-                                    {allProtected ? '已全面防护/修复' : partialProtected ? '部分已防护 · 待补齐' : '待下发阻断防护'}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-slate-600 font-mono">
-                                  工单防护/修复 {protectedCount}/{wos.length} · 已下发 WAF 规则 {linkedWafCount} 条
-                                </div>
-                              </div>
-                            );
-                          })()}
-
                           {st.items.length === 0 ? (
-                            <div className="py-6 px-3 text-center text-[11px] text-slate-400 border border-dashed border-slate-200 rounded-lg bg-white/60">
-                              暂无{st.title}规则
+                            <div className="py-3 px-3 text-center text-[10px] text-slate-400 border border-dashed border-slate-200 rounded-lg bg-white/60">
+                              暂无额外 AI 生成的{st.title}规则
                               {detail.incident.cve_id && (
                                 <button
                                   type="button"
                                   onClick={() => onJumpToAiStudio(detail.incident.cve_id!)}
-                                  className="block mx-auto mt-1.5 text-indigo-600 hover:underline font-semibold cursor-pointer"
+                                  className="ml-1.5 text-indigo-600 hover:underline font-semibold cursor-pointer"
                                 >
-                                  去AI工坊生成 →
+                                  去工坊生成 →
                                 </button>
                               )}
                             </div>
@@ -1690,7 +2110,8 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                     ))}
                   </div>
                 </div>
-                )}
+                  );
+                })()}
 
                 {/* Tab 3: Live SSE Visual Timeline + Real IM Chat Group */}
                 {warRoomTab === 'collab' && (
@@ -1754,20 +2175,27 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                       </ol>
                     </div>
 
-                    <form onSubmit={handleAppendNote} className="pt-3 border-t border-slate-100 flex gap-2">
-                      <input
-                        value={noteInput}
-                        onChange={(e) => setNoteInput(e.target.value)}
-                        placeholder={`以「${actorName}」身份反馈应急进展并实时广播...`}
-                        className="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:border-indigo-500"
-                      />
-                      <button
-                        type="submit"
-                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        提交进展
-                      </button>
-                    </form>
+                    {detail.incident.status === 'closed' ? (
+                      <div className="pt-3 border-t border-slate-100 text-[11px] text-emerald-700 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>当前应急事件已完成处置并结案归档，无需继续填写处置进展。</span>
+                      </div>
+                    ) : (
+                      <form onSubmit={handleAppendNote} className="pt-3 border-t border-slate-100 flex gap-2">
+                        <input
+                          value={noteInput}
+                          onChange={(e) => setNoteInput(e.target.value)}
+                          placeholder={`以「${actorName}」身份反馈应急进展并实时广播...`}
+                          className="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          提交进展
+                        </button>
+                      </form>
+                    )}
                   </div>
 
                   {/* Real IM Incident Chat Group Creation & Member Invite (5 cols) */}
@@ -2353,7 +2781,9 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
               <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
                 <div>
                   <span className="text-slate-400">当前状态：</span>
-                  <b className="text-indigo-700">{selectedWo.status_label}</b>
+                  <b className="text-indigo-700">
+                    {RESPONSE_PROFILES[classifyResponseCategory(detail?.incident, selectedWo)].statusLabels[selectedWo.status] || selectedWo.status_label}
+                  </b>
                 </div>
                 <div>
                   <span className="text-slate-400">资产责任人：</span>
@@ -2385,72 +2815,96 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">处置进展与复测备注</label>
-                <textarea
-                  rows={3}
-                  value={woNoteDraft}
-                  onChange={(e) => setWoNoteDraft(e.target.value)}
-                  placeholder="填写排查结果、补丁版本、WAF规则ID或复测结论..."
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
-                />
-              </div>
+              {(() => {
+                const woCat = classifyResponseCategory(detail?.incident, selectedWo);
+                const woProf = RESPONSE_PROFILES[woCat];
+                const isWoClosed = selectedWo.status === 'verified' || selectedWo.status === 'exempted';
+                const modalStatuses: Array<SoarWorkOrder['status']> =
+                  woCat === 'acl_policy'
+                    ? ['claimed', 'waf_patched', 'upgraded', 'verified', 'exempted']
+                    : ['claimed', 'waf_patched', 'upgraded', 'verified', 'exempted'];
+                return (
+                  <>
+                    {isWoClosed ? (
+                      <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200 text-emerald-800 space-y-1">
+                        <div className="font-bold flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          工单已处置完成（{woProf.statusLabels[selectedWo.status] || selectedWo.status_label}），无需继续填写
+                        </div>
+                        {selectedWo.note && (
+                          <div className="text-[11px] text-slate-700 bg-white/80 rounded px-2.5 py-1.5 border border-emerald-100">
+                            处置记录：{selectedWo.note}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          处置进展与复测备注（{woProf.label}）
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={woNoteDraft}
+                          onChange={(e) => setWoNoteDraft(e.target.value)}
+                          placeholder={woProf.guidance}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <div className="flex flex-wrap gap-1.5">
-                  {(['claimed', 'waf_patched', 'upgraded', 'verified', 'exempted'] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      disabled={busyMsg === selectedWo.id}
-                      onClick={() => handleWorkOrderTransition(selectedWo, st, woNoteDraft)}
-                      className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                        selectedWo.status === st
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
-                      }`}
-                    >
-                      {st === 'claimed'
-                        ? '已认领排查'
-                        : st === 'waf_patched'
-                        ? 'WAF已防护'
-                        : st === 'upgraded'
-                        ? '已升级修复'
-                        : st === 'verified'
-                        ? '复测验证'
-                        : '审批豁免'}
-                    </button>
-                  ))}
-                  {selectedWo.external_sync_status !== 'synced' && selectedWo.external_sync_status !== 'closed_remote' && (
-                    <button
-                      type="button"
-                      disabled={busyMsg === selectedWo.id}
-                      onClick={async () => {
-                        setBusyMsg(selectedWo.id);
-                        try {
-                          const res = await dispatchSoarWorkOrderExternal(selectedWo.id, { actor_name: actorName });
-                          if (selectedId) await loadDetail(selectedId);
-                          setToast(`已推送至外部工单系统：${res.dispatch?.external_ticket_id || 'OK'}`);
-                        } catch (err: any) {
-                          setToast(err?.message || '请先在「应急流程编排 → 工单系统集成」配置外部工单连接器');
-                        } finally {
-                          setBusyMsg(null);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      <Send className="w-3 h-3" /> 推送至外部工单系统
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedWo(null)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                >
-                  关闭
-                </button>
-              </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <div className="flex flex-wrap gap-1.5">
+                        {!isWoClosed &&
+                          modalStatuses.map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              disabled={busyMsg === selectedWo.id}
+                              onClick={() => handleWorkOrderTransition(selectedWo, st, woNoteDraft)}
+                              className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                                selectedWo.status === st
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
+                              }`}
+                            >
+                              {woProf.statusLabels[st]}
+                            </button>
+                          ))}
+                        {!isWoClosed &&
+                          selectedWo.external_sync_status !== 'synced' &&
+                          selectedWo.external_sync_status !== 'closed_remote' && (
+                            <button
+                              type="button"
+                              disabled={busyMsg === selectedWo.id}
+                              onClick={async () => {
+                                setBusyMsg(selectedWo.id);
+                                try {
+                                  const res = await dispatchSoarWorkOrderExternal(selectedWo.id, { actor_name: actorName });
+                                  if (selectedId) await loadDetail(selectedId);
+                                  setToast(`已推送至外部工单系统：${res.dispatch?.external_ticket_id || 'OK'}`);
+                                } catch (err: any) {
+                                  setToast(err?.message || '请先在「应急流程编排 → 工单系统集成」配置外部工单连接器');
+                                } finally {
+                                  setBusyMsg(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              <Send className="w-3 h-3" /> 推送至外部工单系统
+                            </button>
+                          )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWo(null)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                      >
+                        关闭
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

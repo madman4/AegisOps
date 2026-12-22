@@ -2243,6 +2243,7 @@ export interface AssetBusinessProfile {
   environment: AssetEnvironment;
   data_sensitivity: AssetSensitivity;
   owner: string;
+  business_owner?: string;
   tags_json?: string[];
   updated_at?: string;
 }
@@ -2261,6 +2262,7 @@ export interface PlatformHost {
   environment?: AssetEnvironment;
   data_sensitivity?: AssetSensitivity;
   owner: string;
+  business_owner?: string;
   tags_json?: string[];
   source_type: string;
   source_id: string;
@@ -2283,6 +2285,7 @@ export interface PlatformDatabase {
   environment?: AssetEnvironment;
   data_sensitivity?: AssetSensitivity;
   owner: string;
+  business_owner?: string;
   tags_json?: string[];
   source_type: string;
   status: string;
@@ -2311,6 +2314,7 @@ export interface PlatformWebsite {
   environment?: AssetEnvironment;
   data_sensitivity?: AssetSensitivity;
   owner: string;
+  business_owner?: string;
   tags_json?: string[];
   source_type: string;
   status: string;
@@ -3326,6 +3330,15 @@ export interface ApprovalRecordItem {
   params_snapshot_json?: Record<string, any>;
   precheck_result_json?: { passed: boolean; checks: Array<{ check: string; ok: boolean; message: string }> };
   comment: string;
+  external_ticket_id?: string;
+  external_dispatch_json?: {
+    mode?: string;
+    system_name?: string;
+    ok?: boolean;
+    http_status?: number;
+    external_ticket_id?: string;
+    message?: string;
+  };
   expires_at?: string;
   decided_at?: string;
   created_at: string;
@@ -4110,6 +4123,164 @@ export function executeKmsColumnCryptoApi(payload: {
   value: string;
 }): Promise<KmsColumnCryptoResult> {
   return fetchJson('/api/data-security/kms/column-crypto', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+// ================= Controlled Automation: External ITSM Approval + Remediation Executor APIs =================
+export interface ControlledAutomationConfig {
+  approval_integration: {
+    enabled: boolean;
+    system_type: 'itsm_http' | 'feishu_approval' | 'dingtalk_approval' | 'jira' | 'servicenow';
+    system_name: string;
+    create_ticket_url: string;
+    auth_header_name: string;
+    auth_token: string;
+    has_auth_token?: boolean;
+    callback_token: string;
+  };
+  action_executors: Record<
+    string,
+    {
+      enabled: boolean;
+      product_name: string;
+      execute_url: string;
+      rollback_url: string;
+      auth_header_name: string;
+      auth_token: string;
+      has_auth_token?: boolean;
+    }
+  >;
+}
+
+export function fetchControlledAutomationConfig(): Promise<{ config: ControlledAutomationConfig }> {
+  return fetchJson('/api/governance/automation-config');
+}
+
+export function saveControlledAutomationConfigApi(
+  config: Partial<ControlledAutomationConfig>
+): Promise<{ ok: boolean; config: ControlledAutomationConfig }> {
+  return fetchJson('/api/governance/automation-config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  });
+}
+
+export function testControlledEndpointApi(payload: {
+  url: string;
+  auth_header_name?: string;
+  auth_token?: string;
+}): Promise<{ ok: boolean; status: number; latencyMs: number; message: string }> {
+  return fetchJson('/api/governance/automation-config/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+// ================= Real 3-Stage Discovery -> Detection -> Protection Loop =================
+export interface SoarIncidentLoopData {
+  ok: boolean;
+  refreshedAt: string;
+  discovery: {
+    scoped: boolean;
+    counts: { vulns: number; ports: number; weakPasswords: number; riskyAcls: number; exposedApis: number };
+    findings: Array<{
+      id: string;
+      category: string;
+      asset_name: string;
+      asset_ip: string;
+      port?: string;
+      cve_id?: string;
+      title: string;
+      severity: string;
+      status: string;
+      scanner_name?: string;
+    }>;
+    riskyAcls: Array<{ id: string; rule_code: string; name: string; risk_flag?: string; target_scope?: string }>;
+    exposedApis: Array<{ id: string; name: string; engine?: string; sensitivity_level: string }>;
+  };
+  detection: {
+    scoped: boolean;
+    activeRuleCount: number;
+    totalRuleCount: number;
+    openAlertCount: number;
+    rules: Array<{
+      id: string;
+      rule_code: string;
+      product_type: string;
+      name: string;
+      severity: string;
+      status: string;
+      cve_id?: string;
+    }>;
+    alerts: Array<{
+      alert_id: string;
+      title: string;
+      severity: string;
+      asset_name?: string;
+      src_ip?: string;
+      dst_ip?: string;
+      mitre_tactic?: string;
+      status: string;
+      created_at: string;
+    }>;
+  };
+  protection: {
+    scoped: boolean;
+    deployedRuleCount: number;
+    totalRuleCount: number;
+    succeededRunCount: number;
+    pendingApprovalCount: number;
+    rules: Array<{
+      id: string;
+      rule_code: string;
+      product_type: string;
+      name: string;
+      action: string;
+      status: string;
+      cve_id?: string;
+      target_scope?: string;
+    }>;
+    actionRuns: Array<{
+      id: string;
+      approval_id?: string;
+      action_name: string;
+      status: string;
+      approver?: string;
+      error_detail?: string;
+      verification_result_json?: Record<string, any>;
+      created_at: string;
+    }>;
+  };
+}
+
+export function fetchSoarIncidentLoop(params: {
+  incident_id?: string;
+  cve_id?: string;
+  hostnames?: string;
+  ips?: string;
+}): Promise<SoarIncidentLoopData> {
+  const qs = new URLSearchParams();
+  if (params.incident_id) qs.set('incident_id', params.incident_id);
+  if (params.cve_id) qs.set('cve_id', params.cve_id);
+  if (params.hostnames) qs.set('hostnames', params.hostnames);
+  if (params.ips) qs.set('ips', params.ips);
+  return fetchJson(`/api/soar/incident-loop?${qs.toString()}`);
+}
+
+export function triggerSoarIncidentLoopStageApi(payload: {
+  stage: 'discovery' | 'detection' | 'protection';
+  incident_id?: string;
+  cve_id?: string;
+  category?: string;
+  target_ip?: string;
+  hostname?: string;
+}): Promise<{ ok: boolean; stage: string; message: string; result?: any }> {
+  return fetchJson('/api/soar/incident-loop/trigger', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

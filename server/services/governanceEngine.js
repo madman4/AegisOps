@@ -1,4 +1,164 @@
 import crypto from 'node:crypto';
+import { assertSafeOutboundUrl } from './securityGuard.js';
+
+const DEFAULT_CONTROLLED_AUTOMATION_CONFIG = {
+  approval_integration: {
+    enabled: false,
+    system_type: 'itsm_http',
+    system_name: '企业 ITSM 工单审批系统',
+    create_ticket_url: '',
+    auth_header_name: 'Authorization',
+    auth_token: '',
+    callback_token: 'aegisops-approval-callback-secret',
+  },
+  action_executors: {
+    ip_block: {
+      enabled: false,
+      product_name: '边界防火墙 / WAF 封禁接口',
+      execute_url: '',
+      rollback_url: '',
+      auth_header_name: 'Authorization',
+      auth_token: '',
+    },
+    host_isolate: {
+      enabled: false,
+      product_name: '终端 EDR 主机隔离接口',
+      execute_url: '',
+      rollback_url: '',
+      auth_header_name: 'Authorization',
+      auth_token: '',
+    },
+    prod_policy_change: {
+      enabled: false,
+      product_name: '生产安全策略下发网关',
+      execute_url: '',
+      rollback_url: '',
+      auth_header_name: 'Authorization',
+      auth_token: '',
+    },
+    account_disable: {
+      enabled: false,
+      product_name: 'IAM / AD 账号禁用接口',
+      execute_url: '',
+      rollback_url: '',
+      auth_header_name: 'Authorization',
+      auth_token: '',
+    },
+  },
+};
+
+export async function getControlledAutomationConfig(pool, { maskSecrets = true } = {}) {
+  const { rows } = await pool.query(`SELECT value_json FROM platform_settings WHERE key = 'controlled_automation_config'`);
+  const stored = rows[0]?.value_json || {};
+  const merged = {
+    approval_integration: {
+      ...DEFAULT_CONTROLLED_AUTOMATION_CONFIG.approval_integration,
+      ...(stored.approval_integration || {}),
+    },
+    action_executors: {
+      ...DEFAULT_CONTROLLED_AUTOMATION_CONFIG.action_executors,
+      ...(stored.action_executors || {}),
+    },
+  };
+  for (const key of Object.keys(DEFAULT_CONTROLLED_AUTOMATION_CONFIG.action_executors)) {
+    merged.action_executors[key] = {
+      ...DEFAULT_CONTROLLED_AUTOMATION_CONFIG.action_executors[key],
+      ...(stored.action_executors?.[key] || {}),
+    };
+  }
+  if (!maskSecrets) return merged;
+  const masked = JSON.parse(JSON.stringify(merged));
+  masked.approval_integration.has_auth_token = Boolean(masked.approval_integration.auth_token);
+  masked.approval_integration.auth_token = masked.approval_integration.auth_token ? '••••••••' : '';
+  for (const k of Object.keys(masked.action_executors)) {
+    masked.action_executors[k].has_auth_token = Boolean(masked.action_executors[k].auth_token);
+    masked.action_executors[k].auth_token = masked.action_executors[k].auth_token ? '••••••••' : '';
+  }
+  return masked;
+}
+
+export async function saveControlledAutomationConfig(pool, body = {}) {
+  const cur = await getControlledAutomationConfig(pool, { maskSecrets: false });
+  const nextApr = { ...cur.approval_integration, ...(body.approval_integration || {}) };
+  if (nextApr.auth_token === '••••••••') nextApr.auth_token = cur.approval_integration.auth_token;
+  delete nextApr.has_auth_token;
+
+  const nextExec = { ...cur.action_executors };
+  if (body.action_executors && typeof body.action_executors === 'object') {
+    for (const [k, v] of Object.entries(body.action_executors)) {
+      if (!v || typeof v !== 'object') continue;
+      const prev = cur.action_executors[k] || {};
+      const mergedItem = { ...prev, ...v };
+      if (mergedItem.auth_token === '••••••••') mergedItem.auth_token = prev.auth_token || '';
+      delete mergedItem.has_auth_token;
+      nextExec[k] = mergedItem;
+    }
+  }
+  const finalCfg = { approval_integration: nextApr, action_executors: nextExec };
+  await pool.query(
+    `INSERT INTO platform_settings (key, value_json, updated_at)
+     VALUES ('controlled_automation_config', $1::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+    [JSON.stringify(finalCfg)]
+  );
+  return getControlledAutomationConfig(pool, { maskSecrets: true });
+}
+
+export async function testControlledEndpoint(url, authHeaderName = 'Authorization', authToken = '') {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) throw new Error('接口 URL 不能为空');
+  await assertSafeOutboundUrl(cleanUrl, { allowPrivate: true });
+  const headers = { 'Content-Type': 'application/json' };
+  if (authToken && authToken !== '••••••••') headers[authHeaderName || 'Authorization'] = authToken;
+  const started = Date.now();
+  try {
+    const res = await fetch(cleanUrl, { method: 'HEAD', headers, signal: AbortSignal.timeout(6000) }).catch(() =>
+      fetch(cleanUrl, { method: 'GET', headers, signal: AbortSignal.timeout(6000) })
+    );
+    return {
+      ok: res.status >= 200 && res.status < 500,
+      status: res.status,
+      latencyMs: Date.now() - started,
+      message: `接口可达（HTTP ${res.status}，耗时 ${Date.now() - started}ms）`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      latencyMs: Date.now() - started,
+      message: `连接失败：${err?.cause?.code || err?.message || '网络不可达'}`,
+    };
+  }
+}
+
+async function callConfiguredExternalApi(url, authHeaderName, authToken, payload) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) return { skipped: true };
+  await assertSafeOutboundUrl(cleanUrl, { allowPrivate: true });
+  const headers = { 'Content-Type': 'application/json', 'User-Agent': 'AegisOps-SOAR/1.0' };
+  if (authToken) headers[authHeaderName || 'Authorization'] = authToken;
+  const started = Date.now();
+  const res = await fetch(cleanUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10000),
+  });
+  const text = await res.text().catch(() => '');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = text.slice(0, 300);
+  }
+  return {
+    skipped: false,
+    ok: res.ok,
+    status: res.status,
+    latencyMs: Date.now() - started,
+    response: parsed,
+  };
+}
 
 export const HIGH_RISK_ACTIONS = new Set([
   'host_isolate',
@@ -333,11 +493,72 @@ export async function requestWorkflowAction(pool, payload = {}, actor = 'admin')
   if (isHighRisk) {
     const approvalId = `apr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+    const autoCfg = await getControlledAutomationConfig(pool, { maskSecrets: false });
+    const aprInt = autoCfg.approval_integration || {};
+    let externalTicketId = '';
+    let externalDispatch = { mode: 'local_only', message: '未启用外部工单审批流，走平台内审批' };
+
+    if (aprInt.enabled && aprInt.create_ticket_url) {
+      try {
+        const callRes = await callConfiguredExternalApi(
+          aprInt.create_ticket_url,
+          aprInt.auth_header_name,
+          aprInt.auth_token,
+          {
+            approval_id: approvalId,
+            run_id: runId,
+            action_name: actionName,
+            action_label: ACTION_LABELS[actionName] || actionName,
+            risk_level: 'high',
+            requester: actor,
+            risk_id: payload.risk_id || '',
+            incident_id: payload.incident_id || '',
+            params,
+            precheck,
+            callback_path: `/api/approvals/${approvalId}/callback`,
+          }
+        );
+        externalTicketId = String(
+          callRes.response?.ticket_id || callRes.response?.id || callRes.response?.key || callRes.response?.data?.ticket_id || ''
+        );
+        externalDispatch = {
+          mode: 'external_itsm',
+          system_type: aprInt.system_type,
+          system_name: aprInt.system_name,
+          ok: callRes.ok,
+          http_status: callRes.status,
+          latency_ms: callRes.latencyMs,
+          external_ticket_id: externalTicketId,
+          message: callRes.ok
+            ? `已推送至 ${aprInt.system_name}（HTTP ${callRes.status}${externalTicketId ? ` · 单号 ${externalTicketId}` : ''}）`
+            : `推送 ${aprInt.system_name} 失败（HTTP ${callRes.status}）`,
+        };
+      } catch (err) {
+        externalDispatch = {
+          mode: 'external_itsm',
+          system_type: aprInt.system_type,
+          system_name: aprInt.system_name,
+          ok: false,
+          message: `推送 ${aprInt.system_name} 异常：${err?.message || '网络错误'}`,
+        };
+      }
+    }
+
     const { rows: aprRows } = await pool.query(
       `INSERT INTO approval_records
-         (id, target_type, target_id, action_name, action_risk_level, requester, status, params_snapshot_json, precheck_result_json, expires_at)
-       VALUES ($1,'playbook_action',$2,$3,'high',$4,'pending',$5::jsonb,$6::jsonb,$7) RETURNING *`,
-      [approvalId, runId, actionName, actor, JSON.stringify({ ...params, risk_id: payload.risk_id || '', incident_id: payload.incident_id || '' }), JSON.stringify(precheck), expiresAt]
+         (id, target_type, target_id, action_name, action_risk_level, requester, status, params_snapshot_json, precheck_result_json, external_ticket_id, external_dispatch_json, expires_at)
+       VALUES ($1,'playbook_action',$2,$3,'high',$4,'pending',$5::jsonb,$6::jsonb,$7,$8::jsonb,$9) RETURNING *`,
+      [
+        approvalId,
+        runId,
+        actionName,
+        actor,
+        JSON.stringify({ ...params, risk_id: payload.risk_id || '', incident_id: payload.incident_id || '' }),
+        JSON.stringify(precheck),
+        externalTicketId,
+        JSON.stringify(externalDispatch),
+        expiresAt,
+      ]
     );
     const { rows: runRows } = await pool.query(
       `INSERT INTO workflow_action_runs
@@ -428,12 +649,63 @@ export async function decideApproval(pool, approvalId, { decision, comment = '' 
 
   let updatedRun = null;
   if (decision === 'approved') {
+    const autoCfg = await getControlledAutomationConfig(pool, { maskSecrets: false });
+    const execCfg = autoCfg.action_executors?.[apr.action_name];
+    let execStatus = 'succeeded';
+    let execError = '';
+    let verificationPayload = {
+      verified: true,
+      verified_at: new Date().toISOString(),
+      rollback_ready: true,
+      mode: 'local_controlled',
+      note: '审批通过（未配置外部处置执行接口，已执行本地受控记录）',
+    };
+
+    if (execCfg?.enabled && execCfg?.execute_url) {
+      try {
+        const callRes = await callConfiguredExternalApi(execCfg.execute_url, execCfg.auth_header_name, execCfg.auth_token, {
+          approval_id: approvalId,
+          action_name: apr.action_name,
+          approver,
+          comment,
+          params: apr.params_snapshot_json || {},
+        });
+        if (callRes.ok) {
+          verificationPayload = {
+            verified: true,
+            verified_at: new Date().toISOString(),
+            rollback_ready: Boolean(execCfg.rollback_url),
+            mode: 'external_executor',
+            product_name: execCfg.product_name,
+            http_status: callRes.status,
+            latency_ms: callRes.latencyMs,
+            note: `已调用 ${execCfg.product_name} 执行成功（HTTP ${callRes.status}，${callRes.latencyMs}ms）`,
+            response: callRes.response,
+          };
+        } else {
+          execStatus = 'failed';
+          execError = `调用 ${execCfg.product_name} 处置接口失败（HTTP ${callRes.status}）`;
+          verificationPayload = {
+            verified: false,
+            mode: 'external_executor',
+            product_name: execCfg.product_name,
+            http_status: callRes.status,
+            response: callRes.response,
+          };
+        }
+      } catch (err) {
+        execStatus = 'failed';
+        execError = `调用 ${execCfg.product_name} 处置接口异常：${err?.message || '网络不可达'}`;
+        verificationPayload = { verified: false, mode: 'external_executor', error: execError };
+      }
+    }
+
     const { rows: runRows } = await pool.query(
       `UPDATE workflow_action_runs
-       SET status = 'succeeded', approver = $1, started_at = NOW(), finished_at = NOW(),
-           verification_result_json = $2::jsonb
-       WHERE approval_id = $3 RETURNING *`,
-      [approver, JSON.stringify({ verified: true, verified_at: new Date().toISOString(), rollback_ready: true }), approvalId]
+       SET status = $1, approver = $2, started_at = NOW(), finished_at = NOW(),
+           error_detail = $3, verification_result_json = $4::jsonb
+       WHERE approval_id = $5 RETURNING *`,
+      [execStatus, approver, execError, JSON.stringify(verificationPayload), approvalId]
     );
     updatedRun = runRows[0] || null;
   } else {
@@ -467,13 +739,53 @@ export async function rollbackWorkflowRun(pool, runId, actor = 'admin', reason =
     err.status = 409;
     throw err;
   }
+  const autoCfg = await getControlledAutomationConfig(pool, { maskSecrets: false });
+  const execCfg = autoCfg.action_executors?.[run.action_name];
+  let rollbackDispatch = { mode: 'local_controlled', note: '已记录本地受控回滚' };
+  if (execCfg?.enabled && execCfg?.rollback_url) {
+    try {
+      const callRes = await callConfiguredExternalApi(execCfg.rollback_url, execCfg.auth_header_name, execCfg.auth_token, {
+        run_id: runId,
+        action_name: run.action_name,
+        actor,
+        reason: reason || '人工触发安全回滚',
+        params: run.input_params_json || {},
+      });
+      rollbackDispatch = {
+        mode: 'external_rollback',
+        product_name: execCfg.product_name,
+        ok: callRes.ok,
+        http_status: callRes.status,
+        latency_ms: callRes.latencyMs,
+        note: callRes.ok
+          ? `已调用 ${execCfg.product_name} 回滚接口成功（HTTP ${callRes.status}）`
+          : `调用 ${execCfg.product_name} 回滚接口失败（HTTP ${callRes.status}）`,
+      };
+    } catch (err) {
+      rollbackDispatch = {
+        mode: 'external_rollback',
+        product_name: execCfg.product_name,
+        ok: false,
+        note: `调用回滚接口异常：${err?.message || '网络不可达'}`,
+      };
+    }
+  }
+
   const { rows: updated } = await pool.query(
     `UPDATE workflow_action_runs
      SET status = 'rolled_back',
          verification_result_json = verification_result_json || $1::jsonb,
          finished_at = NOW()
      WHERE id = $2 RETURNING *`,
-    [JSON.stringify({ rolled_back_by: actor, rolled_back_at: new Date().toISOString(), rollback_reason: reason || '人工触发安全回滚' }), runId]
+    [
+      JSON.stringify({
+        rolled_back_by: actor,
+        rolled_back_at: new Date().toISOString(),
+        rollback_reason: reason || '人工触发安全回滚',
+        rollback_dispatch: rollbackDispatch,
+      }),
+      runId,
+    ]
   );
   await recordPlatformAudit(pool, {
     actor,

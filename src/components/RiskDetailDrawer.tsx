@@ -4,17 +4,22 @@ import {
   Clock,
   Info,
   RotateCcw,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import {
   decideApprovalApi,
+  fetchControlledAutomationConfig,
   fetchUnifiedRiskDetail,
   requestWorkflowActionApi,
   rollbackWorkflowRunApi,
+  saveControlledAutomationConfigApi,
+  testControlledEndpointApi,
   updateUnifiedRiskStatus,
   type ApprovalRecordItem,
+  type ControlledAutomationConfig,
   type PlatformAuditLogItem,
   type ScoringModelSpec,
   type UnifiedAssetItem,
@@ -62,6 +67,17 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
   const [verifySummary, setVerifySummary] = useState('');
   const [exceptionReason, setExceptionReason] = useState('');
   const [exceptionDate, setExceptionDate] = useState('');
+  const [showAutoConfig, setShowAutoConfig] = useState(false);
+  const [autoConfig, setAutoConfig] = useState<ControlledAutomationConfig | null>(null);
+
+  const loadAutoConfig = useCallback(async () => {
+    try {
+      const res = await fetchControlledAutomationConfig();
+      setAutoConfig(res.config);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadDetail = useCallback(async () => {
     if (!riskId) return;
@@ -85,8 +101,37 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
     setNotice(null);
     setVerifySummary('');
     setExceptionReason('');
-    if (riskId) loadDetail();
-  }, [riskId, loadDetail]);
+    if (riskId) {
+      loadDetail();
+      loadAutoConfig();
+    }
+  }, [riskId, loadDetail, loadAutoConfig]);
+
+  const handleSaveAutoConfig = async () => {
+    if (!autoConfig) return;
+    setBusy(true);
+    try {
+      const res = await saveControlledAutomationConfigApi(autoConfig);
+      setAutoConfig(res.config);
+      setNotice('工单审批流与自动化处置接口配置已保存生效');
+    } catch (e: any) {
+      setNotice(`保存接口配置失败：${e?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestAutoUrl = async (url: string, authHeaderName?: string, authToken?: string) => {
+    setBusy(true);
+    try {
+      const res = await testControlledEndpointApi({ url, auth_header_name: authHeaderName, auth_token: authToken });
+      setNotice(`接口探测结果：${res.message}`);
+    } catch (e: any) {
+      setNotice(`探测失败：${e?.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   if (!riskId) return null;
 
@@ -361,12 +406,228 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
               </div>
 
               {/* Controlled High-Risk Action & Approval Gate */}
-              <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-slate-900 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-amber-600" /> 受控自动化处置（高风险动作须审批 + 预检 + 可回滚）
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAutoConfig((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5 text-indigo-600" />
+                    {showAutoConfig ? '收起接口配置' : '工单审批流与处置接口配置'}
+                  </button>
                 </div>
+
+                {/* Status Summary of External ITSM + Executors */}
+                {autoConfig && !showAutoConfig && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                    <span className="px-2 py-0.5 rounded bg-white border border-slate-200">
+                      审批流：{autoConfig.approval_integration.enabled && autoConfig.approval_integration.create_ticket_url
+                        ? `已对接 ${autoConfig.approval_integration.system_name}`
+                        : '平台内审批（可配置对接 ITSM/飞书/钉钉/Jira）'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-white border border-slate-200">
+                      外部处置接口：{Object.values(autoConfig.action_executors || {}).filter((e) => e.enabled && e.execute_url).length} / 4 已启用
+                    </span>
+                  </div>
+                )}
+
+                {/* Inline External ITSM Approval + Action Executor Configuration Panel */}
+                {showAutoConfig && autoConfig && (
+                  <div className="bg-white rounded-lg border border-slate-200 p-3 space-y-3 text-[11px]">
+                    <div className="space-y-2 pb-2.5 border-b border-slate-100">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-900">1. 外部工单系统审批流对接（高风险动作自动发起审批单 + 回调放行）</span>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={autoConfig.approval_integration.enabled}
+                            onChange={(e) =>
+                              setAutoConfig((prev) =>
+                                prev ? { ...prev, approval_integration: { ...prev.approval_integration, enabled: e.target.checked } } : prev
+                              )
+                            }
+                          />
+                          启用外部审批流
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <select
+                          value={autoConfig.approval_integration.system_type}
+                          onChange={(e) =>
+                            setAutoConfig((prev) =>
+                              prev
+                                ? { ...prev, approval_integration: { ...prev.approval_integration, system_type: e.target.value as any } }
+                                : prev
+                            )
+                          }
+                          className="px-2 py-1.5 border border-slate-200 rounded bg-white"
+                        >
+                          <option value="itsm_http">自建 ITSM HTTP 接口</option>
+                          <option value="feishu_approval">飞书审批</option>
+                          <option value="dingtalk_approval">钉钉审批</option>
+                          <option value="jira">Jira Service Management</option>
+                          <option value="servicenow">ServiceNow</option>
+                        </select>
+                        <input
+                          value={autoConfig.approval_integration.system_name}
+                          onChange={(e) =>
+                            setAutoConfig((prev) =>
+                              prev ? { ...prev, approval_integration: { ...prev.approval_integration, system_name: e.target.value } } : prev
+                            )
+                          }
+                          placeholder="工单系统名称"
+                          className="px-2 py-1.5 border border-slate-200 rounded"
+                        />
+                        <input
+                          value={autoConfig.approval_integration.callback_token}
+                          onChange={(e) =>
+                            setAutoConfig((prev) =>
+                              prev ? { ...prev, approval_integration: { ...prev.approval_integration, callback_token: e.target.value } } : prev
+                            )
+                          }
+                          placeholder="审批回调鉴权 X-Callback-Token"
+                          className="px-2 py-1.5 border border-slate-200 rounded font-mono"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          value={autoConfig.approval_integration.create_ticket_url}
+                          onChange={(e) =>
+                            setAutoConfig((prev) =>
+                              prev
+                                ? { ...prev, approval_integration: { ...prev.approval_integration, create_ticket_url: e.target.value } }
+                                : prev
+                            )
+                          }
+                          placeholder="发起审批单 POST URL，例如 https://itsm.corp.local/api/v1/approvals"
+                          className="flex-1 min-w-[220px] px-2 py-1.5 border border-slate-200 rounded font-mono"
+                        />
+                        <input
+                          type="password"
+                          value={autoConfig.approval_integration.auth_token}
+                          onChange={(e) =>
+                            setAutoConfig((prev) =>
+                              prev ? { ...prev, approval_integration: { ...prev.approval_integration, auth_token: e.target.value } } : prev
+                            )
+                          }
+                          placeholder="Authorization Token（可选）"
+                          className="w-44 px-2 py-1.5 border border-slate-200 rounded font-mono"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || !autoConfig.approval_integration.create_ticket_url}
+                          onClick={() =>
+                            handleTestAutoUrl(
+                              autoConfig.approval_integration.create_ticket_url,
+                              autoConfig.approval_integration.auth_header_name,
+                              autoConfig.approval_integration.auth_token
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          测试连通
+                        </button>
+                      </div>
+                      <div className="text-[10px] text-slate-500 font-mono bg-slate-50 px-2 py-1 rounded border border-slate-200/70">
+                        审批结果回调接口：POST /api/approvals/:approvalId/callback（Header: X-Callback-Token，Body: &#123;"decision":"approved"|"rejected","approver":"zhangsan","comment":"..."&#125;）
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="font-bold text-slate-900">2. 高风险处置与回滚执行接口（审批通过后自动调用，回滚时自动触发回滚接口）</div>
+                      {Object.entries(autoConfig.action_executors || {}).map(([actKey, execItem]) => (
+                        <div key={actKey} className="p-2 rounded border border-slate-200 bg-slate-50/50 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-800">
+                              {execItem.product_name} <code className="text-slate-400 font-mono">({actKey})</code>
+                            </span>
+                            <label className="inline-flex items-center gap-1 cursor-pointer text-slate-700 font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={execItem.enabled}
+                                onChange={(e) =>
+                                  setAutoConfig((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          action_executors: {
+                                            ...prev.action_executors,
+                                            [actKey]: { ...execItem, enabled: e.target.checked },
+                                          },
+                                        }
+                                      : prev
+                                  )
+                                }
+                              />
+                              启用
+                            </label>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <input
+                              value={execItem.execute_url}
+                              onChange={(e) =>
+                                setAutoConfig((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        action_executors: {
+                                          ...prev.action_executors,
+                                          [actKey]: { ...execItem, execute_url: e.target.value },
+                                        },
+                                      }
+                                    : prev
+                                )
+                              }
+                              placeholder="执行接口 POST URL（审批通过后调用）"
+                              className="px-2 py-1 border border-slate-200 rounded bg-white font-mono"
+                            />
+                            <input
+                              value={execItem.rollback_url}
+                              onChange={(e) =>
+                                setAutoConfig((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        action_executors: {
+                                          ...prev.action_executors,
+                                          [actKey]: { ...execItem, rollback_url: e.target.value },
+                                        },
+                                      }
+                                    : prev
+                                )
+                              }
+                              placeholder="回滚接口 POST URL（一键回滚时调用）"
+                              className="px-2 py-1 border border-slate-200 rounded bg-white font-mono"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAutoConfig(false)}
+                        className="px-3 py-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleSaveAutoConfig}
+                        className="px-3.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        保存接口配置
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -392,6 +653,14 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
                   >
                     申请生产防护策略下发
                   </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleRequestHighRiskAction('account_disable')}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    申请高危账号禁用
+                  </button>
                 </div>
 
                 {approvals.length > 0 && (
@@ -399,12 +668,19 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
                     <div className="text-[11px] font-semibold text-slate-600">关联审批单 ({approvals.length})</div>
                     {approvals.map((apr) => (
                       <div key={apr.id} className="bg-white rounded-lg border border-slate-200 p-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="font-bold text-slate-900">
-                            {apr.action_name} · <span className="font-mono text-indigo-700">{apr.status}</span>
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
+                            <span>{apr.action_name}</span>
+                            <span className="font-mono text-indigo-700">{apr.status}</span>
+                            {apr.external_ticket_id && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[10px]">
+                                ITSM单号: {apr.external_ticket_id}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] text-slate-500">
                             申请人: {apr.requester} {apr.approver ? `· 审批人: ${apr.approver}` : ''}
+                            {apr.external_dispatch_json?.message ? ` · ${apr.external_dispatch_json.message}` : ''}
                           </div>
                         </div>
                         {apr.status === 'pending' && (
@@ -437,8 +713,16 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
                     <div className="text-[11px] font-semibold text-slate-600">自动化执行与回滚记录 ({actionRuns.length})</div>
                     {actionRuns.map((run) => (
                       <div key={run.id} className="bg-white rounded-lg border border-slate-200 p-2.5 flex items-center justify-between gap-2">
-                        <div>
+                        <div className="space-y-0.5">
                           <div className="font-mono font-bold text-slate-800">{run.action_name} → {run.status}</div>
+                          {run.verification_result_json?.note && (
+                            <div className="text-[10px] text-slate-500">{String(run.verification_result_json.note)}</div>
+                          )}
+                          {run.verification_result_json?.rollback_dispatch?.note && (
+                            <div className="text-[10px] text-amber-700">
+                              回滚：{String(run.verification_result_json.rollback_dispatch.note)}
+                            </div>
+                          )}
                           {run.error_detail && <div className="text-[10px] text-rose-600">{run.error_detail}</div>}
                         </div>
                         {run.status === 'succeeded' && (

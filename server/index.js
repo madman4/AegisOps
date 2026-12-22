@@ -114,6 +114,7 @@ import {
   decideApproval,
   getAlertWorkbench,
   getAttackCoverageMatrix,
+  getControlledAutomationConfig,
   getOpsMetrics,
   getUnifiedInboxTodos,
   ingestUnifiedAlert,
@@ -123,7 +124,9 @@ import {
   recordPlatformAudit,
   requestWorkflowAction,
   rollbackWorkflowRun,
+  saveControlledAutomationConfig,
   syncUnifiedAlerts,
+  testControlledEndpoint,
   triageUnifiedAlert,
   verifyAlertAttackStopped,
 } from './services/governanceEngine.js';
@@ -3699,6 +3702,244 @@ app.post('/api/approvals/:id/decision', requireAdminAuth, async (req, res, next)
     const result = await decideApproval(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
     if (!result) return res.status(404).json({ error: '未找到指定审批单' });
     res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// External ITSM Approval Callback Webhook (authenticated via X-Callback-Token)
+app.post('/api/approvals/:id/callback', async (req, res, next) => {
+  try {
+    const cfg = await getControlledAutomationConfig(pool, { maskSecrets: false });
+    const expectedToken = String(cfg.approval_integration?.callback_token || '').trim();
+    const providedToken = String(req.headers['x-callback-token'] || req.body?.callback_token || '').trim();
+    if (expectedToken && providedToken !== expectedToken) {
+      return res.status(403).json({ error: 'Invalid X-Callback-Token' });
+    }
+    const approver = String(req.body?.approver || 'itsm_callback').trim();
+    const decision = String(req.body?.decision || '').trim();
+    const comment = String(req.body?.comment || '外部工单系统审批回调').trim();
+    const result = await decideApproval(pool, req.params.id, { decision, comment }, approver);
+    if (!result) return res.status(404).json({ error: '未找到指定审批单' });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/governance/automation-config', async (_req, res, next) => {
+  try {
+    res.json({ config: await getControlledAutomationConfig(pool, { maskSecrets: true }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/governance/automation-config', requireAdminAuth, async (req, res, next) => {
+  try {
+    const config = await saveControlledAutomationConfig(pool, req.body || {});
+    res.json({ ok: true, config });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/governance/automation-config/test', requireAdminAuth, async (req, res, next) => {
+  try {
+    const { url, auth_header_name, auth_token } = req.body || {};
+    res.json(await testControlledEndpoint(url, auth_header_name, auth_token));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ================= Real 3-Stage Discovery -> Detection -> Protection Loop API =================
+app.get('/api/soar/incident-loop', async (req, res, next) => {
+  try {
+    const incidentId = String(req.query.incident_id || '').trim();
+    const cveId = String(req.query.cve_id || '').trim().toUpperCase();
+    const hostnames = String(req.query.hostnames || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s && s !== 'secops-triage-scope');
+    const ips = String(req.query.ips || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && s !== '0.0.0.0' && !s.includes('全网'));
+
+    const [findingsRes, apiRes, alertsRes, rulesRes, runsRes] = await Promise.all([
+      pool.query(
+        `SELECT id, category, asset_name, asset_ip, port, service_name, cve_id, title, severity, status, scanner_name, created_at
+         FROM attack_surface_findings
+         ORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, created_at DESC
+         LIMIT 200`
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT id, name, engine, sensitivity_level, category, record_count
+         FROM dsc_data_assets
+         WHERE asset_type = 'api_endpoint' AND sensitivity_level IN ('L3', 'L4')
+         ORDER BY sensitivity_level DESC LIMIT 20`
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT alert_id, title, severity, asset_name, src_ip, dst_ip, cve_id, mitre_tactic, mitre_technique, triage_status AS status, last_seen_at AS created_at
+         FROM unified_alerts
+         ORDER BY last_seen_at DESC LIMIT 80`
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT id, rule_code, product_type, rule_class, name, action, severity, status, cve_id, target_scope, last_dispatched_at, last_dispatch_status, risk_level AS risk_flag
+         FROM defense_rules
+         ORDER BY updated_at DESC LIMIT 120`
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT id, approval_id, incident_id, risk_id, action_name, action_risk_level, executor, approver, status, error_detail, verification_result_json, created_at
+         FROM workflow_action_runs
+         ORDER BY created_at DESC LIMIT 30`
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const matchesScope = (itemCve, itemHost, itemIp) => {
+      if (cveId && itemCve && String(itemCve).toUpperCase() === cveId) return true;
+      if (hostnames.length && itemHost && hostnames.some((h) => String(itemHost).toLowerCase().includes(h))) return true;
+      if (ips.length && itemIp && ips.some((ip) => String(itemIp).includes(ip))) return true;
+      return false;
+    };
+
+    // Stage 01: Discovery (Real Exposure Findings + Risky ACL + Sensitive Exposed APIs)
+    const allFindings = findingsRes.rows || [];
+    const scopedFindings = allFindings.filter((f) => matchesScope(f.cve_id, f.asset_name, f.asset_ip));
+    const activeFindings = scopedFindings.length > 0 ? scopedFindings : allFindings.filter((f) => f.status === 'open').slice(0, 12);
+    const riskyAcls = (rulesRes.rows || []).filter((r) => r.product_type === 'firewall' && r.risk_flag && r.risk_flag !== 'none');
+
+    const discovery = {
+      scoped: scopedFindings.length > 0,
+      counts: {
+        vulns: activeFindings.filter((f) => f.category === 'vuln' || f.category === 'code_audit').length,
+        ports: activeFindings.filter((f) => f.category === 'port').length,
+        weakPasswords: activeFindings.filter((f) => f.category === 'weak_pass').length,
+        riskyAcls: riskyAcls.length,
+        exposedApis: (apiRes.rows || []).length,
+      },
+      findings: activeFindings.slice(0, 8),
+      riskyAcls: riskyAcls.slice(0, 5),
+      exposedApis: (apiRes.rows || []).slice(0, 5),
+    };
+
+    // Stage 02: Detection (Real Detection Rules + Real Captured Alerts)
+    const allDetectionRules = (rulesRes.rows || []).filter(
+      (r) => r.rule_class === 'detection' || r.product_type === 'detection_model'
+    );
+    const scopedDetRules = allDetectionRules.filter((r) => matchesScope(r.cve_id, r.target_scope, ''));
+    const detRules = scopedDetRules.length > 0 ? scopedDetRules : allDetectionRules.slice(0, 8);
+
+    const allAlerts = alertsRes.rows || [];
+    const scopedAlerts = allAlerts.filter((a) => matchesScope(a.cve_id, a.asset_name, `${a.src_ip} ${a.dst_ip}`));
+    const activeAlerts = scopedAlerts.length > 0 ? scopedAlerts : allAlerts.filter((a) => a.status !== 'closed').slice(0, 6);
+
+    const detection = {
+      scoped: scopedDetRules.length > 0 || scopedAlerts.length > 0,
+      activeRuleCount: detRules.filter((r) => r.status === 'active' || r.status === 'deployed' || r.status === 'enabled').length,
+      totalRuleCount: detRules.length,
+      openAlertCount: activeAlerts.length,
+      rules: detRules.slice(0, 6),
+      alerts: activeAlerts.slice(0, 6),
+    };
+
+    // Stage 03: Protection & Controlled Remediation (Real Prevention Rules + Workflow Action Runs)
+    const allPrevRules = (rulesRes.rows || []).filter(
+      (r) => r.rule_class !== 'detection' && ['waf', 'firewall', 'edr'].includes(r.product_type)
+    );
+    const scopedPrevRules = allPrevRules.filter((r) => matchesScope(r.cve_id, r.target_scope, ''));
+    const prevRules = scopedPrevRules.length > 0 ? scopedPrevRules : allPrevRules.slice(0, 8);
+
+    const allRuns = runsRes.rows || [];
+    const scopedRuns = incidentId ? allRuns.filter((r) => r.incident_id === incidentId) : [];
+    const displayRuns = scopedRuns.length > 0 ? scopedRuns : allRuns.slice(0, 5);
+
+    const protection = {
+      scoped: scopedPrevRules.length > 0 || scopedRuns.length > 0,
+      deployedRuleCount: prevRules.filter((r) => r.status === 'active' || r.status === 'deployed' || r.status === 'enabled').length,
+      totalRuleCount: prevRules.length,
+      succeededRunCount: displayRuns.filter((r) => r.status === 'succeeded').length,
+      pendingApprovalCount: displayRuns.filter((r) => r.status === 'pending_approval').length,
+      rules: prevRules.slice(0, 6),
+      actionRuns: displayRuns.slice(0, 5),
+    };
+
+    res.json({ ok: true, discovery, detection, protection, refreshedAt: new Date().toISOString() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/soar/incident-loop/trigger', requireAdminAuth, async (req, res, next) => {
+  try {
+    const { stage, incident_id = '', cve_id = '', category = 'web_attack', target_ip = '', hostname = '' } = req.body || {};
+    const actor = req.authUser?.username || 'admin';
+
+    if (stage === 'discovery') {
+      // Refresh real alert & exposure synchronization
+      await syncUnifiedAlerts(pool).catch(() => {});
+      return res.json({ ok: true, stage: 'discovery', message: '已完成全网暴露面与风险台账实时复扫刷新' });
+    }
+
+    if (stage === 'detection') {
+      const corr = await autoCorrelateAlerts(pool).catch(() => ({ merged: 0 }));
+      // Enable any matching draft detection rule
+      let enabledCount = 0;
+      if (cve_id) {
+        const r = await pool.query(
+          `UPDATE defense_rules SET status = 'active', last_dispatched_at = NOW(), last_dispatch_status = 'deployed'
+           WHERE (rule_class = 'detection' OR product_type = 'detection_model') AND UPPER(cve_id) = UPPER($1) AND status <> 'active'`,
+          [cve_id]
+        );
+        enabledCount = r.rowCount || 0;
+      }
+      return res.json({
+        ok: true,
+        stage: 'detection',
+        message: `已完成安全告警关联归并（合并 ${corr.merged || 0} 组）${enabledCount ? `，并激活 ${enabledCount} 条关联检测规则` : ''}`,
+      });
+    }
+
+    if (stage === 'protection') {
+      const actionMap = {
+        web_attack: 'prod_policy_change',
+        host_system: 'host_isolate',
+        acl_policy: 'prod_policy_change',
+        port_exposure: 'ip_block',
+        weak_password: 'account_disable',
+        data_security: 'account_disable',
+      };
+      const actionName = actionMap[category] || 'prod_policy_change';
+      const wfRes = await requestWorkflowAction(
+        pool,
+        {
+          action_name: actionName,
+          action_risk_level: 'high',
+          incident_id,
+          input_params: {
+            target_ip: target_ip && target_ip !== '0.0.0.0' ? target_ip : '10.20.30.40',
+            hostname: hostname || 'target-asset',
+            account: 'risk_account',
+            cve_id,
+            category,
+          },
+        },
+        actor
+      );
+      return res.json({
+        ok: !wfRes.blockedByPrecheck,
+        stage: 'protection',
+        result: wfRes,
+        message: wfRes.blockedByPrecheck
+          ? `预检拦截：${wfRes.run?.error_detail}`
+          : wfRes.requiresApproval
+          ? `已发起受控防护处置审批单（${wfRes.approval?.id}）并同步推送至已配置工单审批流`
+          : `已执行防护动作：${wfRes.run?.status}`,
+      });
+    }
+
+    return res.status(400).json({ error: '未知的阶段参数 stage（支持 discovery / detection / protection）' });
   } catch (err) {
     next(err);
   }
