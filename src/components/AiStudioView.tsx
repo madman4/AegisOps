@@ -502,33 +502,29 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="rounded-xl bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 text-white p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-2xl">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-xs font-medium">
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              AI安全规则与自动化巡检工坊
-            </div>
-            <h2 className="text-lg font-bold">AI 检测与防护规则生成</h2>
-            <p className="text-xs text-indigo-100/85 leading-relaxed">
-              支持对接DeepSeek/OpenAI/通义千问/本地Ollama等OpenAI兼容大模型通道，自动输出ModSecurity WAF虚拟补丁、Suricata IDS规则、Nuclei无害检测模板、Sigma日志规则及Python合规巡检脚本，生成结果自动归档至本地规则库，支持一键导出与复用。
+        <div className="rounded-lg bg-white border border-slate-200 px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <h2 className="text-base font-bold text-slate-900">检测与防护规则生成工坊</h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              对接企业模型通道，辅助生成 ModSecurity WAF、Suricata IDS、Nuclei、Sigma 与 Python 巡检脚本，支持校验与入库复用。
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={() => setSubTab('studio')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                subTab === 'studio' ? 'bg-white text-indigo-900' : 'bg-white/10 text-white hover:bg-white/20'
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                subTab === 'studio' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              规则生成工坊 ({rules.length})
+              规则生成 ({rules.length})
             </button>
             <button
               onClick={() => setSubTab('channels')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                subTab === 'channels' ? 'bg-white text-indigo-900' : 'bg-white/10 text-white hover:bg-white/20'
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                subTab === 'channels' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              AI通道配置 ({channels.length})
+              模型通道 ({channels.length})
             </button>
           </div>
         </div>

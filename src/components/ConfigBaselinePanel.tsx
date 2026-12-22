@@ -427,7 +427,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
             setPlaneFilter('all');
             setOnlyNonCompliant(false);
           }}
-          className="text-left rounded-xl border border-indigo-200/70 border-l-4 border-l-indigo-500 bg-gradient-to-br from-indigo-50/50 via-white to-white hover:border-indigo-400 px-4 py-3 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-4 py-3 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>总基线项</span>
@@ -441,7 +441,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
             setPlaneFilter('netsec');
             setOnlyNonCompliant(false);
           }}
-          className="text-left rounded-xl border border-sky-200/70 border-l-4 border-l-sky-500 bg-gradient-to-br from-sky-50/50 via-white to-white hover:border-sky-400 px-4 py-3 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-4 py-3 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>网络安全基线</span>
@@ -455,7 +455,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
             setPlaneFilter('datasec');
             setOnlyNonCompliant(false);
           }}
-          className="text-left rounded-xl border border-purple-200/70 border-l-4 border-l-purple-500 bg-gradient-to-br from-purple-50/50 via-white to-white hover:border-purple-400 px-4 py-3 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-4 py-3 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>数据安全基线</span>
@@ -469,7 +469,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
             setPlaneFilter('all');
             setOnlyNonCompliant(true);
           }}
-          className="text-left rounded-xl border border-rose-200/70 border-l-4 border-l-rose-500 bg-gradient-to-br from-rose-50/50 via-white to-white hover:border-rose-400 px-4 py-3 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-4 py-3 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>不合规风险</span>
@@ -483,7 +483,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
             setPlaneFilter('all');
             setOnlyNonCompliant(false);
           }}
-          className="text-left rounded-xl border border-emerald-200/70 border-l-4 border-l-emerald-500 bg-gradient-to-br from-emerald-50/50 via-white to-white hover:border-emerald-400 px-4 py-3 shadow-2xs col-span-2 lg:col-span-1 cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-4 py-3 col-span-2 lg:col-span-1 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>综合合规率</span>

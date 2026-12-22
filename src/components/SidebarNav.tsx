@@ -713,7 +713,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             onCloseMobile?.();
           }}
           title="AegisOps · 神盾安全运营平台"
-          className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-blue-600 flex items-center justify-center text-white shadow-xs hover:opacity-95 cursor-pointer"
+          className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white hover:bg-indigo-700 cursor-pointer"
         >
           <ShieldCheck className="w-5 h-5" />
         </button>

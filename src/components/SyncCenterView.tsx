@@ -519,23 +519,19 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
 
       {sectionTab === 'cve' && (
       <>
-      {/* Architecture Banner */}
-      <div className="rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-700 to-slate-900 text-white p-6 shadow-sm">
+      {/* Clean Enterprise Header */}
+      <div className="rounded-lg bg-white border border-slate-200 px-5 py-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-2xl">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-xs font-medium">
-              <KeyRound className="w-3.5 h-3.5" />
-              全量持久化存储 · 零API Key · 支持自定义数据源维护
-            </div>
-            <h2 className="text-lg font-bold">多源漏洞情报与同步配置</h2>
-            <p className="text-xs text-indigo-100/90 leading-relaxed">
-              支持维护Git仓库、静态JSON/CSV直链及自定义威胁情报源；配置Cron定时调度周期、启停状态，并通过CVE-ID主键自动关联入库。
+          <div className="space-y-1 max-w-2xl">
+            <h2 className="text-base font-bold text-slate-900">多源漏洞情报与同步配置</h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              管理官方漏洞库、静态 JSON/CSV 直链与自定义情报源，支持 Cron 定时调度、启停控制及 CVE-ID 自动关联入库。
             </p>
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               onClick={openCreate}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-indigo-500/80 hover:bg-indigo-500 text-white text-xs font-bold border border-white/20 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-slate-200 transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               新增数据源
@@ -543,16 +539,16 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
             <button
               disabled={syncingId !== null}
               onClick={() => handleSync('all')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white text-indigo-700 hover:bg-indigo-50 text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className={`w-4 h-4 ${syncingId === 'all' ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingId === 'all' ? 'animate-spin' : ''}`} />
               {syncingId === 'all' ? '正在执行增量同步...' : '立即全量同步'}
             </button>
           </div>
         </div>
         {toast && (
-          <div className="mt-4 px-3.5 py-2 rounded-lg bg-white/15 text-xs font-medium flex items-center gap-2">
-            <Zap className="w-4 h-4 text-amber-300" />
+          <div className="mt-3 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 font-medium flex items-center gap-2">
+            <Zap className="w-3.5 h-3.5 text-indigo-600" />
             {toast}
           </div>
         )}

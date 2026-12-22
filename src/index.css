@@ -1,39 +1,58 @@
 @import "tailwindcss";
 
 @theme {
+  /* Enterprise Security Console Palette: shift AI-like purple/indigo to calm cobalt blue */
+  --color-indigo-50: #f0f6ff;
+  --color-indigo-100: #e0edff;
+  --color-indigo-200: #bfd9fe;
+  --color-indigo-300: #93befd;
+  --color-indigo-400: #609bfa;
+  --color-indigo-500: #2563eb;
+  --color-indigo-600: #1d4ed8;
+  --color-indigo-700: #1e40af;
+  --color-indigo-800: #1e3a8a;
+  --color-indigo-900: #172554;
+  --color-indigo-950: #0f172a;
+  --color-violet-50: #f1f5f9;
+  --color-violet-100: #e2e8f0;
+  --color-violet-200: #cbd5e1;
+  --color-violet-500: #334155;
+  --color-violet-600: #1e293b;
+  --color-violet-700: #0f172a;
+
   --color-ink: #1a1c1e;
   --color-mute: #3c4043;
   --color-dim: #5f6368;
-  --color-line: #e3e8ef;
+  --color-line: #e2e8f0;
   --color-panel: #ffffff;
-  --color-panel-2: #f4f7fb;
-  --color-bg: #eef2f8;
-  --color-hover: #eef3fb;
-  --color-code: #f4f7fb;
-  --color-selected: #dceafd;
-  --color-ok: #188038;
-  --color-warn: #b06000;
-  --color-warn-soft: #f9ab00;
-  --color-crit: #d93025;
-  --color-link: #1a73e8;
-  --color-primary: #1a73e8;
-  --color-primary-hover: #1765cc;
-  --color-path: #5f6bce;
-  --color-path-line: #c5cae9;
-  --color-chip-crit: #c5221f;
-  --color-chip-crit-bg: #fdecea;
-  --color-chip-warn: #b06000;
-  --color-chip-warn-bg: #fff4d6;
-  --color-chip-ok: #137333;
-  --color-chip-ok-bg: #e6f4ea;
-  --color-chip-info: #1967d2;
-  --color-chip-info-bg: #e8f0fe;
+  --color-panel-2: #f8fafc;
+  --color-bg: #f5f7fa;
+  --color-hover: #f1f5f9;
+  --color-code: #f8fafc;
+  --color-selected: #e0edff;
+  --color-ok: #15803d;
+  --color-warn: #b45309;
+  --color-warn-soft: #d97706;
+  --color-crit: #dc2626;
+  --color-link: #1d4ed8;
+  --color-primary: #1d4ed8;
+  --color-primary-hover: #1e40af;
+  --color-path: #2563eb;
+  --color-path-line: #bfdbfe;
+  --color-chip-crit: #b91c1c;
+  --color-chip-crit-bg: #fef2f2;
+  --color-chip-warn: #b45309;
+  --color-chip-warn-bg: #fffbeb;
+  --color-chip-ok: #15803d;
+  --color-chip-ok-bg: #f0fdf4;
+  --color-chip-info: #1d4ed8;
+  --color-chip-info-bg: #eff6ff;
 }
 
 @layer base {
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    background-color: #f4f6fa;
+    background-color: #f5f7fa;
     color: #0f172a;
   }
 }

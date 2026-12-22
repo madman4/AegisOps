@@ -413,7 +413,7 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
 
                 {/* AI Triage Verdict Box */}
                 {item.ai_summary && (
-                  <div className="p-3 rounded-xl bg-gradient-to-r from-indigo-50/80 to-slate-50 border border-indigo-200/70 text-xs flex flex-wrap items-start gap-2">
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs flex flex-wrap items-start gap-2">
                     <Bot className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">

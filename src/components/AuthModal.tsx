@@ -113,17 +113,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthentic
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 bg-gradient-to-r from-indigo-600 to-slate-900 text-white flex items-center justify-between">
+        <div className="px-6 py-4 bg-white border-b border-slate-200 text-slate-900 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center">
-              <ShieldCheck className="w-4 h-4 text-emerald-300" />
+            <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4 text-indigo-600" />
             </div>
             <div>
               <h2 className="text-sm font-bold">AegisOps 账号认证</h2>
-              <p className="text-[11px] text-indigo-100/80">账号注册与安全登录 · 图形验证码 · 登录审计</p>
+              <p className="text-[11px] text-slate-500">账号注册与安全登录 · 图形验证码 · 登录审计</p>
             </div>
           </div>
-          <button onClick={onClose} className="text-white/70 hover:text-white cursor-pointer">
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>

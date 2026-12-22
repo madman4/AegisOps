@@ -49,6 +49,8 @@ services:
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
       APP_SECRET_KEY: ${APP_SECRET_KEY:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
+      GITHUB_PROXY_PREFIX: ${GITHUB_PROXY_PREFIX:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     ports:
       - "127.0.0.1:${API_PORT:-3001}:3001"
     healthcheck:

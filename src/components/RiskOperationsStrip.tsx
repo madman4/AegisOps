@@ -262,34 +262,34 @@ export const RiskOperationsStrip: React.FC<RiskOperationsStripProps> = ({
             {metrics.map((m, idx) => {
               const paletteMap: Record<string, { border: string; bg: string; val: string; pill: string }> = {
                 asset_coverage: {
-                  border: 'border-l-4 border-l-indigo-500 border-indigo-200/70',
-                  bg: 'bg-gradient-to-br from-indigo-50/55 via-white to-white',
-                  val: 'text-indigo-700',
-                  pill: 'bg-indigo-100/80 text-indigo-700',
+                  border: 'border-slate-200 hover:border-slate-300',
+                  bg: 'bg-white',
+                  val: 'text-slate-900',
+                  pill: 'bg-slate-100 text-slate-600',
                 },
                 risk_closure_rate: {
-                  border: 'border-l-4 border-l-emerald-500 border-emerald-200/70',
-                  bg: 'bg-gradient-to-br from-emerald-50/55 via-white to-white',
+                  border: 'border-slate-200 hover:border-slate-300',
+                  bg: 'bg-white',
                   val: 'text-emerald-700',
-                  pill: 'bg-emerald-100/80 text-emerald-700',
+                  pill: 'bg-emerald-50 text-emerald-700',
                 },
                 alert_precision: {
-                  border: 'border-l-4 border-l-violet-500 border-violet-200/70',
-                  bg: 'bg-gradient-to-br from-violet-50/55 via-white to-white',
-                  val: 'text-violet-700',
-                  pill: 'bg-violet-100/80 text-violet-700',
+                  border: 'border-slate-200 hover:border-slate-300',
+                  bg: 'bg-white',
+                  val: 'text-slate-900',
+                  pill: 'bg-slate-100 text-slate-600',
                 },
                 mttr: {
-                  border: 'border-l-4 border-l-amber-500 border-amber-200/70',
-                  bg: 'bg-gradient-to-br from-amber-50/55 via-white to-white',
+                  border: 'border-slate-200 hover:border-slate-300',
+                  bg: 'bg-white',
                   val: 'text-amber-700',
-                  pill: 'bg-amber-100/80 text-amber-700',
+                  pill: 'bg-amber-50 text-amber-700',
                 },
                 mttd: {
-                  border: 'border-l-4 border-l-sky-500 border-sky-200/70',
-                  bg: 'bg-gradient-to-br from-sky-50/55 via-white to-white',
-                  val: 'text-sky-700',
-                  pill: 'bg-sky-100/80 text-sky-700',
+                  border: 'border-slate-200 hover:border-slate-300',
+                  bg: 'bg-white',
+                  val: 'text-indigo-700',
+                  pill: 'bg-indigo-50 text-indigo-700',
                 },
               };
               const pal = paletteMap[m.key] || {

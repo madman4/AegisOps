@@ -2013,16 +2013,16 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
       {launchModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden text-xs">
-            <div className="px-5 py-3.5 bg-gradient-to-r from-rose-600 to-slate-900 text-white flex items-center justify-between">
+            <div className="px-5 py-3.5 bg-white border-b border-slate-200 text-slate-900 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold flex items-center gap-1.5">
-                  <Siren className="w-4 h-4" /> 发起应急响应立案（漏洞 / SOC 安全事件）
+                  <Siren className="w-4 h-4 text-rose-600" /> 发起应急响应立案（漏洞 / SOC 安全事件）
                 </h3>
-                <p className="text-[11px] text-rose-100/80">
-                  支持 CVE 漏洞应急碰撞与 AgenticSOC 攻击入侵/数据风险事件双轨响应
+                <p className="text-[11px] text-slate-500">
+                  支持 CVE 漏洞应急碰撞与安全事件双轨响应
                 </p>
               </div>
-              <button onClick={() => setLaunchModalOpen(false)} className="text-white/70 hover:text-white cursor-pointer">
+              <button onClick={() => setLaunchModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -2215,16 +2215,16 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
       {socImportOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden text-xs">
-            <div className="px-5 py-3.5 bg-gradient-to-r from-purple-700 to-indigo-900 text-white flex items-center justify-between">
+            <div className="px-5 py-3.5 bg-white border-b border-slate-200 text-slate-900 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold flex items-center gap-1.5">
-                  <Inbox className="w-4 h-4" /> 从 AgenticSOC / 统一风险审计引入待处置事件
+                  <Inbox className="w-4 h-4 text-indigo-600" /> 从安全事件引入待处置工单
                 </h3>
-                <p className="text-[11px] text-purple-100/80">
-                  一键将待处置的安全工单与数据风险审计告警拉入 SOAR 作战室立案并流转处置
+                <p className="text-[11px] text-slate-500">
+                  将待处置的安全告警拉入作战室立案并流转处置
                 </p>
               </div>
-              <button onClick={() => setSocImportOpen(false)} className="text-white/70 hover:text-white cursor-pointer">
+              <button onClick={() => setSocImportOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>

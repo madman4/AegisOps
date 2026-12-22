@@ -280,7 +280,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
             setOnlyIncremental(false);
             onChangeSection('assets');
           }}
-          className="text-left rounded-xl border border-indigo-200/70 border-l-4 border-l-indigo-500 bg-gradient-to-br from-indigo-50/45 via-white to-white hover:border-indigo-400 px-3.5 py-2.5 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-3.5 py-2.5 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>全量数据资产</span>
@@ -305,7 +305,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
             setOnlyIncremental(false);
             onChangeSection('assets');
           }}
-          className="text-left rounded-xl border border-rose-200/70 border-l-4 border-l-rose-500 bg-gradient-to-br from-rose-50/45 via-white to-white hover:border-rose-400 px-3.5 py-2.5 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-3.5 py-2.5 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>高敏数据 (L3/L4)</span>
@@ -335,7 +335,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
           className={`text-left rounded-xl border border-l-4 px-3.5 py-2.5 shadow-2xs cursor-pointer transition-all ${
             onlyIncremental && activeSection === 'assets'
               ? 'border-amber-500 border-l-amber-600 bg-amber-50/70'
-              : 'border-amber-200/70 border-l-amber-500 bg-gradient-to-br from-amber-50/45 via-white to-white hover:border-amber-400'
+              : 'border-slate-200 bg-white hover:border-slate-300'
           }`}
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
@@ -354,7 +354,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
         <button
           type="button"
           onClick={() => onChangeSection('lineage')}
-          className="text-left rounded-xl border border-sky-200/70 border-l-4 border-l-sky-500 bg-gradient-to-br from-sky-50/45 via-white to-white hover:border-sky-400 px-3.5 py-2.5 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-3.5 py-2.5 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>数据血缘链路</span>
@@ -367,7 +367,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
         <button
           type="button"
           onClick={() => onChangeSection('masking')}
-          className="text-left rounded-xl border border-purple-200/70 border-l-4 border-l-purple-500 bg-gradient-to-br from-purple-50/45 via-white to-white hover:border-purple-400 px-3.5 py-2.5 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-3.5 py-2.5 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>加密脱敏覆盖</span>
@@ -382,7 +382,7 @@ export const DataSecurityView: React.FC<DataSecurityViewProps> = ({
         <button
           type="button"
           onClick={() => onChangeSection('baselines')}
-          className="text-left rounded-xl border border-emerald-200/70 border-l-4 border-l-emerald-500 bg-gradient-to-br from-emerald-50/45 via-white to-white hover:border-emerald-400 px-3.5 py-2.5 shadow-2xs cursor-pointer transition-all"
+          className="text-left rounded-lg border border-slate-200 bg-white hover:border-slate-300 px-3.5 py-2.5 cursor-pointer transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
             <span>安全基线得分</span>

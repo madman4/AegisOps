@@ -491,10 +491,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCopilotOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-700 text-[11px] font-bold shadow-2xs transition-colors cursor-pointer"
-              title="打开 AegisOps AI Security Copilot（证据驱动·人工审批）"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+              title="打开安全运维助手（证据驱动·人工审批）"
             >
-              <span>AI Copilot</span>
+              <span>安全助手</span>
             </button>
 
             <div

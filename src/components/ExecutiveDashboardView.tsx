@@ -571,7 +571,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       <div className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 transition-opacity ${loading ? 'opacity-70' : ''}`}>
         <button
           onClick={() => onNavigate('hot_intel')}
-          className="text-left rounded-xl border border-rose-200/70 border-t-2 border-t-rose-500 bg-gradient-to-br from-rose-50/45 via-white to-white hover:border-rose-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-lg border border-slate-200 border-t-2 border-t-rose-500 bg-white hover:border-slate-300 px-4 py-3 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">
@@ -593,7 +593,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
 
         <button
           onClick={() => onNavigate('edr')}
-          className="text-left rounded-xl border border-amber-200/70 border-t-2 border-t-amber-500 bg-gradient-to-br from-amber-50/45 via-white to-white hover:border-amber-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-lg border border-slate-200 border-t-2 border-t-amber-500 bg-white hover:border-slate-300 px-4 py-3 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">
@@ -620,7 +620,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
 
         <button
           onClick={() => (onOpenAgenticSoc ? onOpenAgenticSoc('command') : onNavigate('agentic_soc'))}
-          className="text-left rounded-xl border border-indigo-200/70 border-t-2 border-t-indigo-500 bg-gradient-to-br from-indigo-50/45 via-white to-white hover:border-indigo-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-lg border border-slate-200 border-t-2 border-t-indigo-500 bg-white hover:border-slate-300 px-4 py-3 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">
@@ -643,7 +643,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         <button
           onClick={() => onNavigate('trends')}
           title={`SOAR 已闭环工单 ${soarVerifiedWo}/${soarTotalWo} · 主机已治漏洞 ${edrFixedVulns}/${edrUnfixedVulns + edrFixedVulns}`}
-          className="text-left rounded-xl border border-emerald-200/70 border-t-2 border-t-emerald-500 bg-gradient-to-br from-emerald-50/45 via-white to-white hover:border-emerald-300 px-4 py-3 shadow-2xs transition-all cursor-pointer"
+          className="text-left rounded-lg border border-slate-200 border-t-2 border-t-emerald-500 bg-white hover:border-slate-300 px-4 py-3 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1.5">

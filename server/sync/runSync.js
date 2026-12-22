@@ -188,14 +188,37 @@ function listDatesBetween(startDateStr, endDateStr, maxDays = 14) {
   return days.slice(-maxDays);
 }
 
-export async function syncCveListV5Delta() {
+function getGithubHeaders(extra = {}) {
+  const headers = { 'User-Agent': 'AegisOps-Sync/1.0', ...extra };
+  const token = String(process.env.GITHUB_TOKEN || '').trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function applyGithubMirror(url) {
+  const prefix = String(process.env.GITHUB_PROXY_PREFIX || '').trim().replace(/\/+$/, '');
+  if (!prefix) return url;
+  if (/^https:\/\/(github\.com|raw\.githubusercontent\.com)\//i.test(url)) {
+    return `${prefix}/${url}`;
+  }
+  return url;
+}
+
+function formatFetchError(err) {
+  const code = err?.cause?.code || err?.name || '';
+  const msg = err?.message || 'fetch failed';
+  return code && !msg.includes(code) ? `${msg} (${code})` : msg;
+}
+
+export async function syncCveListV5Delta(sourceId = 'cvelistV5') {
   const { rows: maxRows } = await pool.query(`SELECT MAX(published_date) AS max_pub FROM vulnerabilities`);
   const maxPub = maxRows[0]?.max_pub || new Date(Date.now() - 86400_000 * 3).toISOString().slice(0, 10);
   const todayUtc = new Date().toISOString().slice(0, 10);
   const yesterdayUtc = new Date(Date.now() - 86400_000).toISOString().slice(0, 10);
 
   const zipUrls = [];
-  const missingDays = listDatesBetween(maxPub, yesterdayUtc, 14);
+  const errors = [];
+  const missingDays = listDatesBetween(maxPub, yesterdayUtc, 7);
   for (const day of missingDays) {
     zipUrls.push({
       label: `${day}_eod`,
@@ -206,8 +229,8 @@ export async function syncCveListV5Delta() {
   // Always fetch today's latest hourly delta release from GitHub Releases API
   try {
     const relRes = await fetch('https://api.github.com/repos/CVEProject/cvelistV5/releases/latest', {
-      headers: { 'User-Agent': 'AegisOps-Sync/1.0' },
-      signal: AbortSignal.timeout(12000),
+      headers: getGithubHeaders({ Accept: 'application/vnd.github+json' }),
+      signal: AbortSignal.timeout(15000),
     });
     if (relRes.ok) {
       const rel = await relRes.json();
@@ -215,24 +238,41 @@ export async function syncCveListV5Delta() {
       if (deltaAsset?.browser_download_url) {
         zipUrls.push({ label: rel.tag_name || todayUtc, url: deltaAsset.browser_download_url });
       }
+    } else {
+      errors.push(`GitHub Releases API HTTP ${relRes.status}`);
     }
-  } catch {
-    // non-fatal if GitHub API rate-limited; end-of-day ZIPs above still run
+  } catch (err) {
+    errors.push(`GitHub Releases API: ${formatFetchError(err)}`);
+  }
+
+  // Fallback: if zipUrls is empty (e.g., maxPub is today and Releases API failed), try yesterday EOD
+  if (zipUrls.length === 0) {
+    zipUrls.push({
+      label: `${yesterdayUtc}_eod`,
+      url: `https://github.com/CVEProject/cvelistV5/releases/download/cve_${yesterdayUtc}_at_end_of_day/${yesterdayUtc}_delta_CVEs_at_end_of_day.zip`,
+    });
   }
 
   let fetched = 0;
   let upserted = 0;
+  let successZips = 0;
   const processedLabels = [];
 
   for (const item of zipUrls) {
+    const targetUrl = applyGithubMirror(item.url);
     try {
-      const res = await fetch(item.url, {
-        headers: { 'User-Agent': 'AegisOps-Sync/1.0' },
+      const res = await fetch(targetUrl, {
+        headers: getGithubHeaders(),
+        redirect: 'follow',
         signal: AbortSignal.timeout(25000),
       });
-      if (!res.ok) continue;
+      if (!res.ok) {
+        errors.push(`${item.label}: HTTP ${res.status}`);
+        continue;
+      }
       const buf = Buffer.from(await res.arrayBuffer());
       const jsonTexts = extractCveJsonsFromZip(buf);
+      successZips += 1;
       fetched += jsonTexts.length;
       processedLabels.push(`${item.label}(${jsonTexts.length})`);
 
@@ -290,22 +330,28 @@ export async function syncCveListV5Delta() {
         );
         upserted += 1;
       }
-    } catch {
-      // continue to next delta zip
+    } catch (err) {
+      errors.push(`${item.label}: ${formatFetchError(err)}`);
     }
+  }
+
+  // Never swallow errors silently when zero delta ZIPs succeeded!
+  if (successZips === 0 && errors.length > 0) {
+    const mirrorHint = process.env.GITHUB_PROXY_PREFIX ? '' : '（境内云主机请在 .env 配置 GITHUB_PROXY_PREFIX 镜像加速或代理）';
+    throw new Error(`cvelistV5 增量拉取失败：${errors.slice(0, 2).join(' | ')}${mirrorHint}`);
   }
 
   const { rows: cntRows } = await pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities');
   const totalCount = cntRows[0]?.c || 0;
   await pool.query(
-    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = 'cvelistV5'`,
-    [totalCount]
+    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`,
+    [totalCount, sourceId]
   );
 
   return {
     fetched,
     matched: upserted,
-    message: `Live cvelistV5 Delta synced (${upserted} upserted from ${processedLabels.join(', ') || 'latest'})`,
+    message: `Live cvelistV5 Delta synced (${upserted} upserted from ${processedLabels.join(', ') || 'latest'}${errors.length ? `; 部分重试提示: ${errors[0]}` : ''})`,
   };
 }
 
@@ -345,6 +391,15 @@ export const DEFAULT_SYNC_SOURCES = [
     source_url: 'https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv',
     cron_expr: '0 5 * * *',
     description: '经过人工审核验证的武器化利用脚本与 EDB-ID 关联映射',
+  },
+  {
+    id: 'poc_github',
+    name: 'PoC-in-GitHub',
+    category: '分层 PoC 证据 (Tier 3)',
+    sync_method: 'GitHub增量API',
+    source_url: 'https://github.com/nomi-sec/PoC-in-GitHub',
+    cron_expr: '0 6 * * *',
+    description: '实时拉取 PoC-in-GitHub 最新提交的新增 CVE PoC/EXP 仓库映射',
   },
   {
     id: 'osv',
@@ -545,6 +600,101 @@ async function syncGenericUrlSource(src) {
   };
 }
 
+export async function syncPocInGithub(sourceId = 'poc_github') {
+  // Incremental online sync via GitHub Commits API -> fetch recently added/updated CVE-*.json via raw/mirror
+  const commitsRes = await fetch('https://api.github.com/repos/nomi-sec/PoC-in-GitHub/commits?per_page=10', {
+    headers: getGithubHeaders({ Accept: 'application/vnd.github+json' }),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!commitsRes.ok) {
+    throw new Error(`PoC-in-GitHub Commits API HTTP ${commitsRes.status}${commitsRes.status === 403 ? '（GitHub API 限流，可在 .env 配置 GITHUB_TOKEN）' : ''}`);
+  }
+  const commits = await commitsRes.json();
+  if (!Array.isArray(commits) || commits.length === 0) {
+    throw new Error('PoC-in-GitHub 未返回提交列表');
+  }
+
+  const cveFiles = new Set();
+  for (const c of commits.slice(0, 6)) {
+    if (!c.url) continue;
+    const detailRes = await fetch(c.url, {
+      headers: getGithubHeaders({ Accept: 'application/vnd.github+json' }),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!detailRes.ok) continue;
+    const detail = await detailRes.json();
+    for (const f of detail.files || []) {
+      const fname = String(f.filename || '');
+      if (/^\d{4}\/CVE-\d{4}-\d{4,7}\.json$/i.test(fname)) {
+        cveFiles.add(fname);
+      }
+    }
+    if (cveFiles.size >= 40) break;
+  }
+
+  const { rows: existingRows } = await pool.query('SELECT cve_id FROM vulnerabilities');
+  const existingSet = new Set(existingRows.map((r) => r.cve_id));
+
+  let fetchedRepos = 0;
+  let matchedRepos = 0;
+  const matchedCves = new Set();
+  const errors = [];
+
+  for (const relPath of Array.from(cveFiles).slice(0, 40)) {
+    const cveId = relPath.split('/').pop().replace(/\.json$/i, '').toUpperCase();
+    const rawUrl = applyGithubMirror(`https://raw.githubusercontent.com/nomi-sec/PoC-in-GitHub/master/${relPath}`);
+    try {
+      const r = await fetch(rawUrl, { headers: getGithubHeaders(), signal: AbortSignal.timeout(12000) });
+      if (!r.ok) {
+        errors.push(`${cveId}: HTTP ${r.status}`);
+        continue;
+      }
+      const repos = await r.json();
+      if (!Array.isArray(repos)) continue;
+      for (const repo of repos.slice(0, 10)) {
+        fetchedRepos += 1;
+        if (!existingSet.has(cveId)) continue;
+        const repoUrl = String(repo.html_url || '').trim();
+        if (!repoUrl) continue;
+        const refId = String(repo.full_name || repo.name || repo.id || '').slice(0, 120);
+        const title = String(repo.description || repo.full_name || cveId).slice(0, 240);
+        const stars = Number(repo.stargazers_count) || 0;
+        const createdAt = String(repo.created_at || new Date().toISOString()).slice(0, 10);
+        await pool.query(
+          `INSERT INTO poc_evidences (cve_id, source, tier, ref_id, title, url, stars, verified, created_at)
+           SELECT $1, 'PoC-in-GitHub', 3, $2, $3, $4, $5, 0, $6
+           WHERE NOT EXISTS (SELECT 1 FROM poc_evidences WHERE cve_id = $1 AND source = 'PoC-in-GitHub' AND url = $4)`,
+          [cveId, refId, title, repoUrl, stars, createdAt]
+        );
+        matchedCves.add(cveId);
+        matchedRepos += 1;
+      }
+    } catch (err) {
+      errors.push(`${cveId}: ${formatFetchError(err)}`);
+    }
+  }
+
+  if (fetchedRepos === 0 && errors.length > 0) {
+    throw new Error(`PoC-in-GitHub 原始内容拉取失败：${errors.slice(0, 2).join(' | ')}（可在 .env 配置 GITHUB_PROXY_PREFIX）`);
+  }
+
+  if (matchedCves.size > 0) {
+    await pool.query(`UPDATE vulnerabilities SET has_public_exploit = 1 WHERE cve_id = ANY($1::text[])`, [Array.from(matchedCves)]);
+  }
+  const { rows: pocCnt } = await pool.query(`SELECT COUNT(*)::int AS c FROM poc_evidences WHERE source = 'PoC-in-GitHub'`);
+  const totalPoc = pocCnt[0]?.c || matchedRepos;
+  await pool.query(
+    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`,
+    [totalPoc > 0 ? totalPoc : fetchedRepos, sourceId]
+  );
+
+  return {
+    fetched: fetchedRepos,
+    matched: matchedRepos,
+    message: `Live PoC-in-GitHub 增量同步完成（扫描 ${cveFiles.size} 个近期 CVE 文件，获取 ${fetchedRepos} 个 PoC，入库匹配 ${matchedRepos} 个）`,
+  };
+}
+
 export async function triggerSync(sourceId = 'all') {
   await ensureDefaultSyncSources();
   const { rows: allSources } =
@@ -561,16 +711,15 @@ export async function triggerSync(sourceId = 'all') {
     try {
       let info;
       if (src.id === 'cvelistV5' || urlLow.includes('cvelistv5') || nameLow.includes('cvelist')) {
-        info = await syncCveListV5Delta();
-        if (src.id !== 'cvelistV5') {
-          await pool.query(`UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`, [info.matched || info.fetched || 0, src.id]);
-        }
+        info = await syncCveListV5Delta(src.id);
       } else if (src.id === 'cisa_kev' || urlLow.includes('known_exploited_vulnerabilities') || nameLow.includes('cisa kev')) {
         info = await syncCisaKev(src.id, src.source_url);
       } else if (src.id === 'first_epss' || urlLow.includes('epss_scores') || nameLow.includes('epss')) {
         info = await syncFirstEpss(src.id, src.source_url);
       } else if (src.id === 'exploit_db' || urlLow.includes('files_exploits.csv') || nameLow.includes('exploit-db')) {
         info = await syncExploitDb(src.id, src.source_url);
+      } else if (src.id === 'poc_github' || urlLow.includes('poc-in-github') || nameLow.includes('poc-in-github')) {
+        info = await syncPocInGithub(src.id);
       } else {
         info = await syncGenericUrlSource(src);
       }
