@@ -201,24 +201,52 @@ aegisops/
 
 ## 四、快速开始与生产部署
 
-### 1. 配置环境变量并启动8容器服务
+### 第 1 步：确认基础环境
+- 已安装 **Docker** 与 **Docker Compose**（v2）
+- 宿主机可用内存建议 `>= 4 GB`，开放 `8080` 端口（或自定义 `WEB_PORT`）
+
+### 第 2 步：拉取代码并配置环境变量（必做，不可省略）
+> **重要提示**：仓库仅提供模板文件 `.env.example`，**必须先生成 `.env` 并替换默认密钥后再启动容器**，否则数据库鉴权或后端密钥加密会启动失败。
+
 ```bash
 git clone https://github.com/madman4/AegisOps.git
 cd AegisOps
-cp .env.example .env
-# 生产部署前请编辑 .env 替换 POSTGRES_PASSWORD、APP_SECRET_KEY 并开启 REQUIRE_AUTH=true
-docker compose up -d --build
-```
-- Web控制台：`http://localhost:8080`
-- 初始管理员账号：`admin` / `Admin@2026`（生产首次登录后请立即修改密码）
 
-### 2. 同步7大官方真实漏洞数据
+# 1) 复制环境变量模板
+cp .env.example .env
+
+# 2) 生成随机强密钥（可分别填入 .env 对应项）
+openssl rand -hex 16   # 用作 POSTGRES_PASSWORD
+openssl rand -hex 32   # 用作 APP_SECRET_KEY（AI/KMS 凭证 AES-256-GCM 静态加密密钥）
+openssl rand -hex 32   # 用作 ADMIN_API_TOKEN（可选，自动化调用令牌）
+
+# 3) 编辑 .env，务必修改以下关键项：
+#    - POSTGRES_PASSWORD=<强密码>
+#    - APP_SECRET_KEY=<32字节十六进制密钥>
+#    - WEB_PORT=8080（如需修改对外访问端口）
+#    - REQUIRE_AUTH=true / SOAR_REQUIRE_AUTH=true / EDR_REQUIRE_AUTH=true
+#    - CORS_ORIGINS=http://<服务器公网或内网IP>:8080
+vi .env
+```
+
+### 第 3 步：一键构建并启动 8 容器服务
+```bash
+docker compose up -d --build
+
+# 查看全部 8 个容器健康状态
+docker compose ps
+```
+- Web控制台：`http://<服务器IP>:8080`
+- 初始管理员账号：`admin` / `Admin@2026`（首次登录后请立即修改密码）
+- 后端启动约 10 秒后会自动初始化 5 大官方漏洞数据源并执行首次实时同步与媒体情报抓取。
+
+### 第 4 步：全量同步 7 大官方历史漏洞数据（可选，推荐首次部署执行）
 ```bash
 python3 server/sync/real_ingest.py --stage all
 ```
 日常定时备份与增量同步可将 `scripts/backup_and_sync.sh` 加入宿主机 `crontab`。
 
-### 3. 上报主机/容器资产指纹至暴露面治理
+### 第 5 步：上报主机/容器资产指纹至暴露面治理
 ```bash
 python3 edr/client/python/collect_server_info_v1.6.12_20261211.py \
   -r edr/client/rules/services.yaml \

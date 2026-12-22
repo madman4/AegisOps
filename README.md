@@ -222,42 +222,62 @@ aegisops/
 
 ## 4. Quick Start & Production Deployment
 
-### Prerequisites
-- Docker & Docker Compose (runs all 8 containers)
-- Python 3.9+, `curl`, `git` (only needed to run `real_ingest.py`; uses Python standard library only)
+### Step 1: Prerequisites
+- Docker & Docker Compose v2 (runs all 8 containers; `>= 4 GB` RAM recommended)
+- Python 3.9+, `curl`, `git` (only needed if running full historical `real_ingest.py`; uses Python stdlib only)
 - Outbound network access to GitHub, CISA, FIRST, and Google OSV static feeds
 
-### 1. Configure Environment & Start the 8-Container Stack
+### Step 2: Clone the Repository & Configure Environment Variables (Required)
+> **Important**: The repository only ships `.env.example`. You **must** create `.env` and replace the placeholder secrets before running `docker compose up`, otherwise database authentication or secret encryption will fail on startup.
+
 ```bash
 git clone https://github.com/madman4/AegisOps.git
 cd AegisOps
+
+# 1) Copy environment template
 cp .env.example .env
-# Edit .env to set strong POSTGRES_PASSWORD, APP_SECRET_KEY, and REQUIRE_AUTH=true for production
+
+# 2) Generate strong random secrets
+openssl rand -hex 16   # Use for POSTGRES_PASSWORD
+openssl rand -hex 32   # Use for APP_SECRET_KEY (AES-256-GCM encryption for AI/KMS secrets)
+openssl rand -hex 32   # Use for ADMIN_API_TOKEN (optional automation token)
+
+# 3) Edit .env and update all required values:
+#    - POSTGRES_PASSWORD=<strong-password>
+#    - APP_SECRET_KEY=<32-byte-hex-secret>
+#    - WEB_PORT=8080
+#    - REQUIRE_AUTH=true / SOAR_REQUIRE_AUTH=true / EDR_REQUIRE_AUTH=true
+#    - CORS_ORIGINS=http://<YOUR_SERVER_IP>:8080
+vi .env
+```
+
+### Step 3: Build & Start the 8-Container Stack
+```bash
 docker compose up -d --build
+docker compose ps
 ```
 
 Once containers are healthy:
-- Web Console: `http://localhost:8080`
+- Web Console: `http://<YOUR_SERVER_IP>:8080`
+- Initial admin account: `admin` / `Admin@2026` (change immediately after first login)
 - TIP Backend Health: `http://127.0.0.1:3001/api/health`
 - SOAR Engine Health: `http://localhost:8080/soar/health/live`
 - Attack Surface Engine: `http://127.0.0.1:8088/api/overview`
+- Default CVE sources and security media feeds are seeded automatically on boot and synced 10 seconds after startup.
 
-### 2. Sync All 7 Official Vulnerability Feeds
+### Step 4: Sync All 7 Official Historical Vulnerability Feeds (Optional)
 ```bash
 python3 server/sync/real_ingest.py --stage all
 ```
 Incremental stage refresh (`kev`, `epss`, `nuclei`, `poc_github`, `osv`, `finalize`) and daily automated backups can be scheduled via `scripts/backup_and_sync.sh`.
 
-### 3. Collect Host / Container Asset Fingerprints
+### Step 5: Collect Host / Container Asset Fingerprints
 Run the read-only v1.6.12 collector on any Linux/macOS/Windows server to populate Attack Surface Governance:
 ```bash
 python3 edr/client/python/collect_server_info_v1.6.12_20261211.py \
   -r edr/client/rules/services.yaml \
   --submit http://<PLATFORM_HOST>:8080/edr/api/ingest
 ```
-
-### 4. Default Credentials
-- Initial admin account: `admin` / `Admin@2026` (change immediately after first login in production).
 
 ---
 
