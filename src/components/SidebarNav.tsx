@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -521,6 +521,37 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     ]
   );
 
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const cancelHoverClose = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  const scheduleHoverClose = () => {
+    if (pinned) return;
+    cancelHoverClose();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setOpenRail(null);
+      hoverCloseTimerRef.current = null;
+    }, 160);
+  };
+
+  useEffect(() => {
+    return () => cancelHoverClose();
+  }, []);
+
+  const handleRailHover = (rail: (typeof RAIL_META)[number]) => {
+    cancelHoverClose();
+    if (rail.hasDrawer) {
+      setOpenRail(rail.id);
+    } else if (!pinned) {
+      setOpenRail(null);
+    }
+  };
+
   const handleRailClick = (rail: (typeof RAIL_META)[number]) => {
     if (!rail.hasDrawer) {
       if (rail.id === 'overview') onSelectTab('dashboard');
@@ -731,6 +762,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             <button
               key={rail.id}
               type="button"
+              onMouseEnter={() => handleRailHover(rail)}
               onClick={() => handleRailClick(rail)}
               title={rail.title}
               className="relative w-full py-1.5 px-0.5 flex flex-col items-center justify-center gap-1 rounded-lg cursor-pointer group transition-colors"
@@ -783,21 +815,23 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   return (
     <>
       {/* Desktop Sticky Narrow Rail + Docked or Floating 2nd/3rd-Level Drawer */}
-      <div className="hidden lg:flex shrink-0 sticky top-0 h-screen z-40">
+      <div
+        className="hidden lg:flex shrink-0 sticky top-0 h-screen z-40"
+        onMouseEnter={cancelHoverClose}
+        onMouseLeave={scheduleHoverClose}
+      >
         {renderRailContent()}
         {effectiveDrawerRail && pinned && renderDrawerPanel(false)}
       </div>
 
-      {/* Desktop Floating Overlay Drawer (when unpinned) */}
+      {/* Desktop Floating Overlay Drawer (when unpinned, opens on hover & auto-closes on mouse leave) */}
       {effectiveDrawerRail && !pinned && (
-        <div className="hidden lg:block fixed inset-0 z-40 pointer-events-none">
-          <div
-            className="fixed inset-0 left-[72px] bg-slate-900/10 pointer-events-auto"
-            onClick={() => setOpenRail(null)}
-          />
-          <div className="fixed left-[72px] top-0 bottom-0 shadow-2xl pointer-events-auto">
-            {renderDrawerPanel(false)}
-          </div>
+        <div
+          className="hidden lg:block fixed left-[72px] top-0 bottom-0 z-40 shadow-xl"
+          onMouseEnter={cancelHoverClose}
+          onMouseLeave={scheduleHoverClose}
+        >
+          {renderDrawerPanel(false)}
         </div>
       )}
 
