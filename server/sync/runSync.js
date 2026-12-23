@@ -26,10 +26,9 @@ function mapSeverity(score, rawLabel, cweId, text) {
   return 'MEDIUM';
 }
 
-function extractCveJsonsFromZip(buf) {
+function extractNamedCveJsonsFromZip(buf) {
   const results = [];
   if (!buf || buf.length < 22) return results;
-  // Locate End of Central Directory (0x06054b50)
   let eocd = -1;
   const minOffset = Math.max(0, buf.length - 65557);
   for (let i = buf.length - 22; i >= minOffset; i--) {
@@ -65,12 +64,16 @@ function extractCveJsonsFromZip(buf) {
     try {
       const slice = buf.subarray(dataStart, dataEnd);
       const raw = method === 0 ? slice : method === 8 ? zlib.inflateRawSync(slice) : null;
-      if (raw) results.push(raw.toString('utf8'));
+      if (raw) results.push({ fileName, text: raw.toString('utf8') });
     } catch {
       // skip corrupt entry
     }
   }
   return results;
+}
+
+function extractCveJsonsFromZip(buf) {
+  return extractNamedCveJsonsFromZip(buf).map((item) => item.text);
 }
 
 function parseCveV5Record(rawText) {
@@ -600,7 +603,122 @@ async function syncGenericUrlSource(src) {
   };
 }
 
-export async function syncPocInGithub(sourceId = 'poc_github') {
+async function syncPocInGithubFullZip(sourceId = 'poc_github') {
+  const archiveUrl = applyGithubMirror('https://github.com/nomi-sec/PoC-in-GitHub/archive/refs/heads/master.zip');
+  const res = await fetch(archiveUrl, {
+    headers: getGithubHeaders(),
+    redirect: 'follow',
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!res.ok) {
+    throw new Error(`PoC-in-GitHub 全量归档包下载失败 HTTP ${res.status}（境内云主机请配置 GITHUB_PROXY_PREFIX）`);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  const entries = extractNamedCveJsonsFromZip(buf);
+
+  const { rows: existingRows } = await pool.query('SELECT cve_id FROM vulnerabilities');
+  const existingSet = new Set(existingRows.map((r) => r.cve_id));
+  const { rows: existingPocs } = await pool.query(`SELECT cve_id, url FROM poc_evidences WHERE source = 'PoC-in-GitHub'`);
+  const existingUrlSet = new Set(existingPocs.map((r) => `${r.cve_id}|${r.url}`));
+
+  let fetchedRepos = 0;
+  let insertedRepos = 0;
+  const matchedCves = new Set();
+  const batch = [];
+
+  const flushBatch = async () => {
+    if (batch.length === 0) return;
+    const cveIds = [];
+    const refIds = [];
+    const titles = [];
+    const urls = [];
+    const starsArr = [];
+    const dates = [];
+    for (const row of batch) {
+      cveIds.push(row.cveId);
+      refIds.push(row.refId);
+      titles.push(row.title);
+      urls.push(row.url);
+      starsArr.push(row.stars);
+      dates.push(row.createdAt);
+    }
+    await pool.query(
+      `INSERT INTO poc_evidences (cve_id, source, tier, ref_id, title, url, stars, verified, created_at)
+       SELECT cve_id, 'PoC-in-GitHub', 3, ref_id, title, url, stars, 0, created_at
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::text[])
+         AS t(cve_id, ref_id, title, url, stars, created_at)`,
+      [cveIds, refIds, titles, urls, starsArr, dates]
+    );
+    insertedRepos += batch.length;
+    batch.length = 0;
+  };
+
+  for (const entry of entries) {
+    const m = entry.fileName.match(/(CVE-\d{4}-\d{4,7})\.json$/i);
+    if (!m) continue;
+    const cveId = m[1].toUpperCase();
+    let repos;
+    try {
+      repos = JSON.parse(entry.text);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(repos)) continue;
+    for (const repo of repos) {
+      fetchedRepos += 1;
+      const repoUrl = String(repo.html_url || '').trim();
+      if (!repoUrl) continue;
+      if (!existingSet.has(cveId)) continue;
+      const dedupKey = `${cveId}|${repoUrl}`;
+      if (existingUrlSet.has(dedupKey)) {
+        matchedCves.add(cveId);
+        continue;
+      }
+      existingUrlSet.add(dedupKey);
+      matchedCves.add(cveId);
+      batch.push({
+        cveId,
+        refId: String(repo.full_name || repo.name || repo.id || '').slice(0, 120),
+        title: String(repo.description || repo.full_name || cveId).slice(0, 240),
+        url: repoUrl,
+        stars: Number(repo.stargazers_count) || 0,
+        createdAt: String(repo.created_at || new Date().toISOString()).slice(0, 10),
+      });
+      if (batch.length >= 500) {
+        await flushBatch();
+      }
+    }
+  }
+  await flushBatch();
+
+  if (matchedCves.size > 0) {
+    await pool.query(`UPDATE vulnerabilities SET has_public_exploit = 1 WHERE cve_id = ANY($1::text[])`, [Array.from(matchedCves)]);
+  }
+  const { rows: pocCnt } = await pool.query(`SELECT COUNT(*)::int AS c FROM poc_evidences WHERE source = 'PoC-in-GitHub'`);
+  const totalPoc = pocCnt[0]?.c || insertedRepos;
+  await pool.query(
+    `UPDATE sync_sources SET last_sync_at = NOW(), status = 'SYNCED', record_count = $1 WHERE id = $2`,
+    [totalPoc > 0 ? totalPoc : fetchedRepos, sourceId]
+  );
+
+  return {
+    fetched: fetchedRepos,
+    matched: totalPoc,
+    message: `全量归档包同步完成（解析 ${entries.length} 个 CVE 文件 / ${fetchedRepos} 条 PoC，当前库内已关联 ${totalPoc} 条，本次新增 ${insertedRepos} 条）`,
+  };
+}
+
+export async function syncPocInGithub(sourceId = 'poc_github', mode = 'auto') {
+  // Auto-select full master.zip archive on fresh deploy (< 1000 PoC records in DB) or when mode === 'full'
+  if (mode === 'full') {
+    return syncPocInGithubFullZip(sourceId);
+  }
+  if (mode === 'auto') {
+    const { rows } = await pool.query(`SELECT COUNT(*)::int AS c FROM poc_evidences WHERE source = 'PoC-in-GitHub'`);
+    if ((rows[0]?.c || 0) < 1000) {
+      return syncPocInGithubFullZip(sourceId);
+    }
+  }
   // Incremental online sync via GitHub Commits API -> fetch recently added/updated CVE-*.json via raw/mirror
   const commitsRes = await fetch('https://api.github.com/repos/nomi-sec/PoC-in-GitHub/commits?per_page=10', {
     headers: getGithubHeaders({ Accept: 'application/vnd.github+json' }),
@@ -695,7 +813,8 @@ export async function syncPocInGithub(sourceId = 'poc_github') {
   };
 }
 
-export async function triggerSync(sourceId = 'all') {
+export async function triggerSync(sourceId = 'all', options = {}) {
+  const mode = options.mode === 'full' ? 'full' : options.mode === 'incremental' ? 'incremental' : 'auto';
   await ensureDefaultSyncSources();
   const { rows: allSources } =
     sourceId === 'all'
@@ -719,7 +838,7 @@ export async function triggerSync(sourceId = 'all') {
       } else if (src.id === 'exploit_db' || urlLow.includes('files_exploits.csv') || nameLow.includes('exploit-db')) {
         info = await syncExploitDb(src.id, src.source_url);
       } else if (src.id === 'poc_github' || urlLow.includes('poc-in-github') || nameLow.includes('poc-in-github')) {
-        info = await syncPocInGithub(src.id);
+        info = await syncPocInGithub(src.id, mode);
       } else {
         info = await syncGenericUrlSource(src);
       }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { initSchema, pool, waitForDatabase } from './db.js';
+import { getCommandCenterV2Data } from './services/commandCenterV2.js';
 import { ensureDefaultSyncSources, triggerSync } from './sync/runSync.js';
 import {
   dispatchToChannel,
@@ -1123,8 +1124,8 @@ app.delete('/api/sync/sources/:id', requireAdminAuth, async (req, res, next) => 
 
 app.post('/api/sync/trigger', requireAdminAuth, async (req, res, next) => {
   try {
-    const { sourceId = 'all' } = req.body || {};
-    const result = await triggerSync(sourceId);
+    const { sourceId = 'all', mode = 'auto' } = req.body || {};
+    const result = await triggerSync(sourceId, { mode });
     dashboardCache.clear();
     clearHotRankCache();
     broadcastHotIntelEvent('hot_intel_updated', {
@@ -3972,6 +3973,16 @@ app.get('/api/ops/metrics', async (req, res, next) => {
   }
 });
 
+app.get('/api/dashboard/command-center-v2', async (req, res, next) => {
+  try {
+    const g = String(req.query?.granularity || 'day');
+    const validG = ['day', 'week', 'month', 'quarter'].includes(g) ? g : 'day';
+    res.json(await getCommandCenterV2Data(pool, { granularity: validG }));
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/platform-audit/logs', async (req, res, next) => {
   try {
     res.json({
@@ -4172,6 +4183,11 @@ async function bootstrap() {
         epssStatus = ep.results?.[0]?.status || 'ok';
       } catch (e) {
         epssStatus = `err:${e?.message?.slice(0, 40)}`;
+      }
+      // On startup, also auto-initialize Exploit-DB and PoC-in-GitHub (uses full archive automatically if DB is fresh)
+      if (reason === 'startup') {
+        await triggerSync('exploit_db', { mode: 'auto' }).catch(() => {});
+        await triggerSync('poc_github', { mode: 'auto' }).catch(() => {});
       }
 
       const mediaRes = await refreshHotIntelFeeds(reason);

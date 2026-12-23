@@ -117,12 +117,12 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
     loadData();
   }, []);
 
-  const handleSync = async (id: string) => {
-    setSyncingId(id);
+  const handleSync = async (id: string, mode: 'auto' | 'full' | 'incremental' = 'auto') => {
+    setSyncingId(mode === 'full' && id === 'all' ? 'all_full' : id);
     setToast(null);
     setShowRawSyncJson(false);
     try {
-      const res = await triggerSyncSource(id);
+      const res = await triggerSyncSource(id, mode);
       setSources(res.sources);
       setLogs(res.logs || []);
       const results = res.results || [];
@@ -538,11 +538,20 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
             </button>
             <button
               disabled={syncingId !== null}
-              onClick={() => handleSync('all')}
+              onClick={() => handleSync('all', 'full')}
+              title="首次部署或数据不完整时点击，拉取全量归档包初始化（含 PoC-in-GitHub 完整包、CISA KEV、EPSS、Exploit-DB 等）"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 text-white hover:bg-slate-900 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <Database className="w-3.5 h-3.5" />
+              {syncingId === 'all_full' ? '正在执行全量初始化...' : '全量历史初始化'}
+            </button>
+            <button
+              disabled={syncingId !== null}
+              onClick={() => handleSync('all', 'auto')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncingId === 'all' ? 'animate-spin' : ''}`} />
-              {syncingId === 'all' ? '正在执行增量同步...' : '立即全量同步'}
+              {syncingId === 'all' ? '正在执行增量同步...' : '立即同步'}
             </button>
           </div>
         </div>

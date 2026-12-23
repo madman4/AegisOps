@@ -160,7 +160,10 @@ export function deleteSyncSource(id: string): Promise<{ ok: boolean }> {
   return fetchJson(`/api/sync/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export function triggerSyncSource(sourceId = 'all'): Promise<{
+export function triggerSyncSource(
+  sourceId = 'all',
+  mode: 'auto' | 'full' | 'incremental' = 'auto'
+): Promise<{
   ok: boolean;
   syncedAt: string;
   results: Array<{
@@ -178,7 +181,7 @@ export function triggerSyncSource(sourceId = 'all'): Promise<{
   return fetchJson('/api/sync/trigger', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sourceId }),
+    body: JSON.stringify({ sourceId, mode }),
   });
 }
 
@@ -4285,4 +4288,122 @@ export function triggerSoarIncidentLoopStageApi(payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+// ================= Command Center V2.0 (5-Layer Executive Dashboard) =================
+export interface CommandCenterKpiItem {
+  key: string;
+  label: string;
+  value: number | null;
+  display: string;
+  unit: string;
+  subText: string;
+  deltaText: string;
+  deltaType: 'up_bad' | 'down_good' | 'flat';
+  targetLabel: string;
+  formula: string;
+  dataSource: string;
+  drillAction: string;
+  severityTone: 'danger' | 'warn' | 'ok' | 'neutral';
+}
+
+export interface CommandCenterRiskDist {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  total: number;
+}
+
+export interface CommandCenterTrendPoint {
+  label: string;
+  newCount: number;
+  closedCount: number;
+  openStock: number;
+}
+
+export interface CommandCenterPriorityRisk {
+  risk_id: string;
+  title: string;
+  risk_type: string;
+  risk_level: 'critical' | 'high' | 'medium' | 'low';
+  priority: 'P0' | 'P1' | 'P2' | 'P3';
+  score: number;
+  domain: 'network' | 'data' | 'identity';
+  domain_label: string;
+  asset_uuid: string;
+  asset_name: string;
+  affected_asset_count: number;
+  asset_criticality: string;
+  asset_criticality_label: string;
+  is_core_asset: boolean;
+  internet_exposed: boolean;
+  cve_id: string;
+  discovered_at: string;
+  owner_name: string;
+  due_at: string | null;
+  overdue: boolean;
+  status: string;
+  remediation_advice: string;
+}
+
+export interface CommandCenterCapabilityDomain {
+  key: 'network' | 'data' | 'identity';
+  title: string;
+  navTab: string;
+  riskCount: number;
+  coverageRate: number | null;
+  metrics: Array<{
+    label: string;
+    value: string;
+    detail: string;
+    available: boolean;
+    alert?: boolean;
+  }>;
+}
+
+export interface CommandCenterWorkbenchTask {
+  id: string;
+  category:
+    | 'alert_triage'
+    | 'risk_fix'
+    | 'overdue_task'
+    | 'approval_pending'
+    | 'asset_owner'
+    | 'data_security'
+    | 'incident_response';
+  category_label: string;
+  priority: 'P0' | 'P1' | 'P2' | 'P3';
+  title: string;
+  target: string;
+  owner: string;
+  due_at: string | null;
+  overdue: boolean;
+  remaining_hours: number | null;
+  status: string;
+  risk_id?: string;
+  incident_id?: string;
+  nav_tab: string;
+}
+
+export interface CommandCenterV2Response {
+  generatedAt: string;
+  granularity: 'day' | 'week' | 'month' | 'quarter';
+  kpis: CommandCenterKpiItem[];
+  riskPosture: {
+    distribution: Record<'all' | 'network' | 'data' | 'identity', CommandCenterRiskDist>;
+    trend: CommandCenterTrendPoint[];
+  };
+  priorityRisks: CommandCenterPriorityRisk[];
+  capabilities: CommandCenterCapabilityDomain[];
+  workbench: {
+    counts: Record<string, number>;
+    tasks: CommandCenterWorkbenchTask[];
+  };
+}
+
+export function fetchCommandCenterV2(
+  granularity: 'day' | 'week' | 'month' | 'quarter' = 'day'
+): Promise<CommandCenterV2Response> {
+  return fetchJson(`/api/dashboard/command-center-v2?granularity=${encodeURIComponent(granularity)}`);
 }
