@@ -1107,6 +1107,30 @@ export async function initSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_copilot_analyses_created ON copilot_analyses (created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS sec_dept_tickets (
+      id TEXT PRIMARY KEY,
+      ticket_no TEXT NOT NULL,
+      title TEXT NOT NULL,
+      department TEXT DEFAULT '',
+      business_system TEXT DEFAULT '',
+      discovery_method TEXT DEFAULT '',
+      vuln_type TEXT DEFAULT '主机漏洞',
+      requester TEXT DEFAULT '',
+      verifier TEXT DEFAULT '',
+      assignees TEXT DEFAULT '',
+      cc_list TEXT DEFAULT '',
+      issued_at TEXT DEFAULT '',
+      remediation_advice TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      vuln_count INTEGER NOT NULL DEFAULT 0,
+      source_mode TEXT NOT NULL DEFAULT 'manual_upload',
+      soar_incident_id TEXT DEFAULT '',
+      soar_incident_no TEXT DEFAULT '',
+      raw_json JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_sec_dept_tickets_created ON sec_dept_tickets (created_at DESC);
   `);
 }
 

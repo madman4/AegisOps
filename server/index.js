@@ -3983,6 +3983,295 @@ app.get('/api/dashboard/command-center-v2', async (req, res, next) => {
   }
 });
 
+// ================= Security Department Ticket Ingest (API Push + Manual Upload) & Delegation =================
+const SEC_TICKET_DEFAULT_TOKEN = process.env.SEC_TICKET_INGEST_TOKEN || 'aegisops-sec-ticket-2026';
+
+function parseSecTicketCsv(csvText) {
+  const lines = String(csvText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+  const splitCsvLine = (line) => {
+    const cols = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        inQ = !inQ;
+      } else if (ch === ',' && !inQ) {
+        cols.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cols.push(cur.trim());
+    return cols;
+  };
+  const headers = splitCsvLine(lines[0]).map((h) => h.replace(/^\uFEFF/, '').trim().toLowerCase());
+  const findIdx = (...names) => headers.findIndex((h) => names.some((n) => h.includes(n)));
+  const iName = findIdx('漏洞名称', 'vuln_name', 'title', 'name');
+  const iSev = findIdx('漏洞影响等级', '等级', 'severity', 'level');
+  const iCat = findIdx('漏洞分类', 'category', 'type');
+  const iStatus = findIdx('漏洞状态', 'status');
+  const iIp = findIdx('主机ip', 'ip', 'host_ip', 'host');
+  const iOverdue = findIdx('是否逾期', 'overdue');
+
+  const out = [];
+  for (let r = 1; r < lines.length; r++) {
+    const cols = splitCsvLine(lines[r]);
+    const vulnName = iName >= 0 ? cols[iName] : cols[0] || '';
+    if (!vulnName) continue;
+    out.push({
+      vuln_name: vulnName,
+      severity: iSev >= 0 ? cols[iSev] : '高危',
+      vuln_category: iCat >= 0 ? cols[iCat] : '',
+      status: iStatus >= 0 ? cols[iStatus] : '待处置',
+      host_ip: iIp >= 0 ? cols[iIp] : '',
+      overdue: iOverdue >= 0 ? cols[iOverdue] : '否',
+    });
+  }
+  return out;
+}
+
+function normalizeTicketSeverity(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (/严重|超危|critical|p0/.test(s)) return 'critical';
+  if (/高危|high|p1/.test(s)) return 'high';
+  if (/中危|medium|p2/.test(s)) return 'medium';
+  if (/低危|low|p3/.test(s)) return 'low';
+  return 'high';
+}
+
+app.get('/api/soar/sec-ticket/config', async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT * FROM sec_dept_tickets ORDER BY created_at DESC LIMIT 30`);
+    res.json({
+      ingestPath: '/api/soar/sec-ticket/ingest',
+      ingestToken: SEC_TICKET_DEFAULT_TOKEN,
+      items: rows,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/soar/sec-ticket/ingest', async (req, res, next) => {
+  try {
+    // Allow either valid X-Ingest-Token (for external security-dept ticket API push) OR authenticated admin session
+    const headerToken = String(req.headers['x-ingest-token'] || req.body?.ingest_token || '').trim();
+    const tokenOk = headerToken && headerToken === SEC_TICKET_DEFAULT_TOKEN;
+    if (!tokenOk) {
+      const sess = await getSessionUser(req).catch(() => null);
+      const adminBearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const envAdmin = String(process.env.ADMIN_API_TOKEN || '').trim();
+      const authRequired = String(process.env.REQUIRE_AUTH || 'false').toLowerCase() === 'true';
+      if (authRequired && !sess?.user && !(envAdmin && adminBearer === envAdmin)) {
+        return res.status(401).json({ error: '未授权：请先登录管理员账号或在请求头携带有效的 X-Ingest-Token' });
+      }
+    }
+
+    const b = req.body || {};
+    const ticketNo = String(b.ticket_no || b['工单编号'] || `LDCZ${Date.now()}`).trim();
+    const department = String(b.department || b['所属部门'] || '安全运营部门').trim();
+    const businessSystem = String(b.business_system || b.system_name || b['所属系统'] || '核心业务系统').trim();
+    const discoveryMethod = String(b.discovery_method || b['发现方式'] || '安全扫描/安全部下发').trim();
+    const vulnType = String(b.vuln_type || b['漏洞类型'] || '主机漏洞').trim();
+    const requester = String(b.requester || b.initiator || b['发起人'] || '安全部门').trim();
+    const verifier = String(b.verifier || b.reviewer || b['复验人'] || '').trim();
+    const ccList = String(b.cc_list || b.cc_users || b['抄送人'] || '').trim();
+    const assignees = String(b.assignees || b['处置人'] || requester || '安全值班').trim();
+    const issuedAt = String(b.issued_at || b.initiated_at || b['发起时间'] || new Date().toISOString().slice(0, 19).replace('T', ' ')).trim();
+    const remediationAdvice = String(b.remediation_advice || b['处置建议'] || '').trim();
+    const description = String(b.description || b['工单描述'] || '').trim();
+    const sourceMode = b.source_mode === 'api_push' || tokenOk ? 'api_push' : 'manual_upload';
+    const rawTitle = String(b.title || b['工单标题'] || `${vulnType}-${department}-${businessSystem}`).trim();
+    const fullTitle = rawTitle.includes(ticketNo) ? rawTitle : `${rawTitle} (${ticketNo})`;
+
+    let items = Array.isArray(b.items)
+      ? b.items
+      : Array.isArray(b.vulnerabilities)
+      ? b.vulnerabilities
+      : Array.isArray(b['资产漏洞'])
+      ? b['资产漏洞']
+      : [];
+    if (items.length === 0 && typeof b.csv_content === 'string' && b.csv_content.trim()) {
+      items = parseSecTicketCsv(b.csv_content);
+    }
+
+    const normalizedItems = items
+      .map((it) => {
+        const vulnName = String(it.vuln_name || it['漏洞名称'] || it.title || it.name || '').trim();
+        if (!vulnName) return null;
+        const sev = normalizeTicketSeverity(it.severity || it['漏洞影响等级'] || it.level);
+        const cveMatch = vulnName.match(/CVE-\d{4}-\d{4,7}/i);
+        return {
+          vuln_name: vulnName,
+          cve_id: String(it.cve_id || (cveMatch ? cveMatch[0].toUpperCase() : '')).trim(),
+          severity: sev,
+          vuln_category: String(it.vuln_category || it['漏洞分类'] || vulnType).trim(),
+          status: String(it.status || it.vuln_status || it['漏洞状态'] || '待处置').trim(),
+          host_ip: String(it.host_ip || it['主机IP'] || it['主机ip'] || it.ip || '0.0.0.0').trim(),
+          overdue: /是|true|1|yes/i.test(String(it.overdue ?? it.is_overdue ?? it['是否逾期'] ?? '')),
+        };
+      })
+      .filter(Boolean);
+
+    const sevRank = { critical: 0, high: 1, medium: 2, low: 3 };
+    const highestSev = normalizedItems.reduce(
+      (best, it) => (sevRank[it.severity] < sevRank[best] ? it.severity : best),
+      normalizeTicketSeverity(b.severity || 'high')
+    );
+    const firstCve = normalizedItems.find((i) => i.cve_id)?.cve_id || '';
+    const primaryOwner = assignees.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean)[0] || '安全值班';
+
+    const summaryLines = [
+      `【安全部门下发工单】单号：${ticketNo} · 发现方式：${discoveryMethod} · 漏洞类型：${vulnType}`,
+      `所属部门：${department} · 所属系统：${businessSystem}`,
+      `发起人：${requester}${verifier ? ` · 复验人：${verifier}` : ''} · 处置人：${assignees}${ccList ? ` · 抄送：${ccList}` : ''}`,
+      `资产漏洞总数：${normalizedItems.length} 项${remediationAdvice ? ` · 处置建议：${remediationAdvice}` : ''}`,
+      description ? `说明：${description}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    // 1. Create SOAR Incident via SOAR API
+    const soarBase = (process.env.SOAR_API_URL || 'http://soar-api:8000').replace(/\/+$/, '');
+    const soarHeaders = { 'Content-Type': 'application/json' };
+    if (process.env.ADMIN_API_TOKEN) soarHeaders.Authorization = `Bearer ${process.env.ADMIN_API_TOKEN}`;
+    else if (req.headers.authorization) soarHeaders.Authorization = req.headers.authorization;
+    if (req.headers.cookie) soarHeaders.Cookie = req.headers.cookie;
+
+    const createRes = await fetch(`${soarBase}/api/v1/incidents`, {
+      method: 'POST',
+      headers: soarHeaders,
+      body: JSON.stringify({
+        cve_id: firstCve || null,
+        title: `[安全部工单] ${fullTitle}`.slice(0, 220),
+        severity: highestSev,
+        commander: primaryOwner,
+        trigger_source: sourceMode === 'api_push' ? 'sec_dept_ticket_api' : 'sec_dept_ticket_upload',
+        summary: summaryLines.slice(0, 1200),
+        sla_hours: highestSev === 'critical' ? 24 : 72,
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const soarBody = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !soarBody?.incident?.id) {
+      throw new Error(soarBody?.detail || soarBody?.error || `创建 SOAR 事件失败 (HTTP ${createRes.status})`);
+    }
+    const inc = soarBody.incident;
+
+    // 2. Populate real delegatable work orders into incident_work_orders for every vulnerability item
+    let createdWoCount = 0;
+    if (normalizedItems.length > 0) {
+      // Remove default placeholder work order if present
+      await pool.query(
+        `DELETE FROM incident_work_orders WHERE incident_id = $1 AND hostname = 'secops-triage-scope'`,
+        [inc.id]
+      );
+      const dueAt = new Date(Date.now() + (highestSev === 'critical' ? 24 : 72) * 3600_000);
+      const assigneePool = assignees.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean);
+      const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+
+      for (let i = 0; i < normalizedItems.length; i++) {
+        const it = normalizedItems[i];
+        const woId = crypto.randomUUID();
+        const woNo = `WO-${dateStamp}-${String(i + 1).padStart(3, '0')}`;
+        const woOwner = assigneePool[i % Math.max(1, assigneePool.length)] || primaryOwner;
+        const woStatus = /已处置|已修复|完成|closed|done/i.test(it.status) ? 'verified' : 'unclaimed';
+        const woNote = `来源安全部工单 ${ticketNo} | 漏洞分类:${it.vuln_category} | 等级:${it.severity.toUpperCase()} | 发起人:${requester}${verifier ? ` | 复验人:${verifier}` : ''}`;
+        await pool.query(
+          `INSERT INTO incident_work_orders
+             (id, incident_id, work_order_no, hostname, ip_address, business_unit, owner, component, status, due_at, note, external_ticket_system, external_ticket_id, external_sync_status, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'安全部门下发工单',$12,'synced',NOW(),NOW())`,
+          [
+            woId,
+            inc.id,
+            woNo,
+            businessSystem.slice(0, 120),
+            it.host_ip.slice(0, 60),
+            department.slice(0, 120),
+            woOwner.slice(0, 120),
+            it.vuln_name.slice(0, 195),
+            woStatus,
+            it.overdue ? new Date(Date.now() - 3600_000) : dueAt,
+            woNote,
+            ticketNo.slice(0, 120),
+          ]
+        );
+        createdWoCount += 1;
+      }
+    }
+
+    // 3. Record ticket ingest ledger
+    const ticketId = `sdt_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const { rows: ticketRows } = await pool.query(
+      `INSERT INTO sec_dept_tickets
+         (id, ticket_no, title, department, business_system, discovery_method, vuln_type, requester, verifier, assignees, cc_list, issued_at, remediation_advice, description, vuln_count, source_mode, soar_incident_id, soar_incident_no, raw_json)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)
+       RETURNING *`,
+      [
+        ticketId,
+        ticketNo,
+        fullTitle,
+        department,
+        businessSystem,
+        discoveryMethod,
+        vulnType,
+        requester,
+        verifier,
+        assignees,
+        ccList,
+        issuedAt,
+        remediationAdvice,
+        description,
+        normalizedItems.length,
+        sourceMode,
+        String(inc.id),
+        String(inc.incident_no || ''),
+        JSON.stringify({ items: normalizedItems.slice(0, 200) }),
+      ]
+    );
+
+    res.json({
+      ok: true,
+      incident_id: inc.id,
+      incident_no: inc.incident_no,
+      work_orders_created: createdWoCount,
+      ticket: ticketRows[0],
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delegate / Reassign a SOAR Work Order (工单委派/转派)
+app.post('/api/soar/work-orders/:id/delegate', requireAdminAuth, async (req, res, next) => {
+  try {
+    const newOwner = String(req.body?.owner || '').trim();
+    const reason = String(req.body?.reason || '').trim();
+    if (!newOwner) return res.status(400).json({ error: '请填写委派/转派目标责任人' });
+    const actor = req.authUser?.username || 'admin';
+    const { rows: curRows } = await pool.query(`SELECT * FROM incident_work_orders WHERE id = $1`, [req.params.id]);
+    if (!curRows.length) return res.status(404).json({ error: '未找到指定处置工单' });
+    const prevOwner = curRows[0].owner;
+    const appendNote = `[委派转派 ${new Date().toLocaleString('zh-CN')}] ${actor} 将工单由「${prevOwner}」转派给「${newOwner}」${reason ? `（备注：${reason}）` : ''}`;
+    const nextNote = curRows[0].note ? `${curRows[0].note}\n${appendNote}` : appendNote;
+    const { rows } = await pool.query(
+      `UPDATE incident_work_orders SET owner = $1, note = $2, updated_at = NOW() WHERE id = $3 RETURNING *`,
+      [newOwner, nextNote, req.params.id]
+    );
+    res.json({ ok: true, work_order: rows[0], message: `已将工单转派给 ${newOwner}` });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/platform-audit/logs', async (req, res, next) => {
   try {
     res.json({

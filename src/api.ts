@@ -4407,3 +4407,81 @@ export function fetchCommandCenterV2(
 ): Promise<CommandCenterV2Response> {
   return fetchJson(`/api/dashboard/command-center-v2?granularity=${encodeURIComponent(granularity)}`);
 }
+
+// ================= Security Department Ticket Ingest & Work Order Delegation =================
+export interface SecDeptTicketRecord {
+  id: string;
+  ticket_no: string;
+  title: string;
+  department: string;
+  business_system: string;
+  discovery_method: string;
+  vuln_type: string;
+  requester: string;
+  verifier: string;
+  assignees: string;
+  cc_list: string;
+  issued_at: string;
+  vuln_count: number;
+  source_mode: 'api_push' | 'manual_upload';
+  soar_incident_id: string;
+  soar_incident_no: string;
+  created_at: string;
+}
+
+export function fetchSecTicketConfig(): Promise<{
+  ingestPath: string;
+  ingestToken: string;
+  items: SecDeptTicketRecord[];
+}> {
+  return fetchJson('/api/soar/sec-ticket/config');
+}
+
+export function ingestSecDeptTicketApi(payload: {
+  ticket_no: string;
+  title: string;
+  department: string;
+  business_system: string;
+  discovery_method?: string;
+  vuln_type?: string;
+  requester?: string;
+  verifier?: string;
+  assignees?: string;
+  cc_list?: string;
+  issued_at?: string;
+  remediation_advice?: string;
+  description?: string;
+  source_mode?: 'manual_upload' | 'api_push';
+  csv_content?: string;
+  items?: Array<{
+    vuln_name: string;
+    severity?: string;
+    vuln_category?: string;
+    status?: string;
+    host_ip?: string;
+    overdue?: string | boolean;
+  }>;
+}): Promise<{
+  ok: boolean;
+  incident_id: string;
+  incident_no: string;
+  work_orders_created: number;
+  ticket: SecDeptTicketRecord;
+}> {
+  return fetchJson('/api/soar/sec-ticket/ingest', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function delegateSoarWorkOrderApi(
+  workOrderId: string,
+  payload: { owner: string; reason?: string }
+): Promise<{ ok: boolean; message: string }> {
+  return fetchJson(`/api/soar/work-orders/${encodeURIComponent(workOrderId)}/delegate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}

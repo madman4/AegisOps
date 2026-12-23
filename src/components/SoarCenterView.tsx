@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRightLeft,
   Ban,
   Bot,
   Check,
@@ -10,6 +11,7 @@ import {
   Copy,
   Eye,
   ExternalLink,
+  FileSpreadsheet,
   GitBranch,
   Inbox,
   Play,
@@ -35,6 +37,7 @@ import {
   createIncidentChatGroup,
   createSoarAsset,
   createSoarIncident,
+  delegateSoarWorkOrderApi,
   deleteSoarAsset,
   dispatchSoarBattleReport,
   dispatchSoarWorkOrderExternal,
@@ -79,6 +82,7 @@ import {
 import type { AuthUser } from '../types';
 import { SoarPlaybookManager, SoarResponderManager } from './SoarPlaybookManager';
 import { SoarWorkOrdersView } from './SoarWorkOrdersView';
+import { SecDeptTicketModal } from './SecDeptTicketModal';
 
 export type SoarSection = 'command' | 'work_orders' | 'playbooks' | 'responders';
 
@@ -501,6 +505,11 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
   });
   const [socContainmentTarget, setSocContainmentTarget] = useState('');
   const [socImportOpen, setSocImportOpen] = useState(false);
+  const [secTicketOpen, setSecTicketOpen] = useState(false);
+  const [delegateWo, setDelegateWo] = useState<SoarWorkOrder | null>(null);
+  const [delegateOwner, setDelegateOwner] = useState('');
+  const [delegateReason, setDelegateReason] = useState('');
+  const [delegating, setDelegating] = useState(false);
   const [socImportLoading, setSocImportLoading] = useState(false);
   const [socImportTickets, setSocImportTickets] = useState<AgenticSocTicketSummary[]>([]);
   const [socImportAudits, setSocImportAudits] = useState<DataRiskEvent[]>([]);
@@ -567,6 +576,26 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
       }
     } catch {
       // ignore
+    }
+  };
+
+  const handleDelegateWorkOrder = async () => {
+    if (!delegateWo || !delegateOwner.trim()) return;
+    setDelegating(true);
+    try {
+      await delegateSoarWorkOrderApi(delegateWo.id, {
+        owner: delegateOwner.trim(),
+        reason: delegateReason.trim() || undefined,
+      });
+      setToast(`工单 ${delegateWo.work_order_no} 已转派给「${delegateOwner.trim()}」`);
+      setDelegateWo(null);
+      setDelegateOwner('');
+      setDelegateReason('');
+      if (selectedId) await loadDetail(selectedId);
+    } catch (e) {
+      setToast(`转派失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setDelegating(false);
     }
   };
 
@@ -1210,8 +1239,15 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setSecTicketOpen(true)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" /> 引入安全部工单
+          </button>
+          <button
+            type="button"
             onClick={handleOpenSocImport}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
           >
             <Inbox className="w-3.5 h-3.5" /> 引入 SOC 事件
           </button>
@@ -1736,6 +1772,20 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                                   {act.label}
                                 </button>
                               ))}
+                              {wo.status !== 'verified' && wo.status !== 'exempted' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDelegateWo(wo);
+                                    setDelegateOwner(wo.owner || '');
+                                    setDelegateReason('');
+                                  }}
+                                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                  title="委派 / 转派给其他处置人"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" /> 转派
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2952,6 +3002,98 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
                 <pre className="p-4 rounded-xl bg-slate-950 text-slate-100 font-mono text-[11px] max-h-[380px] overflow-auto leading-relaxed whitespace-pre-wrap break-all">
                   {previewRule.content || '# 规则内容为空'}
                 </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      <SecDeptTicketModal
+        open={secTicketOpen}
+        onClose={() => setSecTicketOpen(false)}
+        onImported={async (incidentId, incidentNo, woCount) => {
+          setToast(
+            `已引入安全部工单，自动生成应急事件 ${incidentNo} 及 ${woCount} 项可委派处置工单`
+          );
+          await loadListAndOverview(incidentId);
+          await loadDetail(incidentId);
+          onChangeSection('command');
+        }}
+      />
+
+      {delegateWo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden text-xs">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-slate-900 text-sm">
+                <ArrowRightLeft className="w-4 h-4 text-blue-700" />
+                工单转派 / 委派处理
+              </div>
+              <button
+                type="button"
+                onClick={() => setDelegateWo(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1">
+                <div className="font-mono font-bold text-slate-800">{delegateWo.work_order_no}</div>
+                <div className="text-slate-600">
+                  主机：{delegateWo.hostname} ({delegateWo.ip_address}) · 组件：{delegateWo.component}
+                </div>
+                <div className="text-slate-500">当前处置人：{delegateWo.owner || '未指派'}</div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  新处置人（接手人姓名或账号） *
+                </label>
+                <input
+                  value={delegateOwner}
+                  onChange={(e) => setDelegateOwner(e.target.value)}
+                  placeholder="例如：于灏 / 韦鹏飞 / 张伟"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-blue-500"
+                />
+                {responders.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {responders.slice(0, 6).map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setDelegateOwner(r.name)}
+                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[10px] text-slate-600 cursor-pointer"
+                      >
+                        {r.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">转派说明（可选）</label>
+                <input
+                  value={delegateReason}
+                  onChange={(e) => setDelegateReason(e.target.value)}
+                  placeholder="例如：由应用运维组接手升级 Kibana 并复验"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setDelegateWo(null)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={delegating || !delegateOwner.trim()}
+                  onClick={handleDelegateWorkOrder}
+                  className="px-4 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {delegating ? '转派中...' : '确认转派'}
+                </button>
               </div>
             </div>
           </div>
