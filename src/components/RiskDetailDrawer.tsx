@@ -155,7 +155,7 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
       } else if (res.requiresApproval) {
         setNotice(`已发起高风险动作「${actionName}」审批单 (${res.approval?.id})，需审批通过后方可执行`);
       } else {
-        setNotice(`动作执行完成：${res.run.status}`);
+        setNotice(`动作状态：${res.run.status}`);
       }
       await loadDetail();
       onUpdated?.();
@@ -169,11 +169,11 @@ export const RiskDetailDrawer: React.FC<RiskDetailDrawerProps> = ({ riskId, onCl
   const handleDecideApproval = async (id: string, decision: 'approved' | 'rejected') => {
     setBusy(true);
     try {
-      await decideApprovalApi(id, {
+      const {run} = await decideApprovalApi(id, {
         decision,
         comment: decision === 'approved' ? '安全运营复核通过，批准执行' : '评估影响面过大，驳回执行',
       });
-      setNotice(decision === 'approved' ? '已批准执行并记录审计，可随时执行回滚' : '已驳回该高风险动作申请');
+      setNotice(decision === 'rejected' ? '审批已驳回' : run?.error_detail || (run?.status === 'pending_verification' ? '已提交至外部系统，等待验证' : '审批已记录，请核对执行状态'));
       await loadDetail();
       onUpdated?.();
     } catch (e: any) {

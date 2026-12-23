@@ -69,6 +69,7 @@ export const RiskOperationsStrip: React.FC<RiskOperationsStripProps> = ({
   const [metrics, setMetrics] = useState<OpsMetricItem[]>([]);
   const [opsTrend, setOpsTrend] = useState<OpsTrendPoint[]>([]);
   const [granularity, setGranularity] = useState<OpsTrendGranularity>('day');
+  const [notice,setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -110,8 +111,9 @@ export const RiskOperationsStrip: React.FC<RiskOperationsStripProps> = ({
     setBusy(true);
     try {
       await recalculateUnifiedRisksApi();
+      setNotice('风险已重新计算');
       await loadData();
-    } finally {
+    } catch (e) { setNotice(String(e)); } finally {
       setBusy(false);
     }
   };
@@ -119,9 +121,10 @@ export const RiskOperationsStrip: React.FC<RiskOperationsStripProps> = ({
   const handleQuickApprove = async (id: string, decision: 'approved' | 'rejected') => {
     setBusy(true);
     try {
-      await decideApprovalApi(id, { decision, comment: decision === 'approved' ? '统一待办中心审批通过' : '统一待办中心驳回' });
+      const {run} = await decideApprovalApi(id, { decision, comment: decision === 'approved' ? '统一待办中心审批通过' : '统一待办中心驳回' });
+      setNotice(decision === 'rejected' ? '审批已驳回' : run?.error_detail || (run?.status === 'pending_verification' ? '已提交至外部系统，等待验证' : '审批已记录，请核对执行状态'));
       await loadData();
-    } finally {
+    } catch (e) { setNotice(String(e)); } finally {
       setBusy(false);
     }
   };
@@ -255,6 +258,7 @@ export const RiskOperationsStrip: React.FC<RiskOperationsStripProps> = ({
 
   return (
     <div className="space-y-3 text-xs">
+      {notice && <div role="status">{notice}</div>}
       {/* Equal-Height Horizontal Row: Wrapped Metric Cards (Left) + Full-Bleed Trend Chart (Right) */}
       {(metrics.length > 0 || opsTrend.length > 0) && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch">

@@ -4532,6 +4532,7 @@ export interface OrchWorkItem {
   open_task_count?: number;
   evidence_count?: number;
   link_count?: number;
+  event_category?: 'intel' | 'netsec' | 'datasec';
 }
 
 export interface OrchWorkItemLink {
@@ -4597,6 +4598,17 @@ export interface OrchOverviewResponse {
     rule_protection: number;
     data_security: number;
   };
+  bucket_counts?: {
+    daily: number;
+    emergency: number;
+    history: number;
+  };
+  event_category_counts?: {
+    all: number;
+    intel: number;
+    netsec: number;
+    datasec: number;
+  };
   lifecycles: Record<OrchItemType, OrchLifecycleStage[]>;
 }
 
@@ -4634,11 +4646,14 @@ export function fetchOrchOverview(): Promise<OrchOverviewResponse> {
   return fetchJson('/api/orch/overview');
 }
 
-export function syncOrchWorkItemsApi(): Promise<{ ok: boolean; synced: Record<string, number>; total: number }> {
+export function syncOrchWorkItemsApi(): Promise<{ ok: boolean; synced: Record<string, number>; failures: string[]; total: number }> {
   return fetchJson('/api/orch/sync', { method: 'POST' });
 }
 
 export function fetchOrchWorkItems(params?: {
+  bucket?: 'all' | 'daily' | 'emergency' | 'history';
+  event_category?: 'all' | 'intel' | 'netsec' | 'datasec';
+  offset?: number;
   domain?: string;
   item_type?: string;
   severity?: string;
@@ -4648,6 +4663,9 @@ export function fetchOrchWorkItems(params?: {
   q?: string;
 }): Promise<{ items: OrchWorkItem[]; total: number }> {
   const qs = new URLSearchParams();
+  if (params?.bucket && params.bucket !== 'all') qs.set('bucket', params.bucket);
+  if (params?.event_category && params.event_category !== 'all') qs.set('event_category', params.event_category);
+  if (params?.offset) qs.set('offset', String(params.offset));
   if (params?.domain && params.domain !== 'all') qs.set('domain', params.domain);
   if (params?.item_type && params.item_type !== 'all') qs.set('item_type', params.item_type);
   if (params?.severity && params.severity !== 'all') qs.set('severity', params.severity);
@@ -4749,6 +4767,33 @@ export function createOrchTaskApi(
   });
 }
 
+export function autoDispatchOrchTaskApi(
+  workItemId: string
+): Promise<{ ok: boolean; task: OrchTask; assignee: string }> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(workItemId)}/auto-dispatch`, {
+    method: 'POST',
+  });
+}
+
+export function submitOrchStageFeedbackApi(
+  workItemId: string,
+  payload: {
+    stage_key: string;
+    stage_label: string;
+    assignee: string;
+    feedback: string;
+    change_ticket_no?: string;
+    change_system?: string;
+    mark_closed?: boolean;
+  }
+): Promise<{ ok: boolean; item: OrchWorkItem; record: Record<string, any> }> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(workItemId)}/stage-feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function updateOrchTaskApi(
   taskId: string,
   payload: { status?: OrchTask['status']; assignee?: string; note?: string }
@@ -4814,7 +4859,7 @@ export interface OrchWorkflowRun {
   workflow_name: string;
   workflow_version: number;
   work_item_id: string;
-  status: 'running' | 'waiting_approval' | 'paused' | 'succeeded' | 'failed' | 'rolled_back';
+  status: 'running' | 'waiting_approval' | 'waiting_task' | 'blocked' | 'dispatched' | 'simulated' | 'paused' | 'succeeded' | 'failed' | 'rolled_back';
   trigger_mode: string;
   current_node_id: string;
   node_logs_json: Array<{
@@ -4838,7 +4883,7 @@ export interface DispatchDirectoryResponse {
   org_units: Array<{ id: string; code: string; name: string; business_systems_json: string[]; lead_name: string; description: string }>;
   roles: Array<{ id: string; code: string; name: string; tier: string; org_unit_code: string; required_skills_json: string[]; description: string }>;
   staff: Array<{ id: string; username: string; display_name: string; org_unit_code: string; role_codes_json: string[]; skills_json: string[]; contact: string; status: string }>;
-  schedules: Array<{ id: string; role_code: string; org_unit_code: string; staff_name: string; backup_staff_name: string; shift_label: string; escalation_minutes: number; active: boolean }>;
+  schedules: Array<{ id: string; staff_id: string; role_code: string; org_unit_code: string; staff_name: string; backup_staff_name: string; shift_label: string; escalation_minutes: number; active: boolean }>;
 }
 
 export interface AutomationMonitorResponse {
@@ -4906,6 +4951,24 @@ export function executeOrchWorkflowApi(
   });
 }
 
+export function batchExecuteOrchWorkflowApi(
+  workflowId: string,
+  payload: { work_item_ids: string[] }
+): Promise<{
+  ok: boolean;
+  run_no: string;
+  workflow_name: string;
+  dispatched_count: number;
+  plan_summary: string;
+  results: Array<{ work_item_id: string; item_no: string; title: string; owner: string; stages_assigned: number }>;
+}> {
+  return fetchJson(`/api/orch/workflows/${encodeURIComponent(workflowId)}/batch-execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function resumeOrchWorkflowRunApi(runId: string): Promise<{ ok: boolean; run: OrchWorkflowRun }> {
   return fetchJson(`/api/orch/workflow-runs/${encodeURIComponent(runId)}/resume`, {
     method: 'POST',
@@ -4914,6 +4977,81 @@ export function resumeOrchWorkflowRunApi(runId: string): Promise<{ ok: boolean; 
 
 export function fetchDispatchDirectory(): Promise<DispatchDirectoryResponse> {
   return fetchJson('/api/orch/dispatch/directory');
+}
+
+export function saveDispatchStaffApi(payload: {
+  id?: string;
+  display_name: string;
+  org_unit_code: string;
+  role_code?: string;
+  role_codes?: string[];
+  skills?: string;
+  contact?: string;
+  is_oncall?: boolean;
+  shift_label?: string;
+  backup_staff_name?: string;
+  escalation_minutes?: number;
+}): Promise<{ ok: boolean; staff: any }> {
+  return fetchJson('/api/orch/dispatch/staff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteDispatchStaffApi(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/orch/dispatch/staff/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function toggleDispatchScheduleApi(id: string, active: boolean): Promise<{ ok: boolean; schedule: any }> {
+  return fetchJson(`/api/orch/dispatch/schedules/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ active }),
+  });
+}
+
+export function saveDispatchOrgApi(payload: {
+  id?: string;
+  name: string;
+  code?: string;
+  lead_name?: string;
+  business_systems?: string;
+  description?: string;
+}): Promise<{ ok: boolean; org: any }> {
+  return fetchJson('/api/orch/dispatch/orgs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function saveDispatchRoleApi(payload: {
+  id?: string;
+  name: string;
+  code?: string;
+  tier?: string;
+  org_unit_code?: string;
+  required_skills?: string;
+  description?: string;
+}): Promise<{ ok: boolean; role: any }> {
+  return fetchJson('/api/orch/dispatch/roles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function bindDispatchStaffApi(payload: {
+  mode: 'org' | 'role';
+  target_code: string;
+  staff_ids: string[];
+}): Promise<{ ok: boolean; count: number }> {
+  return fetchJson('/api/orch/dispatch/bind', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }
 
 export function resolveAutoDispatchApi(payload: {
@@ -4943,4 +5081,108 @@ export function fetchAutomationMonitor(): Promise<AutomationMonitorResponse> {
 
 export function fetchUnifiedOrchMetrics(): Promise<UnifiedOrchMetricsResponse> {
   return fetchJson('/api/orch/metrics');
+}
+
+export interface OrchImPlatformConfig {
+  webhook_url: string;
+  app_id: string;
+  app_secret: string;
+  enabled: boolean;
+}
+
+export interface OrchImConfig {
+  feishu: OrchImPlatformConfig;
+  dingtalk: OrchImPlatformConfig;
+  wecom: OrchImPlatformConfig;
+}
+
+export function fetchOrchImConfig(): Promise<OrchImConfig> {
+  return fetchJson('/api/orch/im-config');
+}
+
+export function saveOrchImConfigApi(payload: Partial<OrchImConfig>): Promise<{ ok: boolean; config: OrchImConfig }> {
+  return fetchJson('/api/orch/im-config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function dispatchOrchImGroupApi(
+  workItemId: string,
+  payload: { platform: 'feishu' | 'dingtalk' | 'wecom'; members: string[]; custom_message?: string }
+): Promise<{
+  ok: boolean;
+  chat_id: string;
+  platform: string;
+  members: string[];
+  delivery: string;
+  message: string;
+}> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(workItemId)}/im-group`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface StandardConnectorCategory {
+  category: string;
+  label: string;
+  actions: Array<{ code: string; label: string; risk: string; stage: string }>;
+}
+
+export interface AssetCollisionResult {
+  cve_id: string;
+  vuln_info: { cve_id: string; title: string; vendor: string; product: string; severity: string; cvss_score: number; summary: string } | null;
+  affected_versions: Array<{ ecosystem: string; package_name: string; introduced: string; fixed: string }>;
+  match_keywords: string[];
+  total_assets_scanned: number;
+  matched_count: number;
+  matched_assets: Array<{
+    asset_id: string;
+    hostname: string;
+    ip: string;
+    os: string;
+    business_system: string;
+    owner: string;
+    matched_components: Array<{ name: string; version: string }>;
+    confidence: string;
+  }>;
+  sufficient_to_judge: boolean;
+  recommendation: string;
+}
+
+export function fetchStandardConnectorCatalog(): Promise<{ categories: StandardConnectorCategory[] }> {
+  return fetchJson('/api/orch/connectors/catalog');
+}
+
+export function collideWorkItemAssetsApi(workItemId: string): Promise<AssetCollisionResult> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(workItemId)}/collide-assets`, {
+    method: 'POST',
+  });
+}
+
+export function executeStandardConnectorActionApi(payload: {
+  work_item_id: string;
+  connector_category: string;
+  action_code: string;
+  target?: string;
+  params?: Record<string, any>;
+}): Promise<{
+  ok: boolean;
+  run_id: string;
+  connector_label: string;
+  action_label: string;
+  risk_level: string;
+  adapter_mode: string;
+  status: string;
+  latency_ms: number;
+  summary: string;
+}> {
+  return fetchJson('/api/orch/connectors/execute', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }

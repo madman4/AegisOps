@@ -371,7 +371,7 @@ export default function App() {
               <div className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">
                 Aegis<span className="text-indigo-600">Ops</span>
               </div>
-              <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">神盾安全运营平台</div>
+              <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">基于风险驱动的安全运营平台</div>
             </div>
             <div className="lg:hidden flex items-center gap-2">
               <div className="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center text-white">
@@ -551,32 +551,25 @@ export default function App() {
                 {activeTab === 'security_events' && '安全事件'}
                 {activeTab === 'defense_rules' && '防护规则'}
                 {activeTab === 'agentic_soc' &&
-                  (agenticSocSection === 'command'
-                    ? 'AgenticSOC'
-                    : `AgenticSOC · ${AGENTIC_SOC_LABELS[agenticSocSection]}`)}
+                  (agenticSocSection === 'command' ? 'AgenticSOC' : AGENTIC_SOC_LABELS[agenticSocSection])}
                 {activeTab === 'trends' && '漏洞趋势'}
                 {activeTab === 'hot_intel' && '热点情报'}
                 {activeTab === 'vulnerabilities' && '漏洞情报库'}
                 {activeTab === 'exploits' && 'PoC利用'}
                 {activeTab === 'vendors' && '厂商与生态'}
-                {activeTab === 'soar' && soarSection === 'workbench' && '统一安全运营编排中心 · 运营工作台'}
-                {activeTab === 'soar' && soarSection === 'playbooks' && '统一编排中心 · 预案与可视化编排'}
-                {activeTab === 'soar' && soarSection === 'automation' && '统一编排中心 · 自动化执行监控'}
-                {activeTab === 'soar' && soarSection === 'responders' && '统一编排中心 · 任务与人员调度'}
-                {activeTab === 'soar' && soarSection === 'metrics' && '统一编排中心 · 运营度量与 AI 复盘'}
-                {activeTab === 'soar' && soarSection === 'command' && '统一编排中心 · 应急作战室'}
-                {activeTab === 'soar' && soarSection === 'work_orders' && '统一编排中心 · 工单归档'}
+                {activeTab === 'soar' && (soarSection === 'workbench' || soarSection === 'command' || soarSection === 'work_orders') && '运营工作台'}
+                {activeTab === 'soar' && soarSection === 'responders' && '人员调度'}
+                {activeTab === 'soar' && soarSection === 'playbooks' && '统一编排'}
+                {activeTab === 'soar' && (soarSection === 'automation' || soarSection === 'metrics') && '执行监控'}
                 {activeTab === 'assets' && '资产中心'}
                 {activeTab === 'edr' &&
-                  (exposureSection === 'config_baseline'
-                    ? '配置基线'
-                    : `暴露面管理 · ${ATTACK_SURFACE_LABELS[exposureSection]}`)}
-                {activeTab === 'data_security' && dataSecSection === 'assets' && '数据安全 · 数据资产'}
-                {activeTab === 'data_security' && dataSecSection === 'lineage' && '数据安全 · 数据血缘'}
-                {activeTab === 'data_security' && dataSecSection === 'catalog' && '数据安全 · 数据目录'}
-                {activeTab === 'data_security' && dataSecSection === 'classification' && '数据安全 · 分类分级'}
-                {activeTab === 'data_security' && dataSecSection === 'masking' && '数据安全 · 加密脱敏'}
-                {activeTab === 'data_security' && dataSecSection === 'baselines' && '数据安全 · 安全基线'}
+                  (exposureSection === 'config_baseline' ? '配置基线' : ATTACK_SURFACE_LABELS[exposureSection])}
+                {activeTab === 'data_security' && dataSecSection === 'assets' && '数据资产'}
+                {activeTab === 'data_security' && dataSecSection === 'lineage' && '数据血缘'}
+                {activeTab === 'data_security' && dataSecSection === 'catalog' && '数据目录'}
+                {activeTab === 'data_security' && dataSecSection === 'classification' && '分类分级'}
+                {activeTab === 'data_security' && dataSecSection === 'masking' && '加密脱敏'}
+                {activeTab === 'data_security' && dataSecSection === 'baselines' && '安全基线'}
                 {activeTab === 'alerts' && '高危预警'}
                 {activeTab === 'ai' && 'AI规则工坊'}
                 {activeTab === 'sync' && '数据源配置'}

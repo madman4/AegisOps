@@ -36,7 +36,7 @@ export const AutomationMonitorView: React.FC = () => {
     setBusyId(runId);
     try {
       const res = await resumeOrchWorkflowRunApi(runId);
-      setToast(`审批已放行，流程 ${res.run.run_no} 已续跑完成`);
+      setToast(`流程 ${res.run.run_no} · ${res.run.node_logs_json.at(-1)?.output || res.run.status}`);
       await load();
     } catch (e) {
       setToast(`放行失败：${e instanceof Error ? e.message : String(e)}`);
@@ -144,16 +144,16 @@ export const AutomationMonitorView: React.FC = () => {
                               : 'bg-rose-50 text-rose-700'
                           }`}
                         >
-                          {r.status}
+                          {{waiting_task:'等待人工办理',waiting_approval:'待审批',dispatched:'已分派',simulated:'仅预览',blocked:'未执行',succeeded:'已完成',failed:'失败',running:'运行中',paused:'暂停',rolled_back:'已回滚'}[r.status] || r.status}
                         </span>
-                        {r.status === 'waiting_approval' && (
+                        {(r.status === 'waiting_approval' || r.status === 'waiting_task') && (
                           <button
                             type="button"
                             disabled={busyId === r.id}
                             onClick={() => handleResume(r.id)}
                             className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
                           >
-                            {busyId === r.id ? '放行中...' : '审批放行并续跑'}
+                            {busyId === r.id ? '处理中...' : r.status === 'waiting_task' ? '检查任务并续跑' : '提交审批'}
                           </button>
                         )}
                       </div>
@@ -168,7 +168,7 @@ export const AutomationMonitorView: React.FC = () => {
                               : 'bg-amber-50 border-amber-200 text-amber-800'
                           }`}
                         >
-                          {nl.label} ({nl.risk_level})
+                          {nl.label} ({nl.risk_level}) · {nl.output}
                         </span>
                       ))}
                     </div>

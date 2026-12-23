@@ -8,19 +8,27 @@ import { initSchema, pool, waitForDatabase } from './db.js';
 import { getCommandCenterV2Data } from './services/commandCenterV2.js';
 import {
   addWorkItemEvidence,
+  autoDispatchWorkItemTask,
   createOrchTask,
   createWorkItem,
+  dispatchImWarGroup,
   escalateWorkItemToIncident,
+  getImWebhookConfig,
   getOrchestrationOverview,
   getWorkItemDetail,
   listWorkItems,
   mergeWorkItems,
+  saveImWebhookConfig,
   splitWorkItem,
+  submitWorkItemStageFeedback,
   syncWorkItemsFromDomains,
   transitionWorkItemStatus,
   updateOrchTask,
 } from './services/orchestrationEngine.js';
 import {
+  batchExecuteWorkflow,
+  bindStaffMembers,
+  deleteOrchStaffMember,
   executeWorkflowRun,
   getAutomationMonitorData,
   getDispatchDirectory,
@@ -28,8 +36,17 @@ import {
   listWorkflows,
   resolveAutoDispatch,
   resumeWorkflowRun,
+  saveOrchOrgUnit,
+  saveOrchRole,
+  saveOrchStaffMember,
   saveWorkflow,
+  toggleOrchSchedule,
 } from './services/workflowDispatchEngine.js';
+import {
+  collideWorkItemWithAssets,
+  executeStandardConnectorAction,
+  getStandardConnectorCatalog,
+} from './services/standardConnectorAdapter.js';
 import { ensureDefaultSyncSources, triggerSync } from './sync/runSync.js';
 import {
   dispatchToChannel,
@@ -4319,6 +4336,9 @@ app.get('/api/orch/work-items', async (req, res, next) => {
   try {
     res.json(
       await listWorkItems(pool, {
+        bucket: req.query.bucket,
+        event_category: req.query.event_category,
+        offset: req.query.offset,
         domain: req.query.domain,
         item_type: req.query.item_type,
         severity: req.query.severity,
@@ -4408,6 +4428,22 @@ app.post('/api/orch/work-items/:id/tasks', requireAdminAuth, async (req, res, ne
   }
 });
 
+app.post('/api/orch/work-items/:id/auto-dispatch', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.status(201).json(await autoDispatchWorkItemTask(pool, req.params.id, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items/:id/stage-feedback', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await submitWorkItemStageFeedback(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.patch('/api/orch/tasks/:taskId', requireAdminAuth, async (req, res, next) => {
   try {
     const task = await updateOrchTask(pool, req.params.taskId, req.body || {}, req.authUser?.username || 'admin');
@@ -4444,6 +4480,14 @@ app.post('/api/orch/workflows/:id/execute', requireAdminAuth, async (req, res, n
   }
 });
 
+app.post('/api/orch/workflows/:id/batch-execute', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.status(201).json(await batchExecuteWorkflow(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post('/api/orch/workflow-runs/:runId/resume', requireAdminAuth, async (req, res, next) => {
   try {
     const run = await resumeWorkflowRun(pool, req.params.runId, req.authUser?.username || 'admin');
@@ -4456,6 +4500,55 @@ app.post('/api/orch/workflow-runs/:runId/resume', requireAdminAuth, async (req, 
 app.get('/api/orch/dispatch/directory', async (_req, res, next) => {
   try {
     res.json(await getDispatchDirectory(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/dispatch/staff', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.status(201).json({ ok: true, staff: await saveOrchStaffMember(pool, req.body || {}, req.authUser?.username || 'admin') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/orch/dispatch/staff/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await deleteOrchStaffMember(pool, req.params.id, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/orch/dispatch/schedules/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    const schedule = await toggleOrchSchedule(pool, req.params.id, req.body?.active);
+    res.json({ ok: true, schedule });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/dispatch/orgs', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.status(201).json({ ok: true, org: await saveOrchOrgUnit(pool, req.body || {}, req.authUser?.username || 'admin') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/dispatch/roles', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.status(201).json({ ok: true, role: await saveOrchRole(pool, req.body || {}, req.authUser?.username || 'admin') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/dispatch/bind', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await bindStaffMembers(pool, req.body || {}, req.authUser?.username || 'admin'));
   } catch (err) {
     next(err);
   }
@@ -4480,6 +4573,51 @@ app.get('/api/orch/automation/monitor', async (_req, res, next) => {
 app.get('/api/orch/metrics', async (_req, res, next) => {
   try {
     res.json(await getUnifiedOrchMetrics(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/orch/im-config', async (_req, res, next) => {
+  try {
+    res.json(await getImWebhookConfig(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/orch/im-config', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json({ ok: true, config: await saveImWebhookConfig(pool, req.body || {}, req.authUser?.username || 'admin') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items/:id/im-group', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await dispatchImWarGroup(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Standardized 8-Category Connector & CVE-Asset Fingerprint Collision APIs
+app.get('/api/orch/connectors/catalog', (_req, res) => {
+  res.json({ categories: getStandardConnectorCatalog() });
+});
+
+app.post('/api/orch/work-items/:id/collide-assets', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await collideWorkItemWithAssets(pool, req.params.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/connectors/execute', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await executeStandardConnectorAction(pool, req.body || {}, req.authUser?.username || 'admin'));
   } catch (err) {
     next(err);
   }
@@ -4653,7 +4791,7 @@ async function bootstrap() {
       .catch((err) => console.error('[P0/P1 Core] Convergence warning:', err?.message || err));
   }, 2500);
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[AegisOps API + PG] Server listening on http://0.0.0.0:${PORT} (100% Real Data Mode)`);
+    console.log(`[AegisOps API + PG] Server listening on http://0.0.0.0:${PORT} (demo data: ${process.env.DEMO_DATA === 'true'})`);
   });
 
   // Unified 1-hour aligned threat intelligence cycle:
@@ -4731,7 +4869,7 @@ async function bootstrap() {
     try {
       const settings = await getHotIntelSettings();
       if (!settings.enabled) return;
-      await runUnifiedIntelCycle('startup');
+      if (process.env.INTEL_SYNC_ON_START === 'true') await runUnifiedIntelCycle('startup');
     } catch (err) {
       console.error('[Unified Intel Cycle:startup] failed:', err?.message || err);
     }

@@ -17,6 +17,7 @@ export const SCORING_MODEL_SPEC = {
     port_exposure: { label: '高危端口暴露', weights: { T: 0.20, A: 0.25, E: 0.35, B: 0.20, C_discount: 0.18 } },
     weak_password: { label: '弱口令风险', weights: { T: 0.25, A: 0.25, E: 0.30, B: 0.20, C_discount: 0.15 } },
     acl_risk: { label: '防火墙 ACL 风险', weights: { T: 0.18, A: 0.24, E: 0.38, B: 0.20, C_discount: 0.15 } },
+    config_baseline: { label: '配置基线风险', weights: { T: 0.2, A: 0.25, E: 0.25, B: 0.3, C_discount: 0.15 } },
     data_baseline: { label: '数据安全基线风险', weights: { T: 0.15, A: 0.22, E: 0.18, B: 0.45, C_discount: 0.25 } },
     attack_behavior: { label: '攻击行为风险', weights: { T: 0.42, A: 0.23, E: 0.15, B: 0.20, C_discount: 0.15 } },
   },
@@ -87,13 +88,12 @@ export async function recalculateUnifiedRisks(pool) {
      WHERE status = 'accepted_exception' AND exception_expires_at IS NOT NULL AND exception_expires_at < NOW()`
   );
 
-  const [assetsRes, rulesRes, findingsRes, aclRes, baselinesRes, hotspotsRes] = await Promise.all([
+  const [assetsRes, rulesRes, findingsRes, aclRes, baselinesRes] = await Promise.all([
     pool.query('SELECT * FROM unified_assets').catch(() => ({ rows: [] })),
-    pool.query("SELECT id, product_type, name, cve_id, status FROM defense_rules WHERE status IN ('active','deployed','enabled')").catch(() => ({ rows: [] })),
-    pool.query("SELECT * FROM attack_surface_findings WHERE status NOT IN ('resolved','false_positive') LIMIT 200").catch(() => ({ rows: [] })),
-    pool.query("SELECT * FROM acl_audit_alerts WHERE status != 'resolved' LIMIT 100").catch(() => ({ rows: [] })),
+    pool.query("SELECT id, product_type, name, cve_id, status FROM defense_rules WHERE id NOT LIKE 'dr_seed_%' AND status IN ('active','deployed','enabled')").catch(() => ({ rows: [] })),
+    pool.query("SELECT * FROM attack_surface_findings WHERE status = 'open'").catch(() => ({ rows: [] })),
+    pool.query("SELECT * FROM acl_audit_alerts WHERE status != 'resolved'").catch(() => ({ rows: [] })),
     pool.query("SELECT * FROM dsc_baselines WHERE status IN ('fail','warn')").catch(() => ({ rows: [] })),
-    pool.query('SELECT * FROM intel_hotspots ORDER BY hot_score DESC LIMIT 12').catch(() => ({ rows: [] })),
   ]);
 
   const assetByUuid = new Map();
@@ -185,12 +185,13 @@ export async function recalculateUnifiedRisks(pool) {
       (f.asset_ip && assetByIp.get(String(f.asset_ip))) ||
       (f.asset_name && assetByName.get(String(f.asset_name).toLowerCase())) ||
       null;
-    const isCode = f.source_tool && /(semgrep|sonarqube|sarif|code_audit)/i.test(String(f.source_tool));
+    const isCode = f.source_type === 'code_audit_api' || /(semgrep|sonarqube|sarif|code_audit)/i.test(f.scanner_name);
     const rType =
-      f.finding_type === 'high_risk_port'
+      f.category === 'port_acl'
         ? 'port_exposure'
-        : f.finding_type === 'weak_password'
+        : f.category === 'weak_pass'
         ? 'weak_password'
+        : f.category === 'config_baseline' ? 'config_baseline'
         : isCode
         ? 'code_vuln'
         : 'cve_vuln';
@@ -199,20 +200,20 @@ export async function recalculateUnifiedRisks(pool) {
     const notes = [];
     if (!asset) notes.push('资产未在统一资产库完成归属，重要性按保守默认值估算（待确认）');
     if (controls.length === 0) notes.push('未检测到已验证生效的对应阻断策略（C=0）');
-    else notes.push(`已命中 ${controls.length} 条生效防护策略，适度降低紧迫度但需根治修复`);
+    else notes.push(`已命中 ${controls.length} 条关联策略，尚需核验目标覆盖，不抵扣风险`);
 
     const T = severityToT(f.severity);
     const A = asset ? assetCriticalityToA(asset.criticality, asset.env) : 65;
-    const E = f.finding_type === 'high_risk_port' || asset?.internet_exposed ? 88 : 58;
+    const E = f.category === 'port_acl' || asset?.internet_exposed ? 88 : 58;
     const B = asset ? sensitivityToB(asset.data_sensitivity_max, asset.criticality) : 60;
-    const C = controls.length > 0 ? Math.min(80, 40 + controls.length * 15) : 0;
+    const C = 0;
     const scored = computeRiskScore(rType, { T, A, E, B, C, notes });
     const dedupKey = `${rType}:${asset?.asset_uuid || f.asset_ip || f.asset_name || f.id}:${cve || f.port || f.title.slice(0, 48)}`;
 
     await upsertRisk({
       dedup_key: dedupKey,
       risk_type: rType,
-      title: f.title || `${f.finding_type} @ ${f.asset_name || f.asset_ip}`,
+      title: f.title || `${f.category} @ ${f.asset_name || f.asset_ip}`,
       asset_uuid: asset?.asset_uuid || '',
       asset_name: asset?.display_name || f.asset_name || f.asset_ip || '',
       business_system: asset?.business_system || '',
@@ -225,7 +226,7 @@ export async function recalculateUnifiedRisks(pool) {
       factor_e: E,
       factor_b: B,
       factor_c: C,
-      evidence: [{ source: f.source_tool || 'attack_surface', ref_id: f.id, detail: f.description || f.evidence || f.title }],
+      evidence: [{ source: f.scanner_name || 'attack_surface', ref_id: f.id, detail: f.detail || f.title }],
       existing_controls: controls,
       remediation_advice: f.remediation || '请根据组件版本或端口暴露面安排补丁升级、访问收敛并执行复测验证。',
       owner_name: asset?.owner_name || '',
@@ -296,43 +297,10 @@ export async function recalculateUnifiedRisks(pool) {
     processed += 1;
   }
 
-  // D. Top Critical Hot Intel CVEs -> unified_risks (external threat input)
-  for (const h of hotspotsRes.rows.slice(0, 6)) {
-    const cve = String(h.cve_id || '').toUpperCase();
-    if (!cve) continue;
-    const controls = controlsByCve.get(cve) || [];
-    const T = Math.min(100, Math.max(70, Number(h.hot_score) || 80));
-    const A = 72;
-    const E = 70;
-    const B = 70;
-    const C = controls.length > 0 ? Math.min(75, 35 + controls.length * 15) : 0;
-    const notes = ['来自外部高热威胁情报，建议排查统一资产库受影响组件版本（待资产指纹全量确认）'];
-    if (controls.length) notes.push(`已有 ${controls.length} 条关联防护规则覆盖该 CVE`);
-    const scored = computeRiskScore('cve_vuln', { T, A, E, B, C, notes });
-    await upsertRisk({
-      dedup_key: `cve_vuln:global:${cve}`,
-      risk_type: 'cve_vuln',
-      title: `[高热情报] ${cve} ${h.title || ''}`.trim().slice(0, 140),
-      asset_uuid: '',
-      asset_name: h.vendor_product || '全网核心组件排查',
-      business_system: '外部高热威胁排查',
-      source_module: 'hot_intel',
-      source_ref_id: cve,
-      cve_id: cve,
-      ...scored,
-      factor_t: T,
-      factor_a: A,
-      factor_e: E,
-      factor_b: B,
-      factor_c: C,
-      evidence: [{ source: 'hot_intel', ref_id: cve, detail: `热点分 ${h.hot_score} · ${h.title || ''}` }],
-      existing_controls: controls,
-      remediation_advice: '核查资产中心受影响组件版本，下发虚拟补丁/检测规则并触发 SOAR 应急处置。',
-      owner_name: '应急响应中心',
-    });
-    processed += 1;
-  }
-
+  // External headlines are triage candidates until tied to an observed finding.
+  await pool.query(`UPDATE unified_risks r SET status='pending_verification', updated_at=NOW()
+    FROM attack_surface_findings f WHERE r.source_module='attack_surface' AND r.source_ref_id=f.id
+      AND r.status NOT IN ('closed','accepted_exception','pending_verification') AND f.status='fixed'`);
   return { ok: true, processed };
 }
 

@@ -589,34 +589,7 @@ export async function requestWorkflowAction(pool, payload = {}, actor = 'admin')
     return { requiresApproval: true, blockedByPrecheck: false, run: runRows[0], approval: aprRows[0] };
   }
 
-  // Low-risk action executes immediately with verification + audit
-  const { rows: runRows } = await pool.query(
-    `INSERT INTO workflow_action_runs
-       (id, incident_id, risk_id, action_name, action_risk_level, executor, target_asset_uuid, input_params_json, precheck_result_json, status, verification_result_json, started_at, finished_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,'succeeded',$10::jsonb,NOW(),NOW()) RETURNING *`,
-    [
-      runId,
-      String(payload.incident_id || ''),
-      String(payload.risk_id || ''),
-      actionName,
-      riskLevel,
-      actor,
-      String(payload.target_asset_uuid || ''),
-      JSON.stringify(params),
-      JSON.stringify(precheck),
-      JSON.stringify({ verified: true, note: '低风险自动化动作已完成并记录审计' }),
-    ]
-  );
-  await recordPlatformAudit(pool, {
-    actor,
-    module: 'soar_workflow',
-    action: actionName,
-    targetType: 'workflow_run',
-    targetId: runId,
-    after: { status: 'succeeded', params },
-    detail: `执行低风险动作「${ACTION_LABELS[actionName] || actionName}」成功`,
-  });
-  return { requiresApproval: false, blockedByPrecheck: false, run: runRows[0], approval: null };
+  throw Object.assign(new Error('该动作未绑定自动执行器，请转人工处理'), {status:409});
 }
 
 export async function listApprovals(pool, status = 'all') {
@@ -631,6 +604,9 @@ export async function decideApproval(pool, approvalId, { decision, comment = '' 
   const { rows } = await pool.query('SELECT * FROM approval_records WHERE id = $1', [approvalId]);
   if (!rows[0]) return null;
   const apr = rows[0];
+  if (apr.target_type === 'orch_workflow_run') {
+    throw Object.assign(new Error('请在自动化执行中心按流程节点审批'), {status:409});
+  }
   if (apr.status !== 'pending') {
     const err = new Error(`该审批单当前状态为 ${apr.status}，无法重复审批`);
     err.status = 409;
@@ -643,23 +619,18 @@ export async function decideApproval(pool, approvalId, { decision, comment = '' 
   }
 
   const { rows: updatedApr } = await pool.query(
-    `UPDATE approval_records SET status = $1, approver = $2, comment = $3, decided_at = NOW() WHERE id = $4 RETURNING *`,
+    `UPDATE approval_records SET status = $1, approver = $2, comment = $3, decided_at = NOW() WHERE id = $4 AND status='pending' AND (expires_at IS NULL OR expires_at > NOW()) RETURNING *`,
     [decision, approver, comment, approvalId]
   );
 
+  if (!updatedApr.length) throw Object.assign(new Error('审批已处理或过期'), {status:409});
   let updatedRun = null;
   if (decision === 'approved') {
     const autoCfg = await getControlledAutomationConfig(pool, { maskSecrets: false });
     const execCfg = autoCfg.action_executors?.[apr.action_name];
-    let execStatus = 'succeeded';
-    let execError = '';
-    let verificationPayload = {
-      verified: true,
-      verified_at: new Date().toISOString(),
-      rollback_ready: true,
-      mode: 'local_controlled',
-      note: '审批通过（未配置外部处置执行接口，已执行本地受控记录）',
-    };
+    let execStatus = 'blocked';
+    let execError = '未配置可用的外部执行器，动作未执行';
+    let verificationPayload = {verified:false, mode:'unconfigured', note:execError};
 
     if (execCfg?.enabled && execCfg?.execute_url) {
       try {
@@ -670,16 +641,18 @@ export async function decideApproval(pool, approvalId, { decision, comment = '' 
           comment,
           params: apr.params_snapshot_json || {},
         });
-        if (callRes.ok) {
+        if (callRes.ok && callRes.response?.ok !== false && callRes.response?.success !== false) {
+          execStatus = 'pending_verification';
+          execError = '';
           verificationPayload = {
-            verified: true,
-            verified_at: new Date().toISOString(),
+            verified: false,
+            submitted_at: new Date().toISOString(),
             rollback_ready: Boolean(execCfg.rollback_url),
             mode: 'external_executor',
             product_name: execCfg.product_name,
             http_status: callRes.status,
             latency_ms: callRes.latencyMs,
-            note: `已调用 ${execCfg.product_name} 执行成功（HTTP ${callRes.status}，${callRes.latencyMs}ms）`,
+            note: `已调用 ${execCfg.product_name} 已提交，待验证（HTTP ${callRes.status}，${callRes.latencyMs}ms）`,
             response: callRes.response,
           };
         } else {
@@ -724,7 +697,7 @@ export async function decideApproval(pool, approvalId, { decision, comment = '' 
     targetId: approvalId,
     before: { status: 'pending' },
     after: { status: decision, comment, run_status: updatedRun?.status },
-    detail: `${approver} ${decision === 'approved' ? '批准并执行' : '驳回'}高风险动作「${ACTION_LABELS[apr.action_name] || apr.action_name}」`,
+    detail: `${approver} ${decision === 'approved' ? '批准' : '驳回'}高风险动作「${ACTION_LABELS[apr.action_name] || apr.action_name}」`,
   });
 
   return { approval: updatedApr[0], run: updatedRun };
@@ -1028,26 +1001,7 @@ export async function compensateWorkflowRun(pool, runId, { mode = 'retry', reaso
     return updated[0];
   }
 
-  const { rows: updated } = await pool.query(
-    `UPDATE workflow_action_runs
-     SET status = 'succeeded',
-         retry_count = retry_count + 1,
-         error_detail = '',
-         verification_result_json = verification_result_json || $1::jsonb,
-         finished_at = NOW()
-     WHERE id = $2 RETURNING *`,
-    [JSON.stringify({ retried_by: actor, retried_at: new Date().toISOString(), verified: true }), runId]
-  );
-  await recordPlatformAudit(pool, {
-    actor,
-    module: 'soar_workflow',
-    action: `retry:${run.action_name}`,
-    targetType: 'workflow_run',
-    targetId: runId,
-    after: { status: 'succeeded', retry_count: updated[0].retry_count },
-    detail: `失败补偿重试动作「${run.action_name}」成功（第 ${updated[0].retry_count} 次重试）`,
-  });
-  return updated[0];
+  throw Object.assign(new Error('无法确认原请求是否生效，请核查外部回执后转人工处理'), {status:409});
 }
 
 export async function verifyAlertAttackStopped(pool, alertId, { verification_note = '', close_linked_risks = false }, actor = 'admin') {

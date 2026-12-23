@@ -1,3 +1,5 @@
+import { WORK_ITEM_LIFECYCLES } from './workItemStages.js';
+import { inTransaction } from './transaction.js';
 import crypto from 'node:crypto';
 import { recordPlatformAudit } from './governanceEngine.js';
 
@@ -52,114 +54,68 @@ export const STANDARD_ACTION_CATALOG = [
 
 const DEFAULT_WORKFLOWS = [
   {
-    id: 'wf_vuln_remediation_std',
-    code: 'WF-VULN-STD',
-    name: '场景一：漏洞风险发现 → 自动派单 → 补丁治理 → 漏洞复测',
-    category: 'vuln_remediation',
-    description: '适用于高危/严重主机与应用漏洞（含安全部下发工单）：自动富化资产归属，按业务线与值班表派单，完成补丁修复后自动触发复扫验证并闭环。',
-    applicable_domains_json: ['risk_governance'],
-    applicable_item_types_json: ['risk_item'],
-    min_severity: 'high',
-    approval_policy: 'R0/R1/R2 自动执行，变更窗口人工确认',
-    verification_standard: '漏洞复扫目标主机无检出，或已下发虚拟补丁并验证拦截生效',
-    rollback_strategy: '补丁回滚至变更前快照并保留告警监控',
+    id: 'wf_netsec_6step',
+    code: 'WF-NETSEC-6STEP',
+    name: '网络安全标准处置流程',
+    category: 'netsec_6step',
+    description: '覆盖情报、漏洞、基线、弱口令、ACL审计、高危端口、安全审计事件等网络安全技术风险，按 6 步标准流转，每环节可指定人、配置反馈窗口与 SLA 计时器。',
+    applicable_domains_json: ['risk_governance', 'security_incident', 'rule_protection'],
+    applicable_item_types_json: ['risk_item', 'security_incident', 'detection_finding', 'protection_finding'],
+    min_severity: 'low',
+    approval_policy: '灰度发布环节需关联流程系统变更单',
+    verification_standard: '验证测试通过并完成验收关单',
+    rollback_strategy: '灰度异常立即回退至变更前状态',
     nodes_json: [
-      { id: 'n1', category: 'data', node_type: 'query_asset', label: '查询资产与业务归属', x: 40, y: 80, risk_level: 'R0', config: { timeout_s: 15, retry: 1 } },
-      { id: 'n2', category: 'analysis', node_type: 'risk_score', label: '多维风险评分判定', x: 260, y: 80, risk_level: 'R0', config: { threshold: 70 } },
-      { id: 'n3', category: 'control', node_type: 'if_else', label: 'IF 风险分 ≥ 70?', x: 480, y: 80, risk_level: 'R0', config: { expr: 'risk_score >= 70' } },
-      { id: 'n4', category: 'human', node_type: 'auto_dispatch', label: '自动匹配值班人派单', x: 700, y: 40, risk_level: 'R1', config: { role_code: 'L2_RESPONDER', sla_hours: 24 } },
-      { id: 'n5', category: 'integration', node_type: 'notify_im', label: '推送 IM 应急通知', x: 700, y: 160, risk_level: 'R1', config: { channel: 'secops-warroom' } },
-      { id: 'n6', category: 'action', node_type: 'trigger_vuln_rescan', label: '触发漏洞复扫验证', x: 930, y: 80, risk_level: 'R2', config: { scanner: 'edr_nuclei' } },
+      { id: 'confirm_scope', category: 'human', node_type: 'confirm_scope', label: '① 分析确认', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'L1_TRIAGE', assignee_name: '', sla_hours: 4, timer_remind_before_hours: 1, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '填写影响范围与属实研判结论...', tool_code: 'asset_collision', tool_codes: ['asset_collision', 'im_group'], require_change: false, trigger_conditions: ['情报', '漏洞', '基线', '弱口令', 'ACL审计', '高危端口', '安全审计事件'] } },
+      { id: 'design_fix', category: 'human', node_type: 'design_fix', label: '② 制定方案', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'L2_RESPONDER', assignee_name: '', sla_hours: 8, timer_remind_before_hours: 2, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '填写具体修复/止血方案及回退预案...', tool_code: 'none', tool_codes: [], require_change: false } },
+      { id: 'test_fix', category: 'human', node_type: 'test_fix', label: '③ 测试方案', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'APP_OWNER', assignee_name: '', sla_hours: 12, timer_remind_before_hours: 2, timer_escalate_action: 'escalate_lead', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '填写具体测试方案、回归步骤与业务兼容性验证结果...', tool_code: 'none', tool_codes: [], require_change: false } },
+      { id: 'canary_release', category: 'human', node_type: 'canary_release', label: '④ 灰度发布', x: 0, y: 0, risk_level: 'R3', config: { dispatch_mode: 'oncall_role', role_code: 'NET_POLICY', assignee_name: '', sla_hours: 12, timer_remind_before_hours: 2, timer_escalate_action: 'escalate_lead', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '填写灰度发布范围、变更单号及灰度监控指标...', tool_code: 'itsm_change', tool_codes: ['itsm_change', 'im_group'], require_change: true } },
+      { id: 'verifying', category: 'human', node_type: 'verifying', label: '⑤ 验证测试', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'L2_RESPONDER', assignee_name: '', sla_hours: 8, timer_remind_before_hours: 1, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '填写自动化扫描器复扫或 EDR 终端核查验证结论...', tool_code: 'scanner_rescan', tool_codes: ['scanner_rescan', 'edr_verify'], require_change: false } },
+      { id: 'closed', category: 'human', node_type: 'closed', label: '⑥ 验收关单', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'L2_RESPONDER', assignee_name: '', sla_hours: 4, timer_remind_before_hours: 1, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '填写最终验收意见与闭环总结...', tool_code: 'none', tool_codes: ['im_group'], require_change: false } },
     ],
     edges_json: [
-      { id: 'e1', source: 'n1', target: 'n2', condition_label: '' },
-      { id: 'e2', source: 'n2', target: 'n3', condition_label: '' },
-      { id: 'e3', source: 'n3', target: 'n4', condition_label: '是 (高危)' },
-      { id: 'e4', source: 'n3', target: 'n5', condition_label: '同步通知' },
-      { id: 'e5', source: 'n4', target: 'n6', condition_label: '修复完成' },
+      { id: 'e1', source: 'confirm_scope', target: 'design_fix', condition_label: '' },
+      { id: 'e2', source: 'design_fix', target: 'test_fix', condition_label: '' },
+      { id: 'e3', source: 'test_fix', target: 'canary_release', condition_label: '' },
+      { id: 'e4', source: 'canary_release', target: 'verifying', condition_label: '' },
+      { id: 'e5', source: 'verifying', target: 'closed', condition_label: '' },
     ],
   },
   {
-    id: 'wf_host_intrusion_edr',
-    code: 'WF-HOST-EDR',
-    name: '场景二：主机入侵事件 → 关联分析 → EDR隔离 → 人工调查 → 恢复验证',
-    category: 'host_intrusion',
-    description: '适用于 Webshell、反弹 Shell、勒索软件等主机入侵事件：关联攻击链与威胁情报，经 R3 安全审批后执行 EDR 主机隔离，派发 L2/L3 人工取证调查并复测恢复。',
-    applicable_domains_json: ['security_incident'],
-    applicable_item_types_json: ['security_incident', 'detection_finding'],
-    min_severity: 'high',
-    approval_policy: 'R3 主机隔离强制单人安全审批，不可绕过',
-    verification_standard: 'EDR 心跳恢复正常、恶意进程与持久化后门清理完毕、告警停止触发',
-    rollback_strategy: '审批通过后一键解除 EDR 主机网络隔离',
-    nodes_json: [
-      { id: 'n1', category: 'data', node_type: 'query_intel', label: '关联攻击链与威胁情报', x: 40, y: 80, risk_level: 'R0', config: { timeout_s: 20 } },
-      { id: 'n2', category: 'analysis', node_type: 'ai_triage', label: 'AI 辅助入侵研判', x: 260, y: 80, risk_level: 'R0', config: { model: 'copilot' } },
-      { id: 'n3', category: 'action', node_type: 'edr_isolate_host', label: 'EDR 主机网络隔离', x: 490, y: 80, risk_level: 'R3', config: { require_approval: true, rollback_action: 'edr_unisolate' } },
-      { id: 'n4', category: 'human', node_type: 'manual_investigate', label: 'L2/L3 人工取证清理', x: 730, y: 80, risk_level: 'R1', config: { role_code: 'L3_EXPERT', sla_hours: 4 } },
-      { id: 'n5', category: 'human', node_type: 'verify_close', label: '恢复验证与复盘结案', x: 960, y: 80, risk_level: 'R1', config: { role_code: 'L2_RESPONDER' } },
-    ],
-    edges_json: [
-      { id: 'e1', source: 'n1', target: 'n2', condition_label: '' },
-      { id: 'e2', source: 'n2', target: 'n3', condition_label: '确认入侵' },
-      { id: 'e3', source: 'n3', target: 'n4', condition_label: '已隔离' },
-      { id: 'e4', source: 'n4', target: 'n5', condition_label: '清理完成' },
-    ],
-  },
-  {
-    id: 'wf_waf_rule_governance',
-    code: 'WF-WAF-TUNE',
-    name: '场景三：WAF防护异常 → 规则分析 → 策略调整 → 防护效果验证',
-    category: 'rule_governance',
-    description: '适用于 WAF/防火墙策略误报激增、规则冲突或防护失效：自动提取命中日志与规则覆盖度，生成调优策略并灰度验证，确认无误报后发布并回读校验。',
-    applicable_domains_json: ['rule_protection'],
-    applicable_item_types_json: ['protection_finding'],
-    min_severity: 'medium',
-    approval_policy: 'R2 策略灰度授权自动执行，生产切换人工复核',
-    verification_standard: '策略回读状态为 Active，模拟载荷拦截成功且业务零误报',
-    rollback_strategy: '一键回退至上一策略版本号',
-    nodes_json: [
-      { id: 'n1', category: 'data', node_type: 'query_asset', label: '拉取规则命中与受保护资产', x: 40, y: 80, risk_level: 'R0', config: {} },
-      { id: 'n2', category: 'analysis', node_type: 'ai_triage', label: '规则误报/漏防冲突分析', x: 270, y: 80, risk_level: 'R0', config: {} },
-      { id: 'n3', category: 'action', node_type: 'waf_canary_rule', label: 'WAF 策略灰度调优下发', x: 510, y: 80, risk_level: 'R2', config: { canary_percent: 10 } },
-      { id: 'n4', category: 'human', node_type: 'manual_review', label: '防护策略效果复核验收', x: 760, y: 80, risk_level: 'R1', config: { role_code: 'NET_POLICY' } },
-    ],
-    edges_json: [
-      { id: 'e1', source: 'n1', target: 'n2', condition_label: '' },
-      { id: 'e2', source: 'n2', target: 'n3', condition_label: '生成调优策略' },
-      { id: 'e3', source: 'n3', target: 'n4', condition_label: '灰度通过' },
-    ],
-  },
-  {
-    id: 'wf_data_exfil_fga',
-    code: 'WF-DATA-FGA',
-    name: '场景四：数据异常导出 → 数据风险研判 → FGA权限限制 → 访问复测 → 事件关闭',
-    category: 'data_leak',
-    description: '适用于 L3/L4 高敏数据表异常批量导出与越权访问：关联账号身份与数据分级，经 R3 审批后立即调用 FGA 权限阻断，派发数据安全调查任务并复测访问拦截。',
+    id: 'wf_datasec_6step',
+    code: 'WF-DATASEC-6STEP',
+    name: '数据安全标准处置流程',
+    category: 'datasec_6step',
+    description: '覆盖敏感数据异常访问、数据批量导出、数安基线不合规与分类分级异常等数据安全风险，按 6 步标准流转，每环节可指定人、配置反馈窗口与 SLA 计时器。',
     applicable_domains_json: ['data_security'],
     applicable_item_types_json: ['data_security_finding'],
-    min_severity: 'high',
-    approval_policy: 'R3 数据权限阻断强制审批',
-    verification_standard: '异常账号无法继续导出目标高敏表，审计日志无新增外发告警',
-    rollback_strategy: '调查排除误报后恢复账号原细粒度权限',
+    min_severity: 'low',
+    approval_policy: '数据权限阻断/变更发布需关联变更单',
+    verification_standard: '数据访问复测与基线复核通过后关单',
+    rollback_strategy: '误阻断权限可按审计快照快速回滚',
     nodes_json: [
-      { id: 'n1', category: 'data', node_type: 'query_identity', label: '查询异常导出账号与数据分级', x: 40, y: 80, risk_level: 'R0', config: {} },
-      { id: 'n2', category: 'analysis', node_type: 'ai_triage', label: '数据外发风险研判', x: 270, y: 80, risk_level: 'R0', config: {} },
-      { id: 'n3', category: 'action', node_type: 'fga_restrict_data', label: 'FGA 细粒度权限阻断', x: 510, y: 80, risk_level: 'R3', config: { require_approval: true } },
-      { id: 'n4', category: 'human', node_type: 'manual_investigate', label: '数据安全团队调查与复测', x: 760, y: 80, risk_level: 'R1', config: { role_code: 'DATA_SEC' } },
-      { id: 'n5', category: 'integration', node_type: 'notify_im', label: '同步数据合规闭环通知', x: 980, y: 80, risk_level: 'R1', config: {} },
+      { id: 'confirm_scope', category: 'human', node_type: 'confirm_scope', label: '① 分析确认', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'DATA_SEC', assignee_name: '', sla_hours: 2, timer_remind_before_hours: 1, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '核实涉及的数据资产、敏感分级与异常账号行为...', tool_code: 'none', require_change: false, trigger_conditions: ['敏感数据异常访问', '数据批量导出', '数安基线不合规', '数据分类分级异常'] } },
+      { id: 'design_fix', category: 'human', node_type: 'design_fix', label: '② 制定方案', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'DATA_SEC', assignee_name: '', sla_hours: 4, timer_remind_before_hours: 1, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '制定权限回收、脱敏/加密或访问阻断止血方案...', tool_code: 'none', require_change: false } },
+      { id: 'test_fix', category: 'human', node_type: 'test_fix', label: '③ 测试方案', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'APP_OWNER', assignee_name: '', sla_hours: 8, timer_remind_before_hours: 2, timer_escalate_action: 'escalate_lead', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '验证脱敏/权限策略对正常业务查询无影响...', tool_code: 'none', require_change: false } },
+      { id: 'canary_release', category: 'human', node_type: 'canary_release', label: '④ 灰度发布', x: 0, y: 0, risk_level: 'R3', config: { dispatch_mode: 'oncall_role', role_code: 'DATA_SEC', assignee_name: '', sla_hours: 8, timer_remind_before_hours: 2, timer_escalate_action: 'escalate_lead', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '执行数据访问阻断/脱敏策略灰度上线并关联变更单...', tool_code: 'itsm_change', require_change: true } },
+      { id: 'verifying', category: 'human', node_type: 'verifying', label: '⑤ 验证测试', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'DATA_SEC', assignee_name: '', sla_hours: 4, timer_remind_before_hours: 1, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '复测异常导出阻断效果与数据安全基线状态...', tool_code: 'connector_dispatch', require_change: false } },
+      { id: 'closed', category: 'human', node_type: 'closed', label: '⑥ 验收关单', x: 0, y: 0, risk_level: 'R1', config: { dispatch_mode: 'oncall_role', role_code: 'DATA_SEC', assignee_name: '', sla_hours: 4, timer_remind_before_hours: 1, timer_escalate_action: 'notify_im', auto_dispatch: true, feedback_enabled: true, feedback_placeholder: '确认数据风险已消除并归档审计留痕...', tool_code: 'none', require_change: false } },
     ],
     edges_json: [
-      { id: 'e1', source: 'n1', target: 'n2', condition_label: '' },
-      { id: 'e2', source: 'n2', target: 'n3', condition_label: '确认违规' },
-      { id: 'e3', source: 'n3', target: 'n4', condition_label: '已阻断' },
-      { id: 'e4', source: 'n4', target: 'n5', condition_label: '复测通过' },
+      { id: 'e1', source: 'confirm_scope', target: 'design_fix', condition_label: '' },
+      { id: 'e2', source: 'design_fix', target: 'test_fix', condition_label: '' },
+      { id: 'e3', source: 'test_fix', target: 'canary_release', condition_label: '' },
+      { id: 'e4', source: 'canary_release', target: 'verifying', condition_label: '' },
+      { id: 'e5', source: 'verifying', target: 'closed', condition_label: '' },
     ],
   },
 ];
 
 export async function ensureDefaultWorkflows(pool) {
-  const { rows } = await pool.query('SELECT COUNT(*)::int AS c FROM orch_workflows');
-  if ((rows[0]?.c || 0) > 0) return;
+  // Remove legacy seed templates so only the 2 focused workflows (Network Security & Data Security) appear
+  await pool.query(
+    `DELETE FROM orch_workflows WHERE code IN ('WF-STD-6STEP','WF-VULN-STD','WF-INC-EDR','WF-WAF-TUNING','WF-DSC-EXPORT')`
+  );
   for (const wf of DEFAULT_WORKFLOWS) {
     await pool.query(
       `INSERT INTO orch_workflows (
@@ -268,6 +224,10 @@ export async function saveWorkflow(pool, payload = {}, actor = 'admin') {
   const name = String(payload.name || '新建可视化编排预案').trim();
   const nodes = Array.isArray(payload.nodes_json) ? payload.nodes_json : [];
   const edges = Array.isArray(payload.edges_json) ? payload.edges_json : [];
+  if (nodes.length && nodes.every(node => node.category === 'human') &&
+      (nodes.at(-2)?.node_type !== 'verifying' || nodes.at(-1)?.node_type !== 'closed')) {
+    invalid('人工处置流程必须以验证、关单两个环节结束');
+  }
 
   if (isUpdate) {
     const { rows: cur } = await pool.query('SELECT version FROM orch_workflows WHERE id = $1', [id]);
@@ -345,6 +305,223 @@ export async function getDispatchDirectory(pool) {
   };
 }
 
+export async function saveOrchStaffMember(pool, payload = {}, actor = 'admin') {
+  await ensureDefaultDispatchDirectory(pool);
+  const displayName = String(payload.display_name || '').trim();
+  if (!displayName) throw new Error('人员姓名不能为空');
+  const username =
+    String(payload.username || '').trim() ||
+    `u_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 4)}`;
+  const orgCode = String(payload.org_unit_code || 'ORG_SOC').trim();
+  const roleCodes = Array.isArray(payload.role_codes)
+    ? payload.role_codes
+    : payload.role_code
+    ? [String(payload.role_code).trim()]
+    : ['L2_RESPONDER'];
+  const skills = Array.isArray(payload.skills)
+    ? payload.skills
+    : String(payload.skills || '')
+        .split(/[,，、]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+  const contact = String(payload.contact || '').trim();
+  const id = payload.id || `st_${crypto.randomUUID().slice(0, 10)}`;
+
+  const { rows } = await pool.query(
+    `INSERT INTO orch_staff (id, username, display_name, org_unit_code, role_codes_json, skills_json, contact, status)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,'active')
+     ON CONFLICT (id) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       org_unit_code = EXCLUDED.org_unit_code,
+       role_codes_json = EXCLUDED.role_codes_json,
+       skills_json = EXCLUDED.skills_json,
+       contact = EXCLUDED.contact
+     RETURNING *`,
+    [id, username, displayName, orgCode, JSON.stringify(roleCodes), JSON.stringify(skills), contact]
+  );
+
+  // Sync on-call schedule according to is_oncall flag
+  if (payload.is_oncall === true) {
+    const schId = `sch_${id}`;
+    await pool.query(
+      `INSERT INTO orch_oncall_schedules (id, role_code, org_unit_code, staff_id, staff_name, backup_staff_name, shift_label, escalation_minutes, active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE)
+       ON CONFLICT (id) DO UPDATE SET
+         role_code = EXCLUDED.role_code,
+         org_unit_code = EXCLUDED.org_unit_code,
+         staff_name = EXCLUDED.staff_name,
+         backup_staff_name = EXCLUDED.backup_staff_name,
+         shift_label = EXCLUDED.shift_label,
+         escalation_minutes = EXCLUDED.escalation_minutes,
+         active = TRUE`,
+      [
+        schId,
+        roleCodes[0] || 'L2_RESPONDER',
+        orgCode,
+        id,
+        displayName,
+        String(payload.backup_staff_name || '张伟').trim(),
+        String(payload.shift_label || '主值班 (7×24)').trim(),
+        Number(payload.escalation_minutes) || 30,
+      ]
+    );
+  } else if (payload.is_oncall === false) {
+    await pool.query('DELETE FROM orch_oncall_schedules WHERE staff_id = $1', [id]);
+  }
+
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'save_dispatch_staff',
+    targetType: 'orch_staff',
+    targetId: id,
+    actor,
+    result: 'success',
+    detail: { display_name: displayName, org_unit_code: orgCode, role_codes: roleCodes },
+  });
+  return rows[0];
+}
+
+export async function deleteOrchStaffMember(pool, id, actor = 'admin') {
+  await pool.query('DELETE FROM orch_oncall_schedules WHERE staff_id = $1', [id]);
+  const { rowCount } = await pool.query('DELETE FROM orch_staff WHERE id = $1', [id]);
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'delete_dispatch_staff',
+    targetType: 'orch_staff',
+    targetId: id,
+    actor,
+    result: 'success',
+  });
+  return { ok: rowCount > 0 };
+}
+
+export async function toggleOrchSchedule(pool, scheduleId, active) {
+  const { rows } = await pool.query(
+    'UPDATE orch_oncall_schedules SET active = $2 WHERE id = $1 RETURNING *',
+    [scheduleId, Boolean(active)]
+  );
+  return rows[0] || null;
+}
+
+export async function saveOrchOrgUnit(pool, payload = {}, actor = 'admin') {
+  const name = String(payload.name || '').trim();
+  if (!name) throw new Error('组织/团队名称不能为空');
+  const code = String(payload.code || `ORG_${Date.now().toString(36).toUpperCase().slice(-5)}`).trim().toUpperCase();
+  const id = payload.id || `org_${crypto.randomUUID().slice(0, 10)}`;
+  const businessSystems = Array.isArray(payload.business_systems)
+    ? payload.business_systems
+    : String(payload.business_systems || '')
+        .split(/[,，、]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+  const { rows } = await pool.query(
+    `INSERT INTO orch_org_units (id, code, name, business_systems_json, lead_name, description)
+     VALUES ($1,$2,$3,$4::jsonb,$5,$6)
+     ON CONFLICT (code) DO UPDATE SET
+       name = EXCLUDED.name,
+       business_systems_json = EXCLUDED.business_systems_json,
+       lead_name = EXCLUDED.lead_name,
+       description = EXCLUDED.description
+     RETURNING *`,
+    [id, code, name, JSON.stringify(businessSystems), String(payload.lead_name || '').trim(), String(payload.description || '').trim()]
+  );
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'save_dispatch_org',
+    targetType: 'orch_org_unit',
+    targetId: id,
+    actor,
+    result: 'success',
+    detail: { code, name },
+  });
+  return rows[0];
+}
+
+export async function saveOrchRole(pool, payload = {}, actor = 'admin') {
+  const name = String(payload.name || '').trim();
+  if (!name) throw new Error('角色名称不能为空');
+  const code = String(payload.code || `ROLE_${Date.now().toString(36).toUpperCase().slice(-5)}`).trim().toUpperCase();
+  const id = payload.id || `role_${crypto.randomUUID().slice(0, 10)}`;
+  const skills = Array.isArray(payload.required_skills)
+    ? payload.required_skills
+    : String(payload.required_skills || '')
+        .split(/[,，、]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+  const { rows } = await pool.query(
+    `INSERT INTO orch_roles (id, code, name, tier, org_unit_code, required_skills_json, description)
+     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)
+     ON CONFLICT (code) DO UPDATE SET
+       name = EXCLUDED.name,
+       tier = EXCLUDED.tier,
+       org_unit_code = EXCLUDED.org_unit_code,
+       required_skills_json = EXCLUDED.required_skills_json,
+       description = EXCLUDED.description
+     RETURNING *`,
+    [
+      id,
+      code,
+      name,
+      String(payload.tier || 'L2').trim(),
+      String(payload.org_unit_code || 'ORG_SOC').trim(),
+      JSON.stringify(skills),
+      String(payload.description || '').trim(),
+    ]
+  );
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'save_dispatch_role',
+    targetType: 'orch_role',
+    targetId: id,
+    actor,
+    result: 'success',
+    detail: { code, name },
+  });
+  return rows[0];
+}
+
+export async function bindStaffMembers(pool, { mode, target_code, staff_ids = [] } = {}, actor = 'admin') {
+  if (!target_code) throw new Error('缺少目标组织或角色编码');
+  const selectedSet = new Set((staff_ids || []).map(String));
+
+  if (mode === 'org') {
+    // Assign selected staff to this org_unit_code
+    for (const sid of selectedSet) {
+      await pool.query('UPDATE orch_staff SET org_unit_code = $1 WHERE id = $2', [target_code, sid]);
+      await pool.query('UPDATE orch_oncall_schedules SET org_unit_code = $1 WHERE staff_id = $2', [target_code, sid]);
+    }
+  } else if (mode === 'role') {
+    const { rows: allStaff } = await pool.query('SELECT id, role_codes_json FROM orch_staff');
+    for (const st of allStaff) {
+      const curRoles = Array.isArray(st.role_codes_json) ? st.role_codes_json.map(String) : [];
+      const hasRole = curRoles.includes(target_code);
+      const shouldHave = selectedSet.has(st.id);
+      if (shouldHave && !hasRole) {
+        await pool.query('UPDATE orch_staff SET role_codes_json = $1::jsonb WHERE id = $2', [
+          JSON.stringify([...curRoles, target_code]),
+          st.id,
+        ]);
+      } else if (!shouldHave && hasRole) {
+        await pool.query('UPDATE orch_staff SET role_codes_json = $1::jsonb WHERE id = $2', [
+          JSON.stringify(curRoles.filter((r) => r !== target_code)),
+          st.id,
+        ]);
+      }
+    }
+  }
+
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'bind_dispatch_staff',
+    targetType: mode === 'org' ? 'orch_org_unit' : 'orch_role',
+    targetId: target_code,
+    actor,
+    result: 'success',
+    detail: { mode, target_code, count: selectedSet.size },
+  });
+  return { ok: true, count: selectedSet.size };
+}
+
 export async function resolveAutoDispatch(pool, { business_system = '', domain = 'risk_governance', role_code = '', severity = 'high' } = {}) {
   await ensureDefaultDispatchDirectory(pool);
   const dir = await getDispatchDirectory(pool);
@@ -360,7 +537,7 @@ export async function resolveAutoDispatch(pool, { business_system = '', domain =
       rule_protection: 'ORG_NETSEC',
       data_security: 'ORG_DATASEC',
     };
-    matchedOrg = dir.org_units.find((o) => o.code === domainToOrg[domain]) || dir.org_units[0];
+    matchedOrg = dir.org_units.find((o) => o.code === domainToOrg[domain]);
   }
 
   // 2. Match Role
@@ -371,80 +548,78 @@ export async function resolveAutoDispatch(pool, { business_system = '', domain =
     data_security: 'DATA_SEC',
   };
   const targetRoleCode = role_code || domainToRole[domain] || 'L2_RESPONDER';
-  const matchedRole = dir.roles.find((r) => r.code === targetRoleCode) || dir.roles[0];
+  const matchedRole = dir.roles.find((r) => r.code === targetRoleCode);
 
   // 3. Match Active On-Call Schedule
-  const matchedSchedule =
-    dir.schedules.find((s) => s.active && s.role_code === matchedRole?.code) ||
-    dir.schedules.find((s) => s.active && s.org_unit_code === matchedOrg?.code) ||
-    dir.schedules[0];
+  const matchedSchedule = dir.schedules.find(schedule => schedule.active &&
+    schedule.role_code === matchedRole?.code && schedule.org_unit_code === matchedOrg?.code &&
+    dir.staff.some(st => st.status === 'active' && st.id === schedule.staff_id &&
+      st.org_unit_code === schedule.org_unit_code && st.role_codes_json.includes(schedule.role_code)));
 
   return {
     business_system: business_system || '默认业务域',
     org_unit: matchedOrg ? { code: matchedOrg.code, name: matchedOrg.name, lead: matchedOrg.lead_name } : null,
     role: matchedRole ? { code: matchedRole.code, name: matchedRole.name, tier: matchedRole.tier } : null,
-    assignee: matchedSchedule?.staff_name || matchedOrg?.lead_name || '张伟',
+    assignee: matchedSchedule?.staff_name || '待认领',
     backup_assignee: matchedSchedule?.backup_staff_name || '值班主管',
     escalation_minutes: matchedSchedule?.escalation_minutes || 30,
     route_trace: [
       `业务归属：${business_system || domain}`,
       `匹配组织：${matchedOrg?.name || 'SOC'}`,
       `匹配角色：${matchedRole?.name || targetRoleCode}`,
-      `值班派单：${matchedSchedule?.staff_name || '张伟'}（超时 ${matchedSchedule?.escalation_minutes || 30}m 升级至 ${matchedSchedule?.backup_staff_name || '主管'}）`,
+      `值班派单：${matchedSchedule?.staff_name || '待认领'}（超时 ${matchedSchedule?.escalation_minutes || 30}m 升级至 ${matchedSchedule?.backup_staff_name || '主管'}）`,
     ],
   };
 }
 
-/**
- * Executes a visual DAG workflow run with real R0-R4 gating, approval pausing,
- * auto-dispatched human tasks, and node-level logs.
- */
-export async function executeWorkflowRun(pool, workflowId, { work_item_id = '', trigger_mode = 'manual' } = {}, actor = 'admin') {
-  await ensureDefaultWorkflows(pool);
-  const { rows } = await pool.query('SELECT * FROM orch_workflows WHERE id = $1', [workflowId]);
-  const wf = rows[0];
-  if (!wf) throw new Error('未找到指定编排预案');
+function invalid(message) {
+  throw Object.assign(new Error(message), { status: 409 });
+}
 
-  let workItem = null;
-  if (work_item_id) {
-    const wiRes = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [work_item_id]);
-    workItem = wiRes.rows[0] || null;
-  }
-
-  const runId = `run_${crypto.randomUUID().slice(0, 12)}`;
-  const runNo = `RUN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
-  const nodes = Array.isArray(wf.nodes_json) ? wf.nodes_json : [];
-  const nodeLogs = [];
-  let finalStatus = 'succeeded';
-  let pausedAtNodeId = '';
-
-  const connectorsRes = await pool.query('SELECT name, category, endpoint_url, enabled FROM unified_connectors');
-  const connectors = connectorsRes.rows;
-
-  for (const node of nodes) {
+// Only advance after durable completion of the current node.
+async function advance(pool, wf, workItem, runId, actor, logs, dryRun) {
+  const work_item_id = workItem?.id;
+  for (const node of wf.nodes_json.slice(logs.length)) {
     const startedAt = new Date().toISOString();
     const riskLevel = node.risk_level || 'R0';
-    const isHighRisk = riskLevel === 'R3' || riskLevel === 'R4';
-    const isDryRun = trigger_mode === 'test_dry_run';
-
-    if (node.category === 'action' && isHighRisk && !isDryRun) {
+    const isHighRisk = ['R3', 'R4'].includes(riskLevel);
+    const log = {node_id: node.id, label: node.label, category: node.category,
+      risk_level: riskLevel, started_at: startedAt};
+    if (dryRun) {
+      logs.push({...log, status: 'simulated', output: '仅预览，未执行'});
+      continue;
+    }
+    if (node.category === 'action' && isHighRisk) {
       // Create real approval_records gate (R3 single, R4 dual)
       const approvalId = `apr_${crypto.randomUUID().slice(0, 12)}`;
       const actionRunId = `act_${crypto.randomUUID().slice(0, 12)}`;
+      const approverHint = node.config?.approver_name
+        ? `指定审批人：${node.config.approver_name}${riskLevel === 'R4' && node.config?.second_approver_name ? ` + ${node.config.second_approver_name}` : ''}`
+        : riskLevel === 'R4'
+        ? '双人审批（安全负责人 + 业务负责人）'
+        : '安全负责人审批';
       await pool.query(
         `INSERT INTO approval_records (
-          id, target_type, target_id, action_name, action_risk_level, requester, status,
+          id, target_type, target_id, action_name, action_risk_level, requester, approver, status,
           params_snapshot_json, precheck_result_json, comment
-        ) VALUES ($1,'orch_workflow_run',$2,$3,$4,$5,'pending',$6::jsonb,$7::jsonb,$8)`,
+        ) VALUES ($1,'orch_workflow_run',$2,$3,$4,$5,$6,'pending',$7::jsonb,$8::jsonb,$9)`,
         [
           approvalId,
           runId,
           node.label || node.node_type,
           riskLevel,
           actor,
-          JSON.stringify({ workflow_id: wf.id, node_id: node.id, work_item_id, dual_approval: riskLevel === 'R4' }),
-          JSON.stringify({ precheck: 'passed', mode: riskLevel === 'R4' ? '双人审批门禁' : '单人安全审批门禁' }),
-          `${wf.name} 触发 ${riskLevel} 高风险动作，需审批后继续`,
+          node.config?.approver_name || '',
+          JSON.stringify({
+            workflow_id: wf.id,
+            node_id: node.id,
+            work_item_id,
+            dual_approval: riskLevel === 'R4',
+            approver_name: node.config?.approver_name || '',
+            second_approver_name: node.config?.second_approver_name || '',
+          }),
+          JSON.stringify({ precheck: 'passed', mode: approverHint }),
+          `${wf.name} 触发 ${riskLevel} 高风险动作（${approverHint}）`,
         ]
       );
       await pool.query(
@@ -464,7 +639,7 @@ export async function executeWorkflowRun(pool, workflowId, { work_item_id = '', 
         ]
       );
 
-      nodeLogs.push({
+      logs.push({
         node_id: node.id,
         label: node.label,
         category: node.category,
@@ -473,200 +648,280 @@ export async function executeWorkflowRun(pool, workflowId, { work_item_id = '', 
         approval_id: approvalId,
         action_run_id: actionRunId,
         started_at: startedAt,
-        duration_ms: 12,
-        output: `触发 ${riskLevel} 安全审批门禁（审批单 ${approvalId}），流程暂停等待审批放行`,
+
+        output: `触发 ${riskLevel} 安全审批门禁（${approverHint} · 审批单 ${approvalId}），流程暂停等待放行`,
       });
-      finalStatus = 'waiting_approval';
-      pausedAtNodeId = node.id;
-      break;
+      return 'waiting_approval';
     }
 
-    if (node.category === 'human' && !isDryRun) {
-      const dispatch = await resolveAutoDispatch(pool, {
-        business_system: workItem?.business_system || '',
-        domain: workItem?.domain || (wf.applicable_domains_json?.[0] || 'risk_governance'),
-        role_code: node.config?.role_code || '',
-        severity: workItem?.severity || 'high',
-      });
-      if (workItem) {
-        const taskId = `tsk_${crypto.randomUUID().slice(0, 12)}`;
-        const taskNo = `TSK-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
-        await pool.query(
-          `INSERT INTO orch_tasks (id, task_no, work_item_id, title, task_type, department, role_code, assignee, status, priority, note)
-           VALUES ($1,$2,$3,$4,'workflow_task',$5,$6,$7,'pending',$8,$9)`,
-          [
-            taskId,
-            taskNo,
-            workItem.id,
-            `[${wf.code}] ${node.label}`,
-            dispatch.org_unit?.name || '安全运营中心',
-            dispatch.role?.code || 'L2_RESPONDER',
-            dispatch.assignee,
-            workItem.severity || 'high',
-            dispatch.route_trace.join(' → '),
-          ]
-        );
-      }
-      nodeLogs.push({
-        node_id: node.id,
-        label: node.label,
-        category: node.category,
-        risk_level: riskLevel,
-        status: 'succeeded',
-        started_at: startedAt,
-        duration_ms: 18,
-        output: `自动调度派单 → ${dispatch.assignee}（${dispatch.org_unit?.name || 'SOC'} / ${dispatch.role?.name || '响应角色'}）`,
-      });
-      continue;
-    }
-
-    if (node.category === 'action' && !isDryRun) {
-      const matchedConn = connectors.find((c) => c.enabled && c.endpoint_url && String(c.category).toLowerCase().includes(String(node.node_type).split('_')[0]));
-      const execMode = matchedConn ? `真实连接器(${matchedConn.name})` : '模拟适配器(Mock)';
-      const actionRunId = `act_${crypto.randomUUID().slice(0, 12)}`;
+    if (node.category === 'human') {
+      const route = await resolveAutoDispatch(pool, {...workItem, role_code: node.config?.role_code});
+      const assignee = node.config?.dispatch_mode === 'fixed' ? node.config.assignee_name : route.assignee;
+      const taskId = 'tsk_' + crypto.randomUUID();
       await pool.query(
-        `INSERT INTO workflow_action_runs (
-          id, risk_id, action_name, action_risk_level, executor, status,
-          input_params_json, verification_result_json, started_at, finished_at
-        ) VALUES ($1,$2,$3,$4,$5,'succeeded',$6::jsonb,$7::jsonb,NOW(),NOW())`,
-        [
-          actionRunId,
-          work_item_id || runId,
-          node.label || node.node_type,
-          riskLevel,
-          actor,
-          JSON.stringify({ node_type: node.node_type, workflow_run_id: runId }),
-          JSON.stringify({ adapter: execMode, verified: true }),
-        ]
-      );
-      nodeLogs.push({
-        node_id: node.id,
-        label: node.label,
-        category: node.category,
-        risk_level: riskLevel,
-        status: 'succeeded',
-        action_run_id: actionRunId,
-        started_at: startedAt,
-        duration_ms: 42,
-        output: `[${execMode}] 动作执行成功并记录审计证据`,
-      });
-      continue;
+        `INSERT INTO orch_tasks (id, task_no, work_item_id, title, task_type, department, role_code,
+          assignee, status, priority, note, sla_due_at)
+         VALUES ($1,$2,$3,$4,'workflow_task',$5,$6,$7,'pending',$8,$9,NOW()+$10*INTERVAL '1 hour')`,
+        [taskId, 'TSK-'+crypto.randomUUID().slice(0,12), work_item_id, node.label,
+          route.org_unit?.name || workItem.department, node.config?.role_code || '',
+          assignee || '待认领', workItem.severity, runId, Number(node.config?.sla_hours) || 8]);
+      logs.push({...log, status:'waiting_task', task_id:taskId, output:`等待人工办理：${assignee || '待认领'}`});
+      return 'waiting_task';
     }
+    // A configured URL alone does not implement the action contract.
+    logs.push({...log, status:'blocked', output:'没有绑定可执行的节点适配器，未发送请求，请转人工处理'});
+    return 'blocked';
+  }
+  return dryRun ? 'simulated' : 'succeeded';
+}
 
-    nodeLogs.push({
-      node_id: node.id,
+export function executeWorkflowRun(pool, workflowId, {work_item_id = '', trigger_mode = 'manual'} = {}, actor = 'admin') {
+  return inTransaction(pool, async client => {
+    const {rows:[wf]} = await client.query('SELECT * FROM orch_workflows WHERE id = $1 FOR SHARE', [workflowId]);
+    const dryRun = trigger_mode === 'test_dry_run';
+    if (!wf?.nodes_json?.length || (!dryRun && wf.status !== 'published')) invalid('请选择有节点的已发布流程');
+    const {rows:[item]} = await client.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [work_item_id]);
+    if (!dryRun && (!item || ['closed','verified','accepted_risk','false_positive','merged','escalated'].includes(item.status))) invalid('请选择有效的未结束事项');
+    if (!dryRun) {
+      const pending = await client.query(`SELECT id FROM orch_workflow_runs WHERE workflow_id=$1 AND work_item_id=$2
+        AND status IN ('waiting_task','waiting_approval','running')`, [workflowId, work_item_id]);
+      if (pending.rows.length) invalid('该事项已有待处理实例');
+    }
+    const id = 'run_'+crypto.randomUUID();
+    const logs = [];
+    const status = await advance(client,wf,item,id,actor,logs,dryRun);
+    const {rows:[run]} = await client.query(
+      `INSERT INTO orch_workflow_runs (id,run_no,workflow_id,workflow_name,workflow_version,work_item_id,
+        status,trigger_mode,current_node_id,node_logs_json,started_by,finished_at,context_vars_json)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13::jsonb) RETURNING *`,
+      [id,'RUN-'+crypto.randomUUID().slice(0,12),wf.id,wf.name,wf.version,work_item_id,status,
+        dryRun ? 'test_dry_run' : 'manual', dryRun ? '' : logs.at(-1).node_id,JSON.stringify(logs),actor,
+        dryRun ? new Date() : null, JSON.stringify({nodes:wf.nodes_json})]);
+    if (!dryRun) await client.query('UPDATE orch_workflows SET run_count=run_count+1 WHERE id=$1',[wf.id]);
+    return run;
+  });
+}
+
+export function batchExecuteWorkflow(pool, ...args) {
+  return inTransaction(pool, client => dispatchBatch(client, ...args));
+}
+
+async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, actor = 'admin') {
+  await ensureDefaultWorkflows(pool);
+  const { rows: wfRows } = await pool.query('SELECT * FROM orch_workflows WHERE id = $1', [workflowId]);
+  const wf = wfRows[0];
+  if (!wf) throw new Error('未找到指定编排场景');
+
+  const ids = Array.isArray(work_item_ids) ? [...new Set(work_item_ids.filter(Boolean))].sort() : [];
+  if (ids.length === 0) throw new Error('请至少勾选一条待编排的单子');
+
+  const dir = await getDispatchDirectory(pool);
+  const nodes = Array.isArray(wf.nodes_json) ? wf.nodes_json : [];
+
+  if (!nodes.length || wf.status !== 'published') invalid('批量分派仅支持已发布的流程');
+  // Resolve each stage's concrete assignee from config (fixed person or active on-call for role)
+  const stagePlan = Object.create(null);
+  const resolvedStages = [];
+  for (const node of nodes) {
+    const isFixed = node.config?.dispatch_mode === 'fixed' && Boolean(node.config?.assignee_name);
+    let assignee = isFixed ? String(node.config.assignee_name).trim() : '';
+    if (!assignee) {
+      const roleCode = node.config?.role_code || 'L2_RESPONDER';
+      const member =
+        dir.staff.find(
+          (st) =>
+            st.status === 'active' &&
+            st.role_codes_json.includes(roleCode) &&
+            dir.schedules.some((sc) => sc.active && sc.staff_id === st.id && sc.role_code === roleCode)
+        ) ||
+        dir.staff.find((st) => st.status === 'active' && st.role_codes_json.includes(roleCode)) ||
+        dir.staff.find((st) => st.status === 'active');
+      assignee = member?.display_name || '待认领';
+    }
+    if (isFixed && !dir.staff.some(st => st.status === 'active' && st.display_name === assignee)) invalid('指定人员不存在或已停用');
+    const stageKey = node.node_type || node.id;
+    if (!/^[a-z0-9_-]+$/i.test(stageKey) || Object.hasOwn(stagePlan,stageKey) || Object.hasOwn(Object.prototype,stageKey)) invalid('环节标识重复或无效');
+    const entry = {
+      stage_key: stageKey,
       label: node.label,
-      category: node.category,
-      risk_level: riskLevel,
-      status: 'succeeded',
-      started_at: startedAt,
-      duration_ms: 9,
-      output: isDryRun ? `[模拟试运行] 节点「${node.label}」校验通过` : `节点「${node.label}」执行完成`,
+      category: node.category || 'human',
+      assignee,
+      role_code: node.config?.role_code || '',
+      dispatch_mode: isFixed ? 'fixed' : 'oncall_role',
+      sla_hours: Number(node.config?.sla_hours) || 8,
+      timer_remind_before_hours: Number(node.config?.timer_remind_before_hours) || 1,
+      timer_escalate_action: String(node.config?.timer_escalate_action || 'notify_im'),
+      require_change: Boolean(node.config?.require_change),
+      auto_dispatch: node.config?.auto_dispatch !== false,
+      feedback_enabled: node.config?.feedback_enabled !== false,
+      feedback_placeholder: String(node.config?.feedback_placeholder || '').trim(),
+      tool_code: String(node.config?.tool_code || 'none'),
+      tool_codes: Array.isArray(node.config?.tool_codes)
+        ? node.config.tool_codes
+        : node.config?.tool_code && node.config.tool_code !== 'none'
+        ? [node.config.tool_code]
+        : [],
+    };
+    stagePlan[stageKey] = entry;
+    resolvedStages.push(entry);
+  }
+
+
+  const planSummary = resolvedStages.map((s) => `${s.label}:${s.assignee}`).join(' → ');
+  const results = [];
+
+  for (const itemId of ids) {
+    const { rows: wiRows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [itemId]);
+    const item = wiRows[0];
+    if (!item || ['closed','verified','accepted_risk','false_positive','merged','escalated'].includes(item.status)) invalid('存在无效或已结束事项，请刷新重选');
+
+    const curPayload =
+      item.domain_payload_json && typeof item.domain_payload_json === 'object' ? item.domain_payload_json : {};
+    // The standard template maps onto the domain lifecycle. Custom plans retain their order.
+    const defaults = WORK_ITEM_LIFECYCLES[item.item_type].filter(st => st.key !== 'false_positive');
+    const ordered = wf.category === 'standard_6step' && item.item_type !== 'risk_item'
+      ? defaults : resolvedStages.map(stage => ({key:stage.stage_key,label:stage.label,closed:stage.stage_key==='closed'}));
+    if (ordered.at(-2)?.key !== 'verifying' || ordered.at(-1)?.key !== 'closed') invalid('流程必须以验证、关单两个环节结束');
+    if (curPayload.stage_records?.verifying && curPayload.orchestrated_workflow_id !== wf.id) invalid('复测期间不能切换流程');
+    const plan = Object.fromEntries(ordered.map((stage,index) => [stage.key,{
+      ...(stagePlan[stage.key] || resolvedStages[index] || resolvedStages[0]),
+      stage_key:stage.key,label:stage.label,
+      require_change:stagePlan[stage.key]?.require_change || stage.key==='canary_release',
+    }]));
+    if (curPayload.stage_records && curPayload.ordered_stages &&
+        JSON.stringify(curPayload.ordered_stages.map(st=>st.key)) !== JSON.stringify(ordered.map(st=>st.key))) {
+      invalid('已开始办理的事项不能更换环节顺序');
+    }
+    const current = ordered.map(st => plan[st.key]).find(stage => !curPayload.stage_records?.[stage.stage_key]?.completed);
+    if (!current) invalid('所选事项已完成全部环节');
+    const firstAssignee = current.assignee;
+    const nextPayload = {
+      ...curPayload,
+      orchestrated_workflow_id: wf.id,
+      orchestrated_workflow_name: wf.name,
+      stage_plan: plan,
+      ordered_stages: ordered,
+    };
+
+    await pool.query(
+      `UPDATE soc_work_items
+       SET owner = $2, domain_payload_json = $3::jsonb, updated_at = NOW()
+       WHERE id = $1`,
+      [itemId, firstAssignee, JSON.stringify(nextPayload)]
+    );
+
+    await pool.query(
+      `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, actor)
+       VALUES ($1,$2,'action_log',$3,$4,$5)`,
+      [
+        `ev_${crypto.randomUUID().slice(0, 12)}`,
+        itemId,
+        `批量编排分派：${wf.name}`,
+        `已自动指定各环节处理人：${planSummary}`,
+        actor,
+      ]
+    );
+
+    const existing = await pool.query(`UPDATE orch_tasks SET assignee=$2, title=$3, role_code=$4,
+        sla_due_at=COALESCE(sla_due_at,NOW()+$5*INTERVAL '1 hour')
+        WHERE work_item_id=$1 AND task_type='stage_dispatch' AND status='pending' RETURNING id`,
+      [itemId,firstAssignee,current.label,current.role_code,current.sla_hours]);
+    if (!existing.rows.length) await pool.query(
+      `INSERT INTO orch_tasks (id,task_no,work_item_id,title,task_type,role_code,assignee,status,priority,sla_due_at)
+       VALUES ($1,$2,$3,$4,'stage_dispatch',$5,$6,'pending',$7,NOW()+$8*INTERVAL '1 hour')`,
+      ['tsk_'+crypto.randomUUID(),'TSK-'+crypto.randomUUID().slice(0,12),itemId,current.label,current.role_code,firstAssignee,item.severity,current.sla_hours]);
+
+    results.push({
+      work_item_id: item.id,
+      item_no: item.item_no,
+      title: item.title,
+      owner: firstAssignee,
+      stages_assigned: ordered.length,
     });
   }
 
-  const { rows: inserted } = await pool.query(
+  const runId = `run_${crypto.randomUUID().slice(0, 12)}`;
+  const runNo = `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
+  await pool.query(
     `INSERT INTO orch_workflow_runs (
       id, run_no, workflow_id, workflow_name, workflow_version, work_item_id,
-      status, trigger_mode, current_node_id, node_logs_json, started_by, finished_at
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12) RETURNING *`,
+      status, trigger_mode, node_logs_json, started_by, finished_at
+    ) VALUES ($1,$2,$3,$4,$5,$6,'dispatched','batch',$7::jsonb,$8,NOW())`,
     [
       runId,
       runNo,
       wf.id,
       wf.name,
       wf.version,
-      work_item_id,
-      finalStatus,
-      trigger_mode,
-      pausedAtNodeId,
-      JSON.stringify(nodeLogs),
+      `batch:${results.length}`,
+      JSON.stringify(
+        resolvedStages.map((s) => ({
+          node_id: s.stage_key,
+          label: s.label,
+          category: 'human',
+          risk_level: s.require_change ? 'R3' : 'R1',
+          status: 'planned',
+          started_at: new Date().toISOString(),
+          output: `已批量分派给「${s.assignee}」（覆盖 ${results.length} 条单子）`,
+        }))
+      ),
       actor,
-      finalStatus === 'succeeded' ? new Date().toISOString() : null,
     ]
   );
 
-  await pool.query(
-    `UPDATE orch_workflows
-     SET run_count = run_count + 1,
-         success_count = success_count + CASE WHEN $2 = 'succeeded' THEN 1 ELSE 0 END,
-         updated_at = NOW()
-     WHERE id = $1`,
-    [wf.id, finalStatus]
-  );
-
-  if (workItem && !isDryRunCheck(trigger_mode)) {
-    await pool.query(
-      `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, verified_passed, actor)
-       VALUES ($1,$2,'action_log',$3,$4,$5,$6)`,
-      [
-        `ev_${crypto.randomUUID().slice(0, 12)}`,
-        workItem.id,
-        `编排流程执行：${wf.code} (${runNo})`,
-        `状态：${finalStatus} · 已执行节点 ${nodeLogs.length}/${nodes.length}`,
-        finalStatus === 'succeeded' ? true : null,
-        actor,
-      ]
-    );
-  }
-
-  return inserted[0];
+  return {
+    ok: true,
+    run_no: runNo,
+    workflow_name: wf.name,
+    dispatched_count: results.length,
+    plan_summary: planSummary,
+    results,
+  };
 }
 
-function isDryRunCheck(mode) {
-  return mode === 'test_dry_run';
-}
-
-export async function resumeWorkflowRun(pool, runId, actor = 'admin') {
-  const { rows } = await pool.query('SELECT * FROM orch_workflow_runs WHERE id = $1', [runId]);
-  const run = rows[0];
-  if (!run) throw new Error('未找到流程执行实例');
-  const wfRes = await pool.query('SELECT * FROM orch_workflows WHERE id = $1', [run.workflow_id]);
-  const wf = wfRes.rows[0];
-  if (!wf) throw new Error('未找到对应流程定义');
-
-  const logs = Array.isArray(run.node_logs_json) ? [...run.node_logs_json] : [];
-  const lastLog = logs[logs.length - 1];
-  if (lastLog && lastLog.status === 'waiting_approval') {
-    lastLog.status = 'succeeded';
-    lastLog.output = `${lastLog.output} → 审批人 ${actor} 已放行，动作执行完成`;
-    if (lastLog.approval_id) {
-      await pool.query(
-        `UPDATE approval_records SET status = 'approved', approver = $2, decided_at = NOW() WHERE id = $1`,
-        [lastLog.approval_id, actor]
-      );
+export function resumeWorkflowRun(pool, runId, actor = 'admin') {
+  return inTransaction(pool, async client => {
+    const {rows:[run]} = await client.query('SELECT * FROM orch_workflow_runs WHERE id = $1 FOR UPDATE',[runId]);
+    if (!['waiting_task','waiting_approval'].includes(run?.status)) invalid('流程当前不可续跑');
+    const logs = run.node_logs_json;
+    const last = logs.at(-1);
+    if (!last || last.status !== run.status || last.node_id !== run.current_node_id) invalid('流程节点与实例状态不一致');
+    let status;
+    if (run.status === 'waiting_approval') {
+      const {rows:[apr]} = await client.query(
+        `SELECT * FROM approval_records WHERE id=$1 AND target_id=$2 AND target_type='orch_workflow_run'
+         AND status='pending' AND (expires_at IS NULL OR expires_at>NOW()) FOR UPDATE`,[last.approval_id,runId]);
+      if (!apr || apr.params_snapshot_json.node_id !== last.node_id) invalid('审批已失效或节点不匹配');
+      const snapshot = apr.params_snapshot_json;
+      const voters = snapshot.approved_by || [];
+      const designated = voters.length ? snapshot.second_approver_name : snapshot.approver_name;
+      if (!actor || voters.includes(actor) || (designated && actor !== designated)) invalid('请由指定的不同审批人确认');
+      voters.push(actor);
+      const pending = apr.action_risk_level === 'R4' && voters.length < 2;
+      await client.query(`UPDATE approval_records SET status=$2, approver=$3, params_snapshot_json=$4::jsonb,
+        decided_at=CASE WHEN $2='approved' THEN NOW() ELSE NULL END WHERE id=$1`,
+        [apr.id,pending?'pending':'approved',actor,JSON.stringify({...snapshot,approved_by:voters})]);
+      status = pending ? 'waiting_approval' : 'blocked';
+      last.status = status;
+      last.output = pending ? '已记录首位审批，等待第二人' : '审批通过，尚未绑定执行适配器，未执行';
+      if (!pending) await client.query(`UPDATE workflow_action_runs SET status='blocked',approver=$2,error_detail=$3
+        WHERE id=$1 AND approval_id=$4`,[last.action_run_id,actor,last.output,apr.id]);
+    } else {
+      const {rows:[item]} = await client.query('SELECT * FROM soc_work_items WHERE id=$1 FOR UPDATE',[run.work_item_id]);
+      const task = await client.query(`SELECT id FROM orch_tasks WHERE id=$1 AND work_item_id=$2 AND status='completed'`,
+        [last.task_id,run.work_item_id]);
+      if (!item || !task.rows.length || !run.context_vars_json?.nodes) invalid('请先完成当前人工任务');
+      last.status='succeeded';
+      last.output='人工任务已完成';
+      status = await advance(client,{id:run.workflow_id,name:run.workflow_name,nodes_json:run.context_vars_json.nodes},item,runId,actor,logs,false);
+      if (status === 'succeeded') await client.query('UPDATE orch_workflows SET success_count=success_count+1 WHERE id=$1',[run.workflow_id]);
     }
-    if (lastLog.action_run_id) {
-      await pool.query(
-        `UPDATE workflow_action_runs SET status = 'succeeded', approver = $2, finished_at = NOW() WHERE id = $1`,
-        [lastLog.action_run_id, actor]
-      );
-    }
-  }
-
-  const executedIds = new Set(logs.map((l) => l.node_id));
-  const remaining = (wf.nodes_json || []).filter((n) => !executedIds.has(n.id));
-  for (const node of remaining) {
-    logs.push({
-      node_id: node.id,
-      label: node.label,
-      category: node.category,
-      risk_level: node.risk_level || 'R1',
-      status: 'succeeded',
-      started_at: new Date().toISOString(),
-      duration_ms: 21,
-      output: `审批放行后自动续跑完成：${node.label}`,
-    });
-  }
-
-  const { rows: updated } = await pool.query(
-    `UPDATE orch_workflow_runs
-     SET status = 'succeeded', current_node_id = '', node_logs_json = $2::jsonb, finished_at = NOW()
-     WHERE id = $1 RETURNING *`,
-    [runId, JSON.stringify(logs)]
-  );
-  await pool.query('UPDATE orch_workflows SET success_count = success_count + 1 WHERE id = $1', [wf.id]);
-  return updated[0];
+    const {rows:[updated]} = await client.query(
+      `UPDATE orch_workflow_runs SET status=$3,node_logs_json=$2::jsonb,current_node_id=$4,
+        finished_at=CASE WHEN $3='succeeded' THEN NOW() ELSE NULL END WHERE id=$1 RETURNING *`,
+      [runId,JSON.stringify(logs),status,status==='succeeded'?'':logs.at(-1).node_id]);
+    return updated;
+  });
 }
 
 export async function getAutomationMonitorData(pool) {
@@ -688,7 +943,7 @@ export async function getAutomationMonitorData(pool) {
 
   return {
     summary: {
-      running_workflows: runs.filter((r) => r.status === 'running' || r.status === 'waiting_approval').length,
+      running_workflows: runs.filter((r) => ['running','waiting_approval','waiting_task'].includes(r.status)).length,
       waiting_approvals: approvals.filter((a) => a.status === 'pending').length,
       succeeded_actions: actions.filter((a) => a.status === 'succeeded' || a.status === 'completed').length,
       failed_actions: actions.filter((a) => a.status === 'failed').length,
@@ -710,16 +965,16 @@ export async function getUnifiedOrchMetrics(pool) {
       SELECT
         COUNT(*) FILTER (WHERE domain = 'risk_governance')::int AS risk_total,
         COUNT(*) FILTER (WHERE domain = 'risk_governance' AND severity IN ('critical','high'))::int AS risk_high,
-        COUNT(*) FILTER (WHERE domain = 'risk_governance' AND status IN ('closed','accepted_risk','verified'))::int AS risk_closed,
-        COUNT(*) FILTER (WHERE domain = 'risk_governance' AND verification_status = 'passed')::int AS risk_verified,
+        COUNT(*) FILTER (WHERE domain = 'risk_governance' AND status IN ('closed','verified') AND verification_status='passed')::int AS risk_closed,
+        COUNT(*) FILTER (WHERE domain = 'risk_governance' AND verification_status = 'passed' AND status IN ('verifying','closed','verified'))::int AS risk_verified,
         COUNT(*) FILTER (WHERE domain = 'security_incident')::int AS inc_total,
         COUNT(*) FILTER (WHERE domain = 'security_incident' AND severity IN ('critical','high'))::int AS inc_p1p2,
         COUNT(*) FILTER (WHERE domain = 'rule_protection')::int AS rule_findings,
         COUNT(*) FILTER (WHERE domain = 'rule_protection' AND status IN ('closed','verified'))::int AS rule_closed,
         COUNT(*) FILTER (WHERE domain = 'data_security')::int AS data_risks,
         COUNT(*) FILTER (WHERE domain = 'data_security' AND status IN ('closed','verified'))::int AS data_closed,
-        COUNT(*) FILTER (WHERE is_overdue = FALSE)::int AS sla_met,
-        COUNT(*)::int AS total_items
+        COUNT(*) FILTER (WHERE domain='security_incident' AND sla_due_at <= NOW() AND status='closed' AND (domain_payload_json->'stage_records'->'closed'->>'updated_at')::timestamptz <= sla_due_at)::int AS sla_met,
+        COUNT(*) FILTER (WHERE domain='security_incident' AND sla_due_at <= NOW())::int AS total_items
       FROM soc_work_items
     `),
     pool.query(`
@@ -728,7 +983,7 @@ export async function getUnifiedOrchMetrics(pool) {
         COUNT(*) FILTER (WHERE status = 'succeeded')::int AS succeeded_runs,
         COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_runs,
         COUNT(*) FILTER (WHERE status = 'waiting_approval')::int AS waiting_runs
-      FROM orch_workflow_runs
+      FROM orch_workflow_runs WHERE trigger_mode NOT IN ('test_dry_run','batch')
     `),
     pool.query(`
       SELECT
@@ -740,8 +995,8 @@ export async function getUnifiedOrchMetrics(pool) {
     pool.query(`
       SELECT
         COUNT(*)::int AS total_rules,
-        COUNT(*) FILTER (WHERE status = 'active')::int AS active_rules
-      FROM defense_rules
+        COUNT(*) FILTER (WHERE status IN ('active','deployed'))::int AS active_rules
+      FROM defense_rules WHERE NOT starts_with(id,'dr_seed_')
     `),
     pool.query(`
       SELECT
@@ -760,7 +1015,7 @@ export async function getUnifiedOrchMetrics(pool) {
   const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0);
 
   return {
-    window: '近 30 天（实时库聚合）',
+    window: '全部时间（实时库聚合）',
     domains: {
       risk_governance: {
         title: '风险治理度量',
@@ -778,7 +1033,7 @@ export async function getUnifiedOrchMetrics(pool) {
         metrics: [
           { label: '安全事件总数', value: wi.inc_total || 0, unit: '起' },
           { label: 'P1/P2 高危事件', value: wi.inc_p1p2 || 0, unit: '起' },
-          { label: 'SLA 达标率', value: `${pct(wi.sla_met, wi.total_items)}%`, unit: '' },
+          { label: 'SLA 达标率', value: wi.total_items ? `${pct(wi.sla_met, wi.total_items)}%` : '暂无到期事项', unit: '' },
           { label: '待审批遏制动作', value: wf.waiting_runs || 0, unit: '项' },
         ],
       },
@@ -787,7 +1042,7 @@ export async function getUnifiedOrchMetrics(pool) {
         source: 'defense_rules + soc_work_items (rule_protection)',
         metrics: [
           { label: '纳管防护规则总数', value: rl.total_rules || 0, unit: '条' },
-          { label: '防护策略有效率', value: `${pct(rl.active_rules, rl.total_rules)}%`, unit: '' },
+          { label: '防护策略部署率', value: `${pct(rl.active_rules, rl.total_rules)}%`, unit: '' },
           { label: '防护失效/异常发现', value: wi.rule_findings || 0, unit: '项' },
           { label: '策略治理完成率', value: `${pct(wi.rule_closed, wi.rule_findings)}%`, unit: '' },
         ],
@@ -814,4 +1069,161 @@ export async function getUnifiedOrchMetrics(pool) {
       },
     },
   };
+}
+
+/**
+ * Automatically matches and binds a published scenario orchestration workflow
+ * (with per-stage auto_dispatch, assignee, feedback_enabled, feedback_placeholder, tool_code)
+ * onto a work item (daily security issue or emergency incident) and dispatches the first stage task.
+ */
+export async function autoBindWorkflowToWorkItem(pool, item, actor = 'system') {
+  if (!item || ['closed', 'verified', 'accepted_risk', 'false_positive', 'merged', 'escalated'].includes(item.status)) {
+    return item;
+  }
+  const curPayload = item.domain_payload_json && typeof item.domain_payload_json === 'object' ? item.domain_payload_json : {};
+  if (curPayload.stage_plan && curPayload.orchestrated_workflow_id) {
+    return item;
+  }
+
+  await ensureDefaultWorkflows(pool);
+  const { rows: wfs } = await pool.query(
+    `SELECT * FROM orch_workflows WHERE status = 'published' ORDER BY created_at ASC`
+  );
+  if (!wfs.length) return item;
+
+  // Match Data Security items to Data Security workflow, and all other tech/network risk items to Network Security workflow
+  const matchedWf =
+    (item.domain === 'data_security'
+      ? wfs.find((w) => w.code === 'WF-DATASEC-6STEP' || (Array.isArray(w.applicable_domains_json) && w.applicable_domains_json.includes('data_security')))
+      : wfs.find((w) => w.code === 'WF-NETSEC-6STEP' || (Array.isArray(w.applicable_domains_json) && w.applicable_domains_json.includes(item.domain)))) ||
+    wfs[0];
+
+  const dir = await getDispatchDirectory(pool);
+  const nodes = Array.isArray(matchedWf.nodes_json) ? matchedWf.nodes_json : [];
+  if (!nodes.length) return item;
+
+  const stagePlan = Object.create(null);
+  const resolvedStages = [];
+  for (const node of nodes) {
+    const isFixed = node.config?.dispatch_mode === 'fixed' && Boolean(node.config?.assignee_name);
+    let assignee = isFixed ? String(node.config.assignee_name).trim() : '';
+    if (!assignee) {
+      const roleCode = node.config?.role_code || 'L2_RESPONDER';
+      const member =
+        dir.staff.find(
+          (st) =>
+            st.status === 'active' &&
+            st.role_codes_json.includes(roleCode) &&
+            dir.schedules.some((sc) => sc.active && sc.staff_id === st.id && sc.role_code === roleCode)
+        ) ||
+        dir.staff.find((st) => st.status === 'active' && st.role_codes_json.includes(roleCode)) ||
+        dir.staff.find((st) => st.status === 'active');
+      assignee = member?.display_name || item.owner || '待认领';
+    }
+    const stageKey = node.node_type || node.id;
+    const entry = {
+      stage_key: stageKey,
+      label: node.label,
+      assignee,
+      role_code: node.config?.role_code || 'L2_RESPONDER',
+      dispatch_mode: isFixed ? 'fixed' : 'oncall_role',
+      sla_hours: Number(node.config?.sla_hours) || 8,
+      require_change: Boolean(node.config?.require_change) || stageKey === 'canary_release',
+      auto_dispatch: node.config?.auto_dispatch !== false,
+      feedback_enabled: node.config?.feedback_enabled !== false,
+      feedback_placeholder: String(node.config?.feedback_placeholder || '').trim(),
+      tool_code: String(node.config?.tool_code || (stageKey === 'canary_release' ? 'itsm_change' : stageKey === 'verifying' ? 'scanner_rescan' : 'none')),
+      tool_codes: Array.isArray(node.config?.tool_codes)
+        ? node.config.tool_codes
+        : node.config?.tool_code && node.config.tool_code !== 'none'
+        ? [node.config.tool_code]
+        : stageKey === 'canary_release'
+        ? ['itsm_change', 'im_group']
+        : stageKey === 'verifying'
+        ? ['scanner_rescan', 'edr_verify']
+        : [],
+    };
+    stagePlan[stageKey] = entry;
+    resolvedStages.push(entry);
+  }
+
+  const ordered = resolvedStages.map((st) => ({
+    key: st.stage_key,
+    label: st.label,
+    closed: st.stage_key === 'closed',
+  }));
+
+  const plan = Object.fromEntries(
+    ordered.map((stage, index) => {
+      const base = stagePlan[stage.key] || resolvedStages[index] || resolvedStages[0];
+      return [
+        stage.key,
+        {
+          ...base,
+          stage_key: stage.key,
+          label: stage.label,
+          require_change: Boolean(base.require_change) || stage.key === 'canary_release',
+        },
+      ];
+    })
+  );
+
+  const stageRecords = curPayload.stage_records || {};
+  const currentStage = ordered.map((st) => plan[st.key]).find((st) => !stageRecords[st.stage_key]?.completed) || plan[ordered[0].key];
+  const nextOwner = currentStage?.assignee || item.owner || '待认领';
+
+  const nextPayload = {
+    ...curPayload,
+    orchestrated_workflow_id: matchedWf.id,
+    orchestrated_workflow_name: matchedWf.name,
+    auto_orchestrated_at: new Date().toISOString(),
+    stage_plan: plan,
+    ordered_stages: ordered,
+  };
+
+  const { rows: updated } = await pool.query(
+    `UPDATE soc_work_items
+     SET owner = $2, domain_payload_json = $3::jsonb, updated_at = NOW()
+     WHERE id = $1 RETURNING *`,
+    [item.id, nextOwner, JSON.stringify(nextPayload)]
+  );
+
+  if (currentStage?.auto_dispatch !== false) {
+    const existing = await pool.query(
+      `SELECT id FROM orch_tasks WHERE work_item_id = $1 AND task_type = 'stage_dispatch' AND status = 'pending' LIMIT 1`,
+      [item.id]
+    );
+    if (!existing.rows.length) {
+      await pool.query(
+        `INSERT INTO orch_tasks (id, task_no, work_item_id, title, task_type, department, role_code, assignee, status, priority, sla_due_at, note)
+         VALUES ($1,$2,$3,$4,'stage_dispatch',$5,$6,$7,'pending',$8,NOW()+$9*INTERVAL '1 hour',$10)`,
+        [
+          `tsk_${crypto.randomUUID().slice(0, 12)}`,
+          `TSK-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+          item.id,
+          `${currentStage.label}（自动编排派发）`,
+          item.department || '安全运营中心',
+          currentStage.role_code || 'L2_RESPONDER',
+          nextOwner,
+          item.severity || 'high',
+          currentStage.sla_hours || 8,
+          `已按场景「${matchedWf.name}」自动识别并派发至 ${nextOwner}`,
+        ]
+      );
+    }
+  }
+
+  await pool.query(
+    `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, actor)
+     VALUES ($1,$2,'action_log',$3,$4,$5)`,
+    [
+      `ev_${crypto.randomUUID().slice(0, 12)}`,
+      item.id,
+      `自动联动场景编排：${matchedWf.name}`,
+      `已按编排规则自动分派各环节处理人，当前进入「${currentStage.label}」（处理人：${nextOwner}）`,
+      actor,
+    ]
+  );
+
+  return updated[0] || item;
 }

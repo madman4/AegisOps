@@ -1,5 +1,9 @@
+import { updateRiskStatus } from './riskEngine.js';
+import { inTransaction } from './transaction.js';
 import crypto from 'node:crypto';
 import { recordPlatformAudit } from './governanceEngine.js';
+import { resolveAutoDispatch, autoBindWorkflowToWorkItem } from './workflowDispatchEngine.js';
+import { collideWorkItemWithAssets } from './standardConnectorAdapter.js';
 
 export const DOMAIN_META = {
   risk_governance: { label: '风险治理', short: '风险', color: 'amber' },
@@ -16,57 +20,10 @@ export const ITEM_TYPE_META = {
   data_security_finding: { label: '数据安全风险', domain: 'data_security', prefix: 'WI-DSC' },
 };
 
-/**
- * Independent business lifecycle per Security Work Item type.
- * Closed states are explicitly flagged so metrics & gates stay accurate.
- */
-export const WORK_ITEM_LIFECYCLES = {
-  risk_item: [
-    { key: 'discovered', label: '已发现' },
-    { key: 'assessed', label: '已评估' },
-    { key: 'assigned', label: '已派单' },
-    { key: 'remediating', label: '整改中' },
-    { key: 'verifying', label: '待复测' },
-    { key: 'closed', label: '已闭环', closed: true },
-    { key: 'accepted_risk', label: '风险豁免', closed: true },
-  ],
-  security_incident: [
-    { key: 'new', label: '新接报' },
-    { key: 'triaging', label: '研判分析' },
-    { key: 'containing', label: '威胁遏制' },
-    { key: 'eradicating', label: '根除清理' },
-    { key: 'recovering', label: '业务恢复' },
-    { key: 'postmortem', label: '复盘归档' },
-    { key: 'closed', label: '已结案', closed: true },
-  ],
-  detection_finding: [
-    { key: 'open', label: '待研判' },
-    { key: 'correlating', label: '关联分析中' },
-    { key: 'confirmed', label: '已确认威胁' },
-    { key: 'escalated', label: '已升级事件', closed: true },
-    { key: 'false_positive', label: '误报归档', closed: true },
-    { key: 'closed', label: '已关闭', closed: true },
-  ],
-  protection_finding: [
-    { key: 'detected', label: '异常发现' },
-    { key: 'analyzing', label: '策略分析' },
-    { key: 'policy_tuning', label: '策略调优' },
-    { key: 'approving', label: '变更审批' },
-    { key: 'canary_testing', label: '灰度验证' },
-    { key: 'verified', label: '已生效验证', closed: true },
-    { key: 'closed', label: '已关闭', closed: true },
-  ],
-  data_security_finding: [
-    { key: 'detected', label: '风险发现' },
-    { key: 'investigating', label: '访问调查' },
-    { key: 'restricting', label: '权限阻断' },
-    { key: 'remediating', label: '策略整改' },
-    { key: 'retesting', label: '访问复测' },
-    { key: 'closed', label: '已闭环', closed: true },
-  ],
-};
+import { WORK_ITEM_LIFECYCLES, stagesFor } from './workItemStages.js';
+export { WORK_ITEM_LIFECYCLES };
 
-export const CLOSED_STATUSES = new Set(['closed', 'accepted_risk', 'escalated', 'false_positive', 'verified']);
+export const CLOSED_STATUSES = new Set(['closed', 'accepted_risk', 'escalated', 'false_positive', 'merged', 'verified']);
 
 function normalizeSeverity(raw) {
   const s = String(raw || '').trim().toLowerCase();
@@ -119,7 +76,7 @@ export function computeCompositeRiskScore({
 function makeItemNo(itemType) {
   const prefix = ITEM_TYPE_META[itemType]?.prefix || 'WI-GEN';
   const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const rand = crypto.randomUUID().slice(0, 4).toUpperCase();
+  const rand = crypto.randomUUID().slice(0, 8).toUpperCase();
   return `${prefix}-${day}-${rand}`;
 }
 
@@ -147,14 +104,18 @@ async function upsertWorkItem(pool, item) {
     WHERE source_ref_type <> '' AND source_ref_id <> ''
     DO UPDATE SET
       title = EXCLUDED.title,
+      status = CASE WHEN soc_work_items.source_ref_type IN ('unified_risk','soar_incident')
+        AND EXCLUDED.status IN ('closed','accepted_risk') AND soc_work_items.status NOT IN ('merged','false_positive')
+        AND NOT (soc_work_items.domain_payload_json ? 'stage_records')
+        THEN EXCLUDED.status ELSE soc_work_items.status END,
       summary = CASE WHEN soc_work_items.summary = '' THEN EXCLUDED.summary ELSE soc_work_items.summary END,
       severity = EXCLUDED.severity,
       risk_score = EXCLUDED.risk_score,
       risk_factors_json = EXCLUDED.risk_factors_json,
       asset_refs_json = EXCLUDED.asset_refs_json,
-      domain_payload_json = EXCLUDED.domain_payload_json,
+      domain_payload_json = COALESCE(soc_work_items.domain_payload_json, '{}'::jsonb) || EXCLUDED.domain_payload_json,
       linked_soar_incident_id = CASE WHEN EXCLUDED.linked_soar_incident_id <> '' THEN EXCLUDED.linked_soar_incident_id ELSE soc_work_items.linked_soar_incident_id END,
-      is_overdue = (NOT (soc_work_items.status = ANY(ARRAY['closed','accepted_risk','escalated','false_positive','verified'])) AND soc_work_items.sla_due_at < NOW()),
+      is_overdue = (NOT (soc_work_items.status = ANY(ARRAY['closed','accepted_risk','escalated','false_positive','merged','verified'])) AND soc_work_items.sla_due_at < NOW()),
       updated_at = NOW()
     RETURNING *`,
     [
@@ -179,7 +140,7 @@ async function upsertWorkItem(pool, item) {
       item.linked_soar_incident_id || '',
       slaDueAt,
       isOverdue,
-      item.verification_status || (CLOSED_STATUSES.has(item.status) ? 'passed' : 'pending'),
+      item.verification_status || 'pending',
       item.discovered_at || new Date().toISOString(),
     ]
   );
@@ -190,6 +151,7 @@ async function upsertWorkItem(pool, item) {
  * Idempotently syncs real records from all 4 security domains into soc_work_items.
  */
 export async function syncWorkItemsFromDomains(pool) {
+  const failures = [];
   const counts = {
     risk_governance: 0,
     security_incident: 0,
@@ -201,8 +163,8 @@ export async function syncWorkItemsFromDomains(pool) {
   try {
     const { rows } = await pool.query(
       `SELECT risk_id, risk_type, title, asset_uuid, asset_name, business_system, source_module,
-              cve_id, score, risk_level, remediation_advice, owner_name, due_at, status, created_at
-       FROM unified_risks ORDER BY score DESC, updated_at DESC LIMIT 35`
+              cve_id, score, scoring_explanation_json, risk_level, remediation_advice, owner_name, due_at, status, created_at
+       FROM unified_risks ORDER BY score DESC, updated_at DESC`
     );
     for (const r of rows) {
       const sev = normalizeSeverity(r.risk_level);
@@ -211,25 +173,17 @@ export async function syncWorkItemsFromDomains(pool) {
           ? 'closed'
           : r.status === 'in_progress'
           ? 'remediating'
-          : r.status === 'exception'
+          : r.status === 'accepted_exception'
           ? 'accepted_risk'
           : 'assessed';
-      const scored = computeCompositeRiskScore({
-        severity: sev,
-        domain: 'risk_governance',
-        assetCriticality: r.score >= 80 ? 'core' : 'important',
-        exposed: /port|exposure|internet|web/i.test(`${r.risk_type} ${r.title}`),
-        exploitable: Boolean(r.cve_id),
-        baseScore: r.score,
-      });
       await upsertWorkItem(pool, {
         title: r.title,
         summary: r.remediation_advice || `来源模块：${r.source_module} · 风险类型：${r.risk_type}`,
         domain: 'risk_governance',
         item_type: 'risk_item',
         severity: sev,
-        risk_score: scored.score,
-        risk_factors_json: scored.factors,
+        risk_score: r.score,
+        risk_factors_json: r.scoring_explanation_json,
         status: mappedStatus,
         source_system: `风险引擎(${r.source_module})`,
         source_ref_type: 'unified_risk',
@@ -248,8 +202,9 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.risk_governance += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('unified_risks');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
   // 1b. Risk Governance: sec_dept_tickets (安全部下发工单)
@@ -257,7 +212,7 @@ export async function syncWorkItemsFromDomains(pool) {
     const { rows } = await pool.query(
       `SELECT id, ticket_no, title, department, business_system, discovery_method, vuln_type,
               requester, verifier, assignees, vuln_count, soar_incident_id, soar_incident_no, created_at
-       FROM sec_dept_tickets ORDER BY created_at DESC LIMIT 20`
+       FROM sec_dept_tickets ORDER BY created_at DESC`
     );
     for (const t of rows) {
       const scored = computeCompositeRiskScore({
@@ -297,15 +252,18 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.risk_governance += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('sec_dept_tickets');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
   // 1c. Risk Governance: attack_surface_findings (if unified_risks had few)
   try {
     const { rows } = await pool.query(
       `SELECT id, category, scanner_name, asset_name, asset_ip, port, cve_id, title, severity, status, detail, remediation, created_at
-       FROM attack_surface_findings WHERE status = 'open' ORDER BY created_at DESC LIMIT 20`
+       FROM attack_surface_findings f WHERE status = 'open' AND NOT EXISTS (
+         SELECT 1 FROM unified_risks r WHERE r.source_module='attack_surface' AND r.source_ref_id=f.id
+       ) ORDER BY created_at DESC`
     );
     for (const f of rows) {
       const sev = normalizeSeverity(f.severity);
@@ -341,15 +299,16 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.risk_governance += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('attack_surface_findings');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
   // 2. Security Incidents & Detections: security_events + unified_alerts + SOAR incidents
   try {
     const { rows } = await pool.query(
       `SELECT id, event_no, source_platform, title, severity, category, status, src_ip, dst_ip, asset_name, cve_id, summary, soar_incident_id, occurred_at
-       FROM security_events ORDER BY occurred_at DESC LIMIT 25`
+       FROM security_events WHERE NOT starts_with(id,'sec_evt_seed_') ORDER BY occurred_at DESC`
     );
     for (const e of rows) {
       const sev = normalizeSeverity(e.severity);
@@ -389,15 +348,16 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.security_incident += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('security_events');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
   try {
     const { rows } = await pool.query(
       `SELECT alert_id, source_type, title, severity, asset_uuid, asset_name, src_ip, dst_ip, cve_id,
               mitre_tactic, mitre_technique, hit_count, triage_status, incident_id, last_seen_at
-       FROM unified_alerts ORDER BY last_seen_at DESC LIMIT 20`
+       FROM unified_alerts ORDER BY last_seen_at DESC`
     );
     for (const a of rows) {
       const sev = normalizeSeverity(a.severity);
@@ -444,15 +404,16 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.security_incident += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('unified_alerts');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
   // 2c. Existing SOAR incidents
   try {
     const { rows } = await pool.query(
       `SELECT id, incident_no, cve_id, title, severity, status, commander, summary, created_at
-       FROM incidents ORDER BY created_at DESC LIMIT 20`
+       FROM incidents ORDER BY created_at DESC`
     );
     for (const inc of rows) {
       const sev = normalizeSeverity(inc.severity);
@@ -488,8 +449,59 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.security_incident += 1;
     }
-  } catch {
-    // SOAR table may not exist in minimal setups
+  } catch (error) {
+    failures.push('incidents');
+    console.error('[事项同步]', failures.at(-1), error.message);
+  }
+
+  // 2d. High-Risk Threat Intel (CVE 漏洞情报汇聚 → 应急响应事件)
+  try {
+    const { rows } = await pool.query(
+      `SELECT cve_id, title, vendor, product, severity, cvss_v3_score, is_kev, has_public_exploit, published_date, description
+       FROM vulnerabilities
+       WHERE is_kev = 1 OR (UPPER(severity) = 'CRITICAL' AND COALESCE(cvss_v3_score, 0) >= 9.0)
+       ORDER BY is_kev DESC, has_public_exploit DESC, published_date DESC, cvss_v3_score DESC NULLS LAST
+       LIMIT 15`
+    );
+    for (const v of rows) {
+      const scored = computeCompositeRiskScore({
+        severity: 'critical',
+        domain: 'security_incident',
+        assetCriticality: 'core',
+        exposed: true,
+        exploitable: Boolean(v.is_kev || v.has_public_exploit),
+        baseScore: v.cvss_v3_score ? Math.round(Number(v.cvss_v3_score) * 10) : 92,
+      });
+      await upsertWorkItem(pool, {
+        title: `[CVE漏洞情报] ${v.cve_id} ${v.title || `${v.vendor || ''} ${v.product || ''} 严重漏洞`}`,
+        summary: v.description || `${v.is_kev ? 'CISA KEV 在野利用' : '超危漏洞'} · 影响厂商/组件：${v.vendor || '-'} / ${v.product || '-'} · CVSS ${v.cvss_v3_score || '-'}`,
+        domain: 'security_incident',
+        item_type: 'security_incident',
+        severity: 'critical',
+        risk_score: scored.score,
+        risk_factors_json: scored.factors,
+        status: 'confirm_scope',
+        source_system: v.is_kev ? '漏洞情报(CISA KEV)' : '漏洞情报(超危CVE)',
+        source_ref_type: 'hot_intel',
+        source_ref_id: String(v.cve_id),
+        business_system: v.product ? `${v.vendor || ''} ${v.product}`.trim() : '全网暴露面排查',
+        department: 'SOC 应急指挥部',
+        owner: '',
+        asset_refs_json: [],
+        domain_payload_json: {
+          cve_id: v.cve_id,
+          vendor: v.vendor || '',
+          product: v.product || '',
+          cvss_score: v.cvss_v3_score,
+          kev: Boolean(v.is_kev),
+          has_public_exploit: Boolean(v.has_public_exploit),
+        },
+        discovered_at: v.published_date || new Date().toISOString(),
+      });
+      counts.security_incident += 1;
+    }
+  } catch (err) {
+    console.error('[CVE情报汇聚]', err.message);
   }
 
   // 3. Rule Protection: risky/abnormal defense_rules + acl_audit_alerts
@@ -498,8 +510,8 @@ export async function syncWorkItemsFromDomains(pool) {
       `SELECT id, rule_code, product_type, name, severity, status, cve_id, target_scope,
               business_system, risk_level, risk_flags_json, description, updated_at
        FROM defense_rules
-       WHERE risk_level IN ('critical','high','medium') OR status IN ('draft','disabled','error')
-       ORDER BY updated_at DESC LIMIT 20`
+       WHERE NOT starts_with(id,'dr_seed_') AND (risk_level IN ('critical','high','medium') OR status IN ('draft','disabled','error','failed'))
+       ORDER BY updated_at DESC`
     );
     for (const dr of rows) {
       const sev = normalizeSeverity(dr.risk_level && dr.risk_level !== 'none' ? dr.risk_level : dr.severity);
@@ -537,14 +549,15 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.rule_protection += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('defense_rules');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
   try {
     const { rows } = await pool.query(
       `SELECT id, trigger_type, asset_name, asset_ip, business_system, affected_rule_count, summary, status, created_at
-       FROM acl_audit_alerts ORDER BY created_at DESC LIMIT 15`
+       FROM acl_audit_alerts ORDER BY created_at DESC`
     );
     for (const al of rows) {
       const scored = computeCompositeRiskScore({
@@ -577,15 +590,16 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.rule_protection += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('acl_audit_alerts');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
   // 4. Data Security: dsc_risk_events
   try {
     const { rows } = await pool.query(
       `SELECT id, event_type, severity, asset_name, actor, source_ip, detail, status, occurred_at
-       FROM dsc_risk_events ORDER BY occurred_at DESC LIMIT 20`
+       FROM dsc_risk_events ORDER BY occurred_at DESC`
     );
     for (const d of rows) {
       const sev = normalizeSeverity(d.severity);
@@ -623,17 +637,35 @@ export async function syncWorkItemsFromDomains(pool) {
       });
       counts.data_security += 1;
     }
-  } catch {
-    // non-fatal
+  } catch (error) {
+    failures.push('dsc_risk_events');
+    console.error('[事项同步]', failures.at(-1), error.message);
   }
 
-  return { synced: counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
+  // Auto-bind all unorchestrated active items (daily & emergency) to matching scenario workflow
+  try {
+    const { rows: unbound } = await pool.query(
+      `SELECT * FROM soc_work_items
+       WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')
+         AND NOT (domain_payload_json ? 'stage_plan')
+       ORDER BY updated_at DESC LIMIT 60`
+    );
+    for (const wi of unbound) {
+      await autoBindWorkflowToWorkItem(pool, wi, 'system');
+    }
+  } catch (e) {
+    console.error('[批量自动编排绑定]', e.message);
+  }
+
+  return { failures, synced: counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
 }
 
 export async function getOrchestrationOverview(pool) {
-  // Auto-seed from existing 4 domains if empty
-  const { rows: cntRows } = await pool.query('SELECT COUNT(*)::int AS c FROM soc_work_items');
-  if ((cntRows[0]?.c || 0) === 0) {
+  // Auto-seed from existing domains if empty or if CVE intel items haven't been synced yet
+  const { rows: cntRows } = await pool.query(
+    `SELECT COUNT(*)::int AS c, COUNT(*) FILTER (WHERE source_ref_type = 'hot_intel')::int AS intel_c FROM soc_work_items`
+  );
+  if ((cntRows[0]?.c || 0) === 0 || (cntRows[0]?.intel_c || 0) === 0) {
     await syncWorkItemsFromDomains(pool);
   }
 
@@ -641,14 +673,35 @@ export async function getOrchestrationOverview(pool) {
     pool.query(`
       SELECT
         COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','verified'))::int AS active_items,
-        COUNT(*) FILTER (WHERE severity IN ('critical','high') AND status NOT IN ('closed','accepted_risk','escalated','false_positive','verified'))::int AS high_risk_items,
-        COUNT(*) FILTER (WHERE is_overdue = TRUE AND status NOT IN ('closed','accepted_risk','escalated','false_positive','verified'))::int AS overdue_items,
+        COUNT(*) FILTER (WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified'))::int AS active_items,
+        COUNT(*) FILTER (WHERE severity IN ('critical','high') AND status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified'))::int AS high_risk_items,
+        COUNT(*) FILTER (WHERE sla_due_at < NOW() AND status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified'))::int AS overdue_items,
         COUNT(*) FILTER (WHERE domain = 'risk_governance')::int AS risk_total,
-        COUNT(*) FILTER (WHERE domain = 'risk_governance' AND status IN ('closed','accepted_risk','verified'))::int AS risk_closed,
+        COUNT(*) FILTER (WHERE domain = 'risk_governance' AND status IN ('closed','verified') AND verification_status='passed')::int AS risk_closed,
         COUNT(*) FILTER (WHERE domain = 'security_incident')::int AS incident_total,
         COUNT(*) FILTER (WHERE domain = 'rule_protection')::int AS rule_total,
-        COUNT(*) FILTER (WHERE domain = 'data_security')::int AS data_total
+        COUNT(*) FILTER (WHERE domain = 'data_security')::int AS data_total,
+        COUNT(*) FILTER (
+          WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')
+            AND source_ref_type = 'hot_intel'
+        )::int AS emergency_count,
+        COUNT(*) FILTER (
+          WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')
+            AND COALESCE(source_ref_type, '') <> 'hot_intel'
+        )::int AS daily_count,
+        COUNT(*) FILTER (
+          WHERE status IN ('closed','accepted_risk','escalated','false_positive','merged','verified')
+        )::int AS history_count,
+        COUNT(*) FILTER (
+          WHERE source_ref_type = 'hot_intel'
+        )::int AS cat_intel_count,
+        COUNT(*) FILTER (
+          WHERE domain = 'data_security' OR item_type = 'data_security_finding'
+        )::int AS cat_datasec_count,
+        COUNT(*) FILTER (
+          WHERE NOT (domain = 'data_security' OR item_type = 'data_security_finding')
+            AND COALESCE(source_ref_type, '') <> 'hot_intel'
+        )::int AS cat_netsec_count
       FROM soc_work_items
     `),
     pool.query(`
@@ -712,12 +765,25 @@ export async function getOrchestrationOverview(pool) {
       rule_protection: s.rule_total || 0,
       data_security: s.data_total || 0,
     },
+    bucket_counts: {
+      daily: s.daily_count || 0,
+      emergency: s.emergency_count || 0,
+      history: s.history_count || 0,
+    },
+    event_category_counts: {
+      all: s.total || 0,
+      intel: s.cat_intel_count || 0,
+      netsec: s.cat_netsec_count || 0,
+      datasec: s.cat_datasec_count || 0,
+    },
     lifecycles: WORK_ITEM_LIFECYCLES,
   };
 }
 
 export async function listWorkItems(pool, filters = {}) {
   const {
+    bucket = 'all',
+    event_category = 'all',
     domain = 'all',
     item_type = 'all',
     severity = 'all',
@@ -726,10 +792,31 @@ export async function listWorkItems(pool, filters = {}) {
     owner = '',
     q = '',
     limit = 100,
+    offset = 0,
   } = filters;
 
   const where = [];
   const params = [];
+
+  if (bucket === 'emergency') {
+    // 应急响应事件：仅包含 CVE 漏洞情报内容
+    where.push(`status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')`);
+    where.push(`source_ref_type = 'hot_intel'`);
+  } else if (bucket === 'daily') {
+    // 日常安全问题：仅包含风险治理与安全事件内容（不含 CVE 漏洞情报）
+    where.push(`status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')`);
+    where.push(`COALESCE(source_ref_type, '') <> 'hot_intel'`);
+  } else if (bucket === 'history') {
+    where.push(`status IN ('closed','accepted_risk','escalated','false_positive','merged','verified')`);
+  }
+
+  if (event_category === 'intel') {
+    where.push(`source_ref_type = 'hot_intel'`);
+  } else if (event_category === 'datasec') {
+    where.push(`(domain = 'data_security' OR item_type = 'data_security_finding')`);
+  } else if (event_category === 'netsec') {
+    where.push(`NOT (domain = 'data_security' OR item_type = 'data_security_finding') AND COALESCE(source_ref_type, '') <> 'hot_intel'`);
+  }
 
   if (domain && domain !== 'all') {
     params.push(domain);
@@ -745,9 +832,9 @@ export async function listWorkItems(pool, filters = {}) {
   }
   if (status && status !== 'all') {
     if (status === 'active') {
-      where.push(`status NOT IN ('closed','accepted_risk','escalated','false_positive','verified')`);
+      where.push(`status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')`);
     } else if (status === 'overdue') {
-      where.push(`is_overdue = TRUE AND status NOT IN ('closed','accepted_risk','escalated','false_positive','verified')`);
+      where.push(`sla_due_at < NOW() AND status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')`);
     } else {
       params.push(status);
       where.push(`status = $${params.length}`);
@@ -767,28 +854,69 @@ export async function listWorkItems(pool, filters = {}) {
   }
 
   params.push(Math.min(200, Math.max(10, Number(limit) || 100)));
+  params.push(Math.max(0, Math.floor(Number(offset) || 0)));
   const sql = `
-    SELECT w.*,
+    SELECT w.*, COUNT(*) OVER()::int AS result_count,
       (SELECT COUNT(*)::int FROM orch_tasks t WHERE t.work_item_id = w.id AND t.status NOT IN ('completed','rejected')) AS open_task_count,
       (SELECT COUNT(*)::int FROM soc_work_item_evidences e WHERE e.work_item_id = w.id) AS evidence_count,
       (SELECT COUNT(*)::int FROM soc_work_item_links l WHERE l.source_item_id = w.id OR l.target_item_id = w.id) AS link_count
     FROM soc_work_items w
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY
-      CASE WHEN w.status IN ('closed','accepted_risk','escalated','false_positive','verified') THEN 1 ELSE 0 END ASC,
-      w.is_overdue DESC,
+      CASE WHEN w.status IN ('closed','accepted_risk','escalated','false_positive','merged','verified') THEN 1 ELSE 0 END ASC,
+      (w.sla_due_at < NOW()) DESC NULLS LAST,
       w.risk_score DESC,
-      w.updated_at DESC
-    LIMIT $${params.length}
+      w.updated_at DESC, w.id
+    LIMIT $${params.length-1} OFFSET $${params.length}
   `;
   const { rows } = await pool.query(sql, params);
-  return { items: rows, total: rows.length };
+  return {
+    items: rows.map((row) => {
+      const event_category =
+        row.domain === 'data_security' || row.item_type === 'data_security_finding'
+          ? 'datasec'
+          : row.source_ref_type === 'hot_intel' || /情报/.test(String(row.source_system || ''))
+          ? 'intel'
+          : 'netsec';
+      return {
+        ...row,
+        event_category,
+        is_overdue: !CLOSED_STATUSES.has(row.status) && Boolean(row.sla_due_at) && new Date(row.sla_due_at) < new Date(),
+      };
+    }),
+    total: rows[0]?.result_count || 0,
+  };
 }
 
 export async function getWorkItemDetail(pool, id) {
-  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [id]);
-  const item = rows[0];
+  let { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [id]);
+  let item = rows[0];
   if (!item) return null;
+
+  // 1. Auto-bind to matching scenario orchestration rule if active and not yet orchestrated
+  if (!CLOSED_STATUSES.has(item.status) && !item.domain_payload_json?.stage_plan) {
+    try {
+      const bound = await autoBindWorkflowToWorkItem(pool, item, 'system');
+      if (bound) item = bound;
+    } catch (e) {
+      console.error('[自动编排绑定]', id, e.message);
+    }
+  }
+
+  // 2. Auto-run full-fleet CVE version x asset fingerprint collision for emergency items if not yet collided
+  const isEmergency =
+    item.domain === 'security_incident' ||
+    item.severity === 'critical' ||
+    ['hot_intel', 'sec_dept_ticket', 'soar_incident', 'security_event'].includes(item.source_ref_type);
+  if (isEmergency && !Array.isArray(item.domain_payload_json?.collision_result?.matched_assets)) {
+    try {
+      await collideWorkItemWithAssets(pool, id);
+      const refreshed = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [id]);
+      if (refreshed.rows[0]) item = refreshed.rows[0];
+    } catch (e) {
+      console.error('[自动指纹碰撞]', id, e.message);
+    }
+  }
 
   const [linksRes, evidencesRes, tasksRes, actionsRes, approvalsRes] = await Promise.all([
     pool.query(
@@ -841,7 +969,7 @@ export async function getWorkItemDetail(pool, id) {
 
   return {
     item,
-    lifecycle: WORK_ITEM_LIFECYCLES[item.item_type] || WORK_ITEM_LIFECYCLES.risk_item,
+    lifecycle: stagesFor(item),
     links: linksRes.rows,
     evidences: evidencesRes.rows,
     tasks: tasksRes.rows,
@@ -852,7 +980,59 @@ export async function getWorkItemDetail(pool, id) {
   };
 }
 
-export async function createWorkItem(pool, body = {}, actor = 'admin') {
+export async function autoDispatchWorkItemTask(pool, workItemId, actor = 'admin') {
+  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [workItemId]);
+  const item = rows[0];
+  if (!item) throw new Error('未找到指定安全事项');
+
+  const route = await resolveAutoDispatch(pool, {
+    business_system: item.business_system,
+    domain: item.domain,
+    severity: item.severity,
+  });
+  const assignee = item.owner || route.assignee || '待认领';
+  const isDataSec = item.domain === 'data_security' || item.item_type === 'data_security_finding';
+  const flowHint = (WORK_ITEM_LIFECYCLES[item.item_type] || []).map(stage => stage.label).join(' → ');
+
+  const task = await createOrchTask(
+    pool,
+    workItemId,
+    {
+      title: `${isDataSec ? '[数据安全处置]' : '[风险修复任务]'} ${item.title}`,
+      task_type: isDataSec ? 'data_security_stop_bleed' : 'risk_remediation',
+      department: route.org_unit?.name || item.department || '安全运营中心',
+      role_code: route.role?.code || 'L2_RESPONDER',
+      assignee,
+      priority: item.severity,
+      note: `${flowHint} | 自动路由：${route.route_trace.join(' → ')}`,
+    },
+    actor
+  );
+
+  if (!item.owner && assignee) {
+    await pool.query('UPDATE soc_work_items SET owner = $2, updated_at = NOW() WHERE id = $1', [workItemId, assignee]);
+  }
+
+  await pool.query(
+    `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, actor)
+     VALUES ($1,$2,'manual_note',$3,$4,$5)`,
+    [
+      `ev_${crypto.randomUUID().slice(0, 12)}`,
+      workItemId,
+      `自动生成任务单 ${task.task_no} 并指派给「${assignee}」`,
+      flowHint,
+      actor,
+    ]
+  );
+
+  return { ok: true, task, assignee, route };
+}
+
+export function createWorkItem(pool, ...args) {
+  return inTransaction(pool, client => createWorkItemLocked(client, ...args));
+}
+
+async function createWorkItemLocked(pool, body = {}, actor = 'admin') {
   const itemType = ITEM_TYPE_META[body.item_type] ? body.item_type : 'risk_item';
   const domain = DOMAIN_META[body.domain] ? body.domain : ITEM_TYPE_META[itemType].domain;
   const severity = normalizeSeverity(body.severity || 'high');
@@ -866,6 +1046,13 @@ export async function createWorkItem(pool, body = {}, actor = 'admin') {
     dataSensitivity: body.data_sensitivity || 'L2',
   });
 
+  const route = await resolveAutoDispatch(pool, {
+    business_system: String(body.business_system || '').trim(),
+    domain,
+    severity,
+  });
+  const resolvedOwner = String(body.owner || '').trim() || route.assignee || '待认领';
+
   const item = await upsertWorkItem(pool, {
     title: String(body.title || '').trim() || '未命名安全运营事项',
     summary: String(body.summary || '').trim(),
@@ -875,15 +1062,23 @@ export async function createWorkItem(pool, body = {}, actor = 'admin') {
     risk_score: scored.score,
     risk_factors_json: scored.factors,
     status: firstStatus,
-    source_system: String(body.source_system || '统一编排中心人工登记').trim(),
-    source_ref_type: body.source_ref_type || '',
-    source_ref_id: body.source_ref_id || '',
+    source_system: String(body.source_system || '统一编排中心登记').trim(),
+    source_ref_type: '',
+    source_ref_id: '',
     business_system: String(body.business_system || '核心业务系统').trim(),
-    department: String(body.department || '安全运营中心').trim(),
-    owner: String(body.owner || actor).trim(),
+    department: String(body.department || route.org_unit?.name || '安全运营中心').trim(),
+    owner: resolvedOwner,
     asset_refs_json: Array.isArray(body.asset_refs) ? body.asset_refs : [],
-    domain_payload_json: body.domain_payload || {},
+    domain_payload_json: Object.fromEntries(Object.entries(body.domain_payload || {}).filter(
+      ([key]) => !['stage_plan','stage_records','ordered_stages'].includes(key))),
   });
+
+  // Automatically bind to matching scenario orchestration rule & dispatch first stage task
+  try {
+    await autoBindWorkflowToWorkItem(pool, item, actor);
+  } catch {
+    await autoDispatchWorkItemTask(pool, item.id, actor);
+  }
 
   await recordPlatformAudit(pool, {
     module: 'orchestration',
@@ -892,13 +1087,17 @@ export async function createWorkItem(pool, body = {}, actor = 'admin') {
     targetId: item.id,
     actor,
     result: 'success',
-    detail: { item_no: item.item_no, domain, item_type: itemType, severity },
+    detail: { item_no: item.item_no, domain, item_type: itemType, severity, owner: resolvedOwner },
   });
   return item;
 }
 
-export async function transitionWorkItemStatus(pool, id, { status, note = '' }, actor = 'admin') {
-  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [id]);
+export function transitionWorkItemStatus(pool, ...args) {
+  return inTransaction(pool, client => transitionWorkItemStatusLocked(client, ...args));
+}
+
+async function transitionWorkItemStatusLocked(pool, id, { status, note = '' }, actor = 'admin') {
+  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [id]);
   const item = rows[0];
   if (!item) throw new Error('未找到指定的安全运营事项');
 
@@ -908,10 +1107,11 @@ export async function transitionWorkItemStatus(pool, id, { status, note = '' }, 
     throw new Error(`事项类型 ${item.item_type} 不支持状态「${status}」`);
   }
 
-  const verificationStatus =
-    targetStage.closed && item.verification_status === 'pending' && status !== 'false_positive' && status !== 'accepted_risk'
-      ? 'verified_by_operator'
-      : item.verification_status;
+  // Only the feedback endpoint can advance a stage with its required evidence.
+  if (status !== 'false_positive' || !note.trim() || CLOSED_STATUSES.has(item.status)) {
+    throw Object.assign(new Error('请通过事项环节提交反馈。误报关单必须填写原因。'), { status: 409 });
+  }
+  const verificationStatus = 'pending';
 
   const { rows: updated } = await pool.query(
     `UPDATE soc_work_items
@@ -931,7 +1131,7 @@ export async function transitionWorkItemStatus(pool, id, { status, note = '' }, 
       id,
       `状态流转：${item.status} → ${targetStage.label}`,
       note || `操作人 ${actor} 将事项状态更新为 ${targetStage.label}`,
-      targetStage.closed ? true : null,
+      null,
       actor,
     ]
   );
@@ -949,15 +1149,23 @@ export async function transitionWorkItemStatus(pool, id, { status, note = '' }, 
   return updated[0];
 }
 
-export async function escalateWorkItemToIncident(pool, id, { reason = '' }, actor = 'admin') {
-  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [id]);
+export function escalateWorkItemToIncident(pool, ...args) {
+  return inTransaction(pool, client => escalateLocked(client, ...args));
+}
+
+async function escalateLocked(pool, id, { reason = '' }, actor = 'admin') {
+  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [id]);
   const origin = rows[0];
   if (!origin) throw new Error('未找到原始安全事项');
   if (origin.item_type === 'security_incident') {
     throw new Error('该事项已是安全事件，无需重复升级');
   }
 
-  const incident = await createWorkItem(
+  const {rows:[existing]} = await pool.query(`SELECT w.* FROM soc_work_item_links l JOIN soc_work_items w ON w.id=l.target_item_id
+    WHERE l.source_item_id=$1 AND l.relation_type='escalated_to' LIMIT 1`,[id]);
+  if (existing) return {origin,incident:existing};
+  if (CLOSED_STATUSES.has(origin.status)) throw Object.assign(new Error('已结束事项不可升级'),{status:409});
+  const incident = await createWorkItemLocked(
     pool,
     {
       title: `[升级事件] ${origin.title}`,
@@ -996,11 +1204,19 @@ export async function escalateWorkItemToIncident(pool, id, { reason = '' }, acto
   return { origin, incident };
 }
 
-export async function mergeWorkItems(pool, { target_id, source_ids = [], reason = '' }, actor = 'admin') {
+export function mergeWorkItems(pool, ...args) {
+  return inTransaction(pool, client => mergeLocked(client, ...args));
+}
+
+async function mergeLocked(pool, { target_id, source_ids = [], reason = '' }, actor = 'admin') {
   if (!target_id || !Array.isArray(source_ids) || source_ids.length === 0) {
     throw new Error('请选择目标事项和至少一个待归并的源事项');
   }
-  const uniqueSources = source_ids.filter((sid) => sid && sid !== target_id);
+  const uniqueSources = [...new Set(source_ids.filter(sid => sid && sid !== target_id))];
+  const {rows} = await pool.query('SELECT id,status FROM soc_work_items WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE',[[target_id,...uniqueSources]]);
+  if (!uniqueSources.length || rows.length !== uniqueSources.length+1 || rows.some(item => CLOSED_STATUSES.has(item.status))) {
+    throw Object.assign(new Error('请仅选择有效且未结束的不同事项'), {status:409});
+  }
   for (const sid of uniqueSources) {
     await pool.query(
       `INSERT INTO soc_work_item_links (id, source_item_id, target_item_id, relation_type, note, actor)
@@ -1008,7 +1224,7 @@ export async function mergeWorkItems(pool, { target_id, source_ids = [], reason 
       [`lnk_${crypto.randomUUID().slice(0, 12)}`, sid, target_id, reason || '同源风险归并', actor]
     );
     await pool.query(
-      `UPDATE soc_work_items SET status = 'closed', updated_at = NOW() WHERE id = $1`,
+      `UPDATE soc_work_items SET status = 'merged', is_overdue=false, updated_at = NOW() WHERE id = $1`,
       [sid]
     );
   }
@@ -1057,10 +1273,37 @@ export async function splitWorkItem(pool, id, { sub_title, sub_summary = '', own
   return { parent, child };
 }
 
-export async function addWorkItemEvidence(pool, id, payload = {}, actor = 'admin') {
+async function checkRiskSource(pool, item) {
+  const reject = message => { throw Object.assign(new Error(message), {status:409}); };
+  const {rows:[risk]} = await pool.query('SELECT * FROM unified_risks WHERE risk_id=$1 FOR UPDATE',[item.source_ref_id]);
+  if (!risk || risk.status === 'accepted_exception') reject('风险不存在或处于例外期，无法验收');
+  if (risk.status === 'closed') return risk;
+  if (risk.source_module === 'data_security') {
+    const check = await pool.query("SELECT id FROM dsc_baselines WHERE id=$1 AND status='pass' FOR SHARE",[risk.source_ref_id]);
+    if (!check.rows.length) reject('数安基线尚未通过，请先完成整改并重新扫描');
+  }
+  if (risk.source_module === 'attack_surface') {
+    const check = await pool.query("SELECT id FROM attack_surface_findings WHERE id=$1 AND status IN ('fixed','resolved') FOR SHARE",[risk.source_ref_id]);
+    if (!check.rows.length) reject('原始发现尚未修复，请先核实来源状态');
+  }
+  return risk;
+}
+
+export function addWorkItemEvidence(pool, ...args) {
+  return inTransaction(pool, client => addWorkItemEvidenceLocked(client, ...args));
+}
+
+async function addWorkItemEvidenceLocked(pool, id, payload = {}, actor = 'admin') {
   const evId = `ev_${crypto.randomUUID().slice(0, 12)}`;
   const verifiedPassed =
     typeof payload.verified_passed === 'boolean' ? payload.verified_passed : null;
+  const { rows: [item] } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [id]);
+  if (!item) throw Object.assign(new Error('未找到事项'), { status: 404 });
+  if (verifiedPassed !== null && (item.status !== 'verifying' || item.verification_status === 'passed' || !item.domain_payload_json?.stage_records?.verifying ||
+      payload.evidence_type !== 'verification' || !String(payload.summary || '').trim())) {
+    throw Object.assign(new Error('请先进入验证环节，并提交复测依据'), { status: 409 });
+  }
+  if (verifiedPassed && item.source_ref_type === 'unified_risk') await checkRiskSource(pool,item);
   const { rows } = await pool.query(
     `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, verified_passed, actor, payload_json)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING *`,
@@ -1077,17 +1320,21 @@ export async function addWorkItemEvidence(pool, id, payload = {}, actor = 'admin
   );
 
   if (verifiedPassed !== null) {
+    const owner = verifiedPassed ? item.domain_payload_json.stage_plan?.closed?.assignee || item.owner : item.owner;
     await pool.query(
-      `UPDATE soc_work_items SET verification_status = $2, updated_at = NOW() WHERE id = $1`,
-      [id, verifiedPassed ? 'passed' : 'failed']
+      `UPDATE soc_work_items SET verification_status = $2, owner = $3,
+       domain_payload_json = jsonb_set(domain_payload_json, '{stage_records,verifying,completed}', to_jsonb($2::text = 'passed')),
+       updated_at = NOW() WHERE id = $1`,
+      [id, verifiedPassed ? 'passed' : 'failed', owner]
     );
+    if (verifiedPassed) await advanceStageTask(pool,item,'closed');
   }
   return rows[0];
 }
 
 export async function createOrchTask(pool, workItemId, payload = {}, actor = 'admin') {
   const id = `tsk_${crypto.randomUUID().slice(0, 12)}`;
-  const taskNo = `TSK-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
+  const taskNo = `TSK-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const slaHours = Number(payload.sla_hours) || 24;
   const slaDueAt = new Date(Date.now() + slaHours * 3600 * 1000).toISOString();
   const { rows } = await pool.query(
@@ -1110,10 +1357,278 @@ export async function createOrchTask(pool, workItemId, payload = {}, actor = 'ad
   return rows[0];
 }
 
+export async function getImWebhookConfig(pool) {
+  const { rows } = await pool.query(`SELECT value_json FROM platform_settings WHERE key = 'orch_im_config'`);
+  const defaults = {
+    feishu: { webhook_url: '', app_id: '', app_secret: '', enabled: true },
+    dingtalk: { webhook_url: '', app_id: '', app_secret: '', enabled: true },
+    wecom: { webhook_url: '', app_id: '', app_secret: '', enabled: true },
+  };
+  if (!rows[0]?.value_json) return defaults;
+  try {
+    const parsed = typeof rows[0].value_json === 'string' ? JSON.parse(rows[0].value_json) : rows[0].value_json;
+    return {
+      feishu: { ...defaults.feishu, ...(parsed.feishu || {}) },
+      dingtalk: { ...defaults.dingtalk, ...(parsed.dingtalk || {}) },
+      wecom: { ...defaults.wecom, ...(parsed.wecom || {}) },
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export async function saveImWebhookConfig(pool, body = {}, actor = 'admin') {
+  const current = await getImWebhookConfig(pool);
+  const next = {
+    feishu: { ...current.feishu, ...(body.feishu || {}) },
+    dingtalk: { ...current.dingtalk, ...(body.dingtalk || {}) },
+    wecom: { ...current.wecom, ...(body.wecom || {}) },
+  };
+  await pool.query(
+    `INSERT INTO platform_settings (key, value_json, updated_at)
+     VALUES ('orch_im_config', $1::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+    [JSON.stringify(next)]
+  );
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'save_im_webhook_config',
+    targetType: 'platform_settings',
+    targetId: 'orch_im_config',
+    actor,
+    result: 'success',
+    detail: {
+      feishu_configured: Boolean(next.feishu.webhook_url),
+      dingtalk_configured: Boolean(next.dingtalk.webhook_url),
+      wecom_configured: Boolean(next.wecom.webhook_url),
+    },
+  });
+  return next;
+}
+
+export async function dispatchImWarGroup(pool, workItemId, { platform = 'feishu', members = [], custom_message = '' } = {}, actor = 'admin') {
+  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [workItemId]);
+  const item = rows[0];
+  if (!item) throw new Error('未找到指定安全运营事项');
+
+  const cfg = await getImWebhookConfig(pool);
+  const pCfg = cfg[platform] || cfg.feishu;
+  const platLabel = platform === 'dingtalk' ? '钉钉' : platform === 'wecom' ? '企业微信' : '飞书';
+  const memberList = Array.isArray(members) && members.length ? members : [item.owner].filter(Boolean);
+  const chatId = '';
+
+  const cardText =
+    custom_message ||
+    `【AegisOps 应急协同群】${item.item_no} · ${item.title}\n业务系统：${item.business_system} | 风险分：${item.risk_score} | 责任部门：${item.department}\n协同人员：${memberList.join('、')}`;
+
+  let webhookDelivery = 'mock_no_webhook';
+  let webhookDetail = `未配置 ${platLabel} Webhook URL，已在平台内建立应急协同记录（配置 Webhook 后将自动推送真实消息）`;
+
+  if (pCfg.webhook_url && /^https?:\/\//i.test(pCfg.webhook_url)) {
+    try {
+      const payload =
+        platform === 'feishu'
+          ? { msg_type: 'text', content: { text: cardText } }
+          : { msgtype: 'text', text: { content: cardText } };
+      const resp = await fetch(pCfg.webhook_url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(6000),
+      });
+      const result = await resp.json().catch(() => null);
+      const code = result?.errcode ?? result?.code ?? result?.StatusCode;
+      webhookDelivery = !resp.ok ? `http_${resp.status}` : code === 0 ? 'delivered' : 'unconfirmed';
+      webhookDetail = webhookDelivery === 'delivered'
+        ? `${platLabel} 机器人已接收战报，未创建群或邀请成员`
+        : `${platLabel} 未确认送达（HTTP ${resp.status}，业务码 ${code ?? '未知'}）`;
+    } catch (e) {
+      webhookDelivery = 'failed';
+      webhookDetail = `${platLabel} Webhook 调用异常：${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  const evId = `ev_${crypto.randomUUID().slice(0, 12)}`;
+  const { rows: evRows } = await pool.query(
+    `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, verified_passed, actor, payload_json)
+     VALUES ($1,$2,'im_collab',$3,$4,NULL,$5,$6::jsonb) RETURNING *`,
+    [
+      evId,
+      workItemId,
+      `${platLabel} 战报推送记录（${memberList.length} 人）`,
+      `${webhookDetail} · 成员：${memberList.join('、')}`,
+      actor,
+      JSON.stringify({ platform, chat_id: chatId, members: memberList, delivery: webhookDelivery }),
+    ]
+  );
+
+  return {
+    ok: webhookDelivery === 'delivered',
+    chat_id: chatId,
+    platform: platLabel,
+    members: memberList,
+    delivery: webhookDelivery,
+    message: webhookDetail,
+    evidence: evRows[0],
+  };
+}
+
+async function advanceStageTask(pool, item, nextKey) {
+  const plan = item.domain_payload_json?.stage_plan;
+  if (!plan) return;
+  await pool.query(`UPDATE orch_tasks SET status='completed',updated_at=NOW()
+    WHERE work_item_id=$1 AND task_type='stage_dispatch' AND status='pending'`, [item.id]);
+  const next = plan[nextKey];
+  if (next && next.auto_dispatch !== false) await createOrchTask(pool,item.id,{
+    title: `${next.label}（自动编排派发）`, task_type:'stage_dispatch', assignee:next.assignee, role_code:next.role_code,
+    sla_hours:next.sla_hours, priority:item.severity, department:item.department,
+    note: `上一环节完成，已按编排规则自动流转并派发至 ${next.assignee}`
+  });
+}
+
+export function submitWorkItemStageFeedback(pool, ...args) {
+  return inTransaction(pool, client => submitWorkItemStageFeedbackLocked(client, ...args));
+}
+
+async function submitWorkItemStageFeedbackLocked(
+  pool,
+  workItemId,
+  {
+    stage_key,
+    stage_label,
+    assignee = '',
+    feedback = '',
+    change_ticket_no = '',
+    change_system = 'ITSM 变更系统',
+
+  } = {},
+  actor = 'admin'
+) {
+  const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [workItemId]);
+  const item = rows[0];
+  if (!item) throw new Error('未找到指定安全运营事项');
+  if (!stage_key) throw new Error('缺少流转环节标识');
+
+  const curPayload = item.domain_payload_json && typeof item.domain_payload_json === 'object' ? item.domain_payload_json : {};
+  const stageRecords = { ...(curPayload.stage_records || {}) };
+  const stages = stagesFor(item);
+  const expected = stages.find(stage => !stageRecords[stage.key]?.completed && stage.key !== 'false_positive');
+  const reject = message => { throw Object.assign(new Error(message), { status: 409 }); };
+  if (CLOSED_STATUSES.has(item.status) || !expected || expected.key !== stage_key) {
+    reject('事项已结束或环节已变更，请刷新并按顺序办理');
+  }
+  if (!String(feedback).trim() || !String(assignee).trim()) reject('请填写处理人和反馈');
+  if ((stage_key === 'canary_release' || curPayload.stage_plan?.[stage_key]?.require_change) &&
+      !String(change_ticket_no).trim()) reject('必须关联实际变更单号');
+  if (stage_key === 'closed' && (item.verification_status !== 'passed' || !stageRecords.verifying?.completed)) {
+    reject('尚未取得通过的复测证据');
+  }
+  if (stage_key === 'closed') {
+    const {rows:[evidence]} = await pool.query(`SELECT id,summary,verified_passed FROM soc_work_item_evidences
+      WHERE work_item_id=$1 AND evidence_type='verification' AND verified_passed IS NOT NULL
+      AND created_at >= $2::timestamptz ORDER BY created_at DESC LIMIT 1`,
+      [workItemId,stageRecords.verifying.updated_at]);
+    if (!evidence?.verified_passed) reject('当前复测缺少通过证据，请重新验证');
+    if (item.source_ref_type === 'unified_risk') {
+      const risk = await checkRiskSource(pool,item);
+      if (risk.status !== 'closed') {
+        await updateRiskStatus(pool,risk.risk_id,{status:'closed',verification_evidence:{
+          ref_id:evidence.id,summary:evidence.summary,work_item_id:workItemId,actor
+        }});
+      }
+    }
+    if (item.source_ref_type === 'soar_incident') {
+      const result = await pool.query("SELECT id FROM incidents WHERE id::text=$1 AND status='closed' FOR SHARE",[item.source_ref_id]);
+      if (!result.rows.length) reject('请先在事件作战室完成处置并关闭关联事件');
+    }
+  }
+  stage_label = expected.label;
+  const nowIso = new Date().toISOString();
+
+  stageRecords[stage_key] = {
+    stage_key,
+    stage_label: stage_label || stage_key,
+    assignee: String(assignee || item.owner || actor).trim(),
+    feedback: String(feedback || '').trim(),
+    change_ticket_no: String(change_ticket_no || '').trim(),
+    change_system: String(change_system || '').trim(),
+    updated_by: actor,
+    updated_at: nowIso,
+    completed: stage_key !== 'verifying',
+  };
+
+  const nextPayload = {
+    ...curPayload,
+    stage_records: stageRecords,
+    ...(change_ticket_no
+      ? {
+          change_ticket_no: String(change_ticket_no).trim(),
+          change_system: String(change_system || 'ITSM 变更系统').trim(),
+        }
+      : {}),
+  };
+
+  const isClosed = stage_key === 'closed';
+  const nextVerification = isClosed ? item.verification_status : 'pending';
+  const nextStage = stages.find(st => st.key !== 'false_positive' && !stageRecords[st.key]?.completed);
+  const nextOwner = curPayload.stage_plan?.[nextStage?.key]?.assignee || String(assignee).trim();
+  if (stage_key !== 'verifying') await advanceStageTask(pool,item,nextStage?.key);
+  if (isClosed) await pool.query(`UPDATE orch_tasks SET status='completed',updated_at=NOW()
+    WHERE work_item_id=$1 AND task_type IN ('risk_remediation','data_security_stop_bleed') AND status IN ('pending','in_progress','reviewing')`, [workItemId]);
+
+  const { rows: updated } = await pool.query(
+    `UPDATE soc_work_items
+     SET status = $2,
+         owner = $3,
+         domain_payload_json = $4::jsonb,
+         verification_status = $5,
+         is_overdue = CASE WHEN $6 THEN FALSE ELSE is_overdue END,
+         updated_at = NOW()
+     WHERE id = $1 RETURNING *`,
+    [workItemId, stage_key, nextOwner, JSON.stringify(nextPayload), nextVerification, isClosed]
+  );
+
+  const summaryParts = [
+    assignee ? `处理人：${assignee}` : '',
+    change_ticket_no ? `关联变更单：${change_system || 'ITSM'} · ${change_ticket_no}` : '',
+    feedback ? `反馈：${feedback}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  await pool.query(
+    `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, verified_passed, actor, payload_json)
+     VALUES ($1,$2,'stage_feedback',$3,$4,$5,$6,$7::jsonb)`,
+    [
+      `ev_${crypto.randomUUID().slice(0, 12)}`,
+      workItemId,
+      `${stage_key === 'verifying' ? '发起复测' : '完成环节'}「${stage_label}」`,
+      summaryParts || `操作人 ${actor} 完成该环节流转`,
+      null,
+      actor,
+      JSON.stringify(stageRecords[stage_key]),
+    ]
+  );
+
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'submit_stage_feedback',
+    targetType: 'soc_work_item',
+    targetId: workItemId,
+    actor,
+    result: 'success',
+    detail: { stage_key, assignee: nextOwner, change_ticket_no, is_closed: isClosed },
+  });
+
+  return { ok: true, item: updated[0], record: stageRecords[stage_key] };
+}
+
 export async function updateOrchTask(pool, taskId, payload = {}, actor = 'admin') {
   const { rows } = await pool.query('SELECT * FROM orch_tasks WHERE id = $1', [taskId]);
   if (!rows[0]) throw new Error('未找到指定处置任务');
+  if (rows[0].task_type === 'stage_dispatch') throw Object.assign(new Error('请通过事项环节办理分派任务'), {status:409});
   const nextStatus = payload.status || rows[0].status;
+  if (!['pending','in_progress','reviewing','completed','rejected'].includes(nextStatus)) throw Object.assign(new Error('任务状态无效'), {status:400});
   const nextAssignee = payload.assignee !== undefined ? String(payload.assignee).trim() : rows[0].assignee;
   const nextNote = payload.note !== undefined ? String(payload.note).trim() : rows[0].note;
 

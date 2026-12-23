@@ -825,7 +825,7 @@ export const DefenseRulesView: React.FC<DefenseRulesViewProps> = ({
                             <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${pm.badge}`}>
                               {pm.short}
                             </span>
-                            <span className="font-mono text-[10px] text-slate-500 font-bold">{r.rule_code}</span>
+                            <span className="font-mono text-[10px] text-slate-500 font-bold">{r.id.startsWith('dr_seed_') && '【预置样例】'}{r.rule_code}</span>
                             <span className="px-1 py-0.2 rounded bg-slate-100 font-mono text-[10px] text-slate-600">
                               v{r.version}
                             </span>

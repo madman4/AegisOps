@@ -109,24 +109,27 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   const distChartRef = useRef<HTMLDivElement | null>(null);
   const trendChartRef = useRef<HTMLDivElement | null>(null);
 
-  const loadAll = useCallback(
-    async (g: 'day' | 'week' | 'month' | 'quarter') => {
-      setLoading(true);
-      try {
-        const [v2Res, soarRes, hotRes] = await Promise.all([
-          fetchCommandCenterV2(g),
-          fetchSoarIncidents({}).catch(() => ({ items: [] as SoarIncidentSummary[] })),
-          fetchHotIntelRankings({ days: 30 }).catch(() => null),
-        ]);
-        setData(v2Res);
-        setSoarIncidents((soarRes?.items || []).filter((i) => i.status !== 'closed'));
-        setHotIntel(hotRes);
-      } finally {
-        setLoading(false);
-      }
-    },
-    []
-  );
+  const requestId = useRef(0);
+  const [errors,setErrors] = useState<string[]>([]);
+  const loadAll = useCallback(async (g: 'day' | 'week' | 'month' | 'quarter') => {
+    const id = ++requestId.current;
+    setErrors([]);
+    setLoading(true);
+    const failed = (module: string) => {
+      if (id === requestId.current) setErrors(prev => [...prev,module]);
+    };
+    void fetchSoarIncidents({}).then(res => {
+      if (id === requestId.current) setSoarIncidents(res.items.filter(i => i.status !== 'closed'));
+    }).catch(() => failed('应急事件'));
+    void fetchHotIntelRankings({days:30}).then(res => {
+      if (id === requestId.current) setHotIntel(res);
+    }).catch(() => failed('热点情报'));
+    try {
+      const res = await fetchCommandCenterV2(g);
+      if (id === requestId.current) setData(res);
+    } catch { failed('驾驶舱'); }
+    finally { if (id === requestId.current) setLoading(false); }
+  }, []);
 
   useEffect(() => {
     loadAll(granularity);
@@ -385,6 +388,9 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
 
   return (
     <div className="space-y-4 text-xs">
+      {errors.length > 0 && <div role="alert" className="p-2 text-amber-800 bg-amber-50 rounded-lg">
+        {errors.join('、')}加载失败，相关数据暂不可用或为上次结果，请刷新重试。
+      </div>}
       {/* Compact Command Center Header + Subtle External Threat Strip */}
       <div className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">

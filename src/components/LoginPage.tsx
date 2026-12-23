@@ -108,7 +108,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onAuthenticated }) => {
           <div className="text-lg font-bold tracking-tight text-slate-900 leading-none">
             Aegis<span className="text-indigo-600">Ops</span>
           </div>
-          <div className="text-xs text-slate-500 mt-1.5">神盾安全运营平台</div>
+          <div className="text-xs text-slate-500 mt-1.5">基于风险驱动的安全运营平台</div>
         </div>
 
         {/* Mode Tabs */}

@@ -32,7 +32,7 @@ import {
   type AttackCoverageTactic,
   type UnifiedAlertItem,
 } from '../api';
-import type { SoarIncidentSummary } from '../types';
+import type { SoarIncidentSummary } from '../api';
 
 const SEV_CLS: Record<string, string> = {
   critical: 'bg-rose-100 text-rose-700 border-rose-200',
@@ -64,6 +64,8 @@ const ACTION_LABEL: Record<string, string> = {
 };
 
 const RUN_STATUS_LABEL: Record<string, { label: string; cls: string }> = {
+  blocked: {label:'未执行', cls:'bg-amber-50 text-amber-800'},
+  pending_verification: {label:'待验证', cls:'bg-sky-50 text-sky-800'},
   pending: { label: '待审批', cls: 'bg-amber-50 text-amber-700' },
   approved: { label: '已批准', cls: 'bg-emerald-50 text-emerald-700' },
   rejected: { label: '已驳回', cls: 'bg-slate-100 text-slate-600' },
@@ -71,7 +73,7 @@ const RUN_STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   failed: { label: '执行失败', cls: 'bg-rose-50 text-rose-700' },
   precheck_failed: { label: '预检拦截', cls: 'bg-rose-50 text-rose-700' },
   rolled_back: { label: '已回滚', cls: 'bg-amber-50 text-amber-700' },
-  manual_handoff: { label: '已转人工', cls: 'bg-sky-50 text-sky-700' },
+  escalated_manual: { label: '已转人工', cls: 'bg-sky-50 text-sky-700' },
 };
 
 const CONTAINMENT_ACTIONS = [
@@ -199,9 +201,9 @@ export const SecurityEventWorkbench: React.FC<SecurityEventWorkbenchProps> = ({
       if (res.blockedByPrecheck) {
         setNotice(`安全预检拦截：${res.run.error_detail}`);
       } else if (res.requiresApproval) {
-        setNotice(`「${cnName}」已提交人工审批，批准后将自动执行`);
+        setNotice(`「${cnName}」已提交人工审批，执行结果以回执为准`);
       } else {
-        setNotice(`「${cnName}」已执行完成`);
+        setNotice(`「${cnName}」状态：${res.run.status}`);
       }
       await loadWorkbench(wb.event.alert_id);
     } catch (e: any) {
@@ -215,13 +217,13 @@ export const SecurityEventWorkbench: React.FC<SecurityEventWorkbenchProps> = ({
     if (!wb) return;
     setBusy(true);
     try {
-      await decideApprovalApi(aprId, {
+      const {run} = await decideApprovalApi(aprId, {
         decision,
         comment: decision === 'approved' ? '安全事件闭环审批通过' : '影响评估未通过，驳回',
       });
-      setNotice(decision === 'approved' ? '审批通过并已完成自动执行' : '已驳回该处置动作');
+      setNotice(decision === 'rejected' ? '审批已驳回' : run?.error_detail || (run?.status === 'pending_verification' ? '已提交至外部系统，等待验证' : '审批已记录，请核对执行状态'));
       await loadWorkbench(wb.event.alert_id);
-    } finally {
+    } catch (e) { setNotice(String(e)); } finally {
       setBusy(false);
     }
   };
@@ -241,7 +243,7 @@ export const SecurityEventWorkbench: React.FC<SecurityEventWorkbenchProps> = ({
         setNotice(mode === 'retry' ? '已执行失败重试' : '已转人工值班处置并记录审计');
       }
       await loadWorkbench(wb.event.alert_id);
-    } finally {
+    } catch (e) { setNotice(String(e)); } finally {
       setBusy(false);
     }
   };
@@ -828,16 +830,8 @@ export const SecurityEventWorkbench: React.FC<SecurityEventWorkbenchProps> = ({
                                   {run.error_detail && <div className="text-[10px] text-rose-600 mt-0.5">{run.error_detail}</div>}
                                 </div>
                                 <div className="flex items-center gap-1.5">
-                                  {(run.status === 'failed' || run.status === 'precheck_failed') && (
+                                  {(run.status === 'failed' || run.status === 'blocked' || run.status === 'precheck_failed') && (
                                     <>
-                                      <button
-                                        type="button"
-                                        disabled={busy}
-                                        onClick={() => handleCompensate(run.id, 'retry')}
-                                        className="px-2 py-1 rounded bg-indigo-600 text-white text-[10px] font-bold cursor-pointer"
-                                      >
-                                        重试
-                                      </button>
                                       <button
                                         type="button"
                                         disabled={busy}

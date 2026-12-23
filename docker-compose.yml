@@ -41,6 +41,8 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
+      INTEL_SYNC_ON_START: ${INTEL_SYNC_ON_START:-false}
+      DEMO_DATA: ${DEMO_DATA:-false}
       PORT: 3001
       DATABASE_URL: postgresql://${POSTGRES_USER:-vulnhub}:${POSTGRES_PASSWORD:-vulnhub123}@postgres:5432/${POSTGRES_DB:-vulnhub}
       SOAR_API_URL: http://soar-api:8000

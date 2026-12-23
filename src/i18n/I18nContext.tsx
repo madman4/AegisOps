@@ -142,7 +142,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     document.title =
       lang === 'en'
         ? 'AegisOps — Enterprise SecOps, Attack Surface & SOAR Platform'
-        : 'AegisOps — 神盾安全运营平台';
+        : 'AegisOps — 基于风险驱动的安全运营平台';
 
     const root = document.getElementById('root') || document.body;
     applyLangToNode(root, lang);

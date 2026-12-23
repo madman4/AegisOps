@@ -1,3 +1,4 @@
+import { getHotEnterpriseRankings } from './hotIntelEngine.js';
 import crypto from 'node:crypto';
 import { assertSafeOutboundUrl, encryptSecret } from './securityGuard.js';
 import { recordPlatformAudit } from './governanceEngine.js';
@@ -302,17 +303,16 @@ export async function reclaimExpiredPolicies(pool, actor = 'admin') {
 // P1-3 & P1-4: Threat Intel <-> Asset <-> Risk Auto-Collision & Verification Closure
 // =========================================================================
 export async function runIntelAssetRiskCollision(pool, actor = 'admin') {
-  const [hotspotsRes, assetsRes, resolvedFindingsRes, passedBaselinesRes] = await Promise.all([
-    pool.query('SELECT cve_id, title, vendor_product, hot_score FROM intel_hotspots ORDER BY hot_score DESC LIMIT 20').catch(() => ({ rows: [] })),
+  const [rankings, assetsRes, passedBaselinesRes] = await Promise.all([
+    getHotEnterpriseRankings({days:30,limit:20}),
     pool.query('SELECT asset_uuid, display_name, business_system, owner_name, criticality, env, internet_exposed, fingerprints_json FROM unified_assets WHERE lifecycle_status != $1', ['decommissioned']).catch(() => ({ rows: [] })),
-    pool.query("SELECT id FROM attack_surface_findings WHERE status = 'resolved'").catch(() => ({ rows: [] })),
     pool.query("SELECT id FROM dsc_baselines WHERE status = 'pass'").catch(() => ({ rows: [] })),
   ]);
 
   let matchedCount = 0;
   const matches = [];
-  for (const h of hotspotsRes.rows) {
-    const vp = String(h.vendor_product || '').toLowerCase();
+  for (const h of rankings) {
+    const vp = String(h.product || '').toLowerCase();
     if (!vp) continue;
     const tokens = vp.split(/[\s/,_-]+/).filter((t) => t.length >= 3);
     if (!tokens.length) continue;
@@ -322,57 +322,12 @@ export async function runIntelAssetRiskCollision(pool, actor = 'admin') {
       const hitToken = tokens.find((t) => hay.includes(t));
       if (!hitToken) continue;
       matchedCount += 1;
-      const dedupKey = `cve_vuln:${a.asset_uuid}:${h.cve_id}`;
-      const riskId = `risk_${crypto.createHash('sha256').update(dedupKey).digest('hex').slice(0, 14)}`;
-      const score = Math.min(98, Math.max(68, Math.round((Number(h.hot_score) || 75) * 0.6 + (a.criticality === 'P0' ? 35 : a.criticality === 'P1' ? 28 : 18))));
-      const level = score >= 82 ? 'critical' : 'high';
-      const priority = score >= 82 ? 'P0' : 'P1';
-      await pool.query(
-        `INSERT INTO unified_risks
-           (risk_id, dedup_key, risk_type, title, asset_uuid, asset_name, business_system, source_module, source_ref_id, cve_id,
-            score, risk_level, priority, factor_t, factor_a, factor_e, factor_b, factor_c, scoring_profile,
-            scoring_explanation_json, evidence_json, remediation_advice, owner_name, due_at, status, updated_at)
-         VALUES ($1,$2,'cve_vuln',$3,$4,$5,$6,'intel_collision',$7,$7,$8,$9,$10,$11,$12,$13,72,0,'cve_vuln',$14::jsonb,$15::jsonb,$16,$17,NOW() + INTERVAL '3 days','open',NOW())
-         ON CONFLICT (dedup_key) DO UPDATE SET score = GREATEST(unified_risks.score, EXCLUDED.score), updated_at = NOW()
-         WHERE unified_risks.status NOT IN ('closed', 'accepted_exception')`,
-        [
-          riskId,
-          dedupKey,
-          `[情报碰撞] ${h.cve_id} 疑似影响 ${a.display_name} (${hitToken})`,
-          a.asset_uuid,
-          a.display_name,
-          a.business_system || '',
-          h.cve_id,
-          score,
-          level,
-          priority,
-          Math.min(100, Number(h.hot_score) || 80),
-          a.criticality === 'P0' ? 95 : a.criticality === 'P1' ? 80 : 60,
-          a.internet_exposed ? 88 : 58,
-          JSON.stringify({ profile_label: '漏洞情报-资产自动碰撞', notes: [`组件关键词「${hitToken}」匹配成功（版本精确度待人工/EDR复核）`] }),
-          JSON.stringify([{ source: 'intel_collision', ref_id: h.cve_id, detail: `${h.title || h.cve_id} 碰撞资产 ${a.display_name}` }]),
-          '核对受影响组件精确版本，下发虚拟补丁/升级补丁后执行复测关闭。',
-          a.owner_name || '',
-        ]
-      );
-      matches.push({ cve_id: h.cve_id, asset_uuid: a.asset_uuid, asset_name: a.display_name, matched_token: hitToken });
+      // Component keywords are candidates, not proof of an affected version.
+      matches.push({ cve_id: h.cve_id, asset_uuid: a.asset_uuid, asset_name: a.display_name, matched_token: hitToken, status: 'needs_version_check' });
     }
   }
 
-  // Auto-close risks whose underlying attack_surface finding is resolved or dsc_baseline is now pass
   let autoClosed = 0;
-  const resolvedIds = resolvedFindingsRes.rows.map((r) => r.id);
-  if (resolvedIds.length) {
-    const cRes = await pool.query(
-      `UPDATE unified_risks
-       SET status = 'closed',
-           verification_evidence_json = '{"summary":"攻击面复测已标记为 resolved，自动闭环","auto_verified":true}'::jsonb,
-           closed_at = NOW(), updated_at = NOW()
-       WHERE source_module = 'attack_surface' AND source_ref_id = ANY($1::text[]) AND status != 'closed'`,
-      [resolvedIds]
-    );
-    autoClosed += cRes.rowCount || 0;
-  }
   const passBaseIds = passedBaselinesRes.rows.map((r) => r.id);
   if (passBaseIds.length) {
     const bRes = await pool.query(
@@ -392,7 +347,7 @@ export async function runIntelAssetRiskCollision(pool, actor = 'admin') {
     module: 'intel_collision',
     action: 'run_collision',
     after: { matchedCount, autoClosed },
-    detail: `完成情报-资产-风险自动碰撞（命中 ${matchedCount} 项，复测自动闭环 ${autoClosed} 项）`,
+    detail: `完成情报与资产初筛（待核实 ${matchedCount} 项，复测自动闭环 ${autoClosed} 项）`,
   });
   return { ok: true, matched_count: matchedCount, auto_closed_count: autoClosed, matches: matches.slice(0, 20) };
 }

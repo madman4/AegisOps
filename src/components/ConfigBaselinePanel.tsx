@@ -23,7 +23,7 @@ import {
   ingestAttackSurfaceFindings,
   runAclAuditNow,
   triggerBaselineScan,
-  type AclAuditFinding,
+  type DefenseRuleItem,
   type AttackSurfaceFinding,
   type DataBaselineCheck,
 } from '../api';
@@ -149,7 +149,7 @@ function inferComplianceStatus(rawStatus?: string): 'pass' | 'fail' | 'warning' 
 
 export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaunchSoar }) => {
   const [dataBaselines, setDataBaselines] = useState<DataBaselineCheck[]>([]);
-  const [aclFindings, setAclFindings] = useState<AclAuditFinding[]>([]);
+  const [aclFindings, setAclFindings] = useState<DefenseRuleItem[]>([]);
   const [portFindings, setPortFindings] = useState<AttackSurfaceFinding[]>([]);
   const [weakFindings, setWeakFindings] = useState<AttackSurfaceFinding[]>([]);
   const [importedBaselines, setImportedBaselines] = useState<AttackSurfaceFinding[]>([]);
@@ -172,14 +172,14 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
     setLoading(true);
     try {
       const [dbRes, aclRes, portsRes, weakRes, impRes] = await Promise.all([
-        fetchDataBaselines().catch(() => ({ items: [] })),
-        fetchAclAuditOverview().catch(() => ({ findings: [] as AclAuditFinding[] })),
-        fetchAttackSurfaceFindings({ category: 'port_acl', status: 'open', limit: 60 }).catch(() => ({ items: [] })),
-        fetchAttackSurfaceFindings({ category: 'weak_pass', status: 'open', limit: 60 }).catch(() => ({ items: [] })),
-        fetchAttackSurfaceFindings({ category: 'config_baseline', limit: 200 }).catch(() => ({ items: [] })),
+        fetchDataBaselines(),
+        fetchAclAuditOverview(),
+        fetchAttackSurfaceFindings({ category: 'port_acl', status: 'open' }),
+        fetchAttackSurfaceFindings({ category: 'weak_pass', status: 'open' }),
+        fetchAttackSurfaceFindings({ category: 'config_baseline' }),
       ]);
       setDataBaselines(dbRes.items || []);
-      setAclFindings((aclRes as any).findings || []);
+      setAclFindings(aclRes.policies || []);
       setPortFindings(portsRes.items || []);
       setWeakFindings(weakRes.items || []);
       setImportedBaselines(impRes.items || []);
@@ -189,7 +189,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
   }, []);
 
   useEffect(() => {
-    loadAll();
+    loadAll().catch(e => setMsg({ ok: false, text: `基线加载失败：${e.message}` }));
   }, [loadAll]);
 
   const handleRescan = async () => {
@@ -197,11 +197,13 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
     setMsg(null);
     try {
       await Promise.all([
-        triggerBaselineScan().catch(() => null),
-        runAclAuditNow().catch(() => null),
+        triggerBaselineScan(),
+        runAclAuditNow(),
       ]);
       await loadAll();
       setMsg({ ok: true, text: '已完成网络安全基线与数据安全基线全量复检' });
+    } catch (e) {
+      setMsg({ ok: false, text: `复检未完成：${e instanceof Error ? e.message : String(e)}` });
     } finally {
       setScanning(false);
     }
@@ -245,7 +247,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
       setUploadContent('');
       setMsg({
         ok: true,
-        text: `解析成功（${res.format_detected || '自动识别'}）：新增 ${res.inserted} 条，更新 ${res.updated} 条配置基线记录`,
+        text: `解析成功（${res.formatDetected || '自动识别'}）：已处理 ${res.ingested} 条配置基线记录`,
       });
       await loadAll();
     } catch (e: any) {
@@ -293,24 +295,21 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
     });
 
     // 2. 网络安全基线：防火墙 ACL 过粗/冗余/过期/孤儿策略
-    aclFindings.forEach((f, idx) => {
-      list.push({
-        id: `acl-${f.rule_id || idx}-${f.finding_type}`,
-        plane: 'netsec',
-        source: 'system',
-        sourceLabel: '系统巡检',
-        domain: '防火墙访问控制',
-        title: f.title || f.rule_name || '防火墙策略合规异常',
-        asset: f.asset_ref || f.business_system || '边界防火墙',
-        severity: normalizeSev(f.severity),
-        status: normalizeSev(f.severity) === 'critical' || normalizeSev(f.severity) === 'high' ? 'fail' : 'warning',
-        detail: f.detail || f.reason || '策略存在过粗放通、冗余或过期风险',
-        recommendation: f.recommendation || '按最小权限原则收窄源/目的网段与端口，清理过期冗余策略',
-      });
+    aclFindings.forEach((policy) => {
+      for (const flag of policy.risk_flags_json || []) {
+        const severity = normalizeSev(flag.severity);
+        list.push({
+          id: `acl-${policy.id}-${flag.code}`, plane: 'netsec', source: 'system',
+          sourceLabel: '系统巡检', domain: '防火墙访问控制', title: policy.name,
+          asset: policy.business_system || policy.target_scope || '边界防火墙',
+          severity, status: ['critical', 'high'].includes(severity) ? 'fail' : 'warning',
+          detail: flag.message, recommendation: '核对策略范围、有效期和业务归属',
+        });
+      }
     });
 
     // 3. 网络安全基线：高危端口公网/内网暴露基线
-    portFindings.slice(0, 20).forEach((p) => {
+    portFindings.forEach((p) => {
       list.push({
         id: `port-${p.id}`,
         plane: 'netsec',
@@ -327,7 +326,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
     });
 
     // 4. 网络安全基线：弱口令与认证加固基线
-    weakFindings.slice(0, 20).forEach((w) => {
+    weakFindings.forEach((w) => {
       list.push({
         id: `weak-${w.id}`,
         plane: 'netsec',
@@ -343,51 +342,20 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
       });
     });
 
-    if (aclFindings.length === 0) {
-      list.push({
-        id: 'netsec-acl-default-pass',
-        plane: 'netsec',
-        source: 'system',
-        sourceLabel: '系统巡检',
-        domain: '防火墙访问控制',
-        title: '边界防火墙默认拒绝与最小权限策略检查',
-        asset: '全网边界策略',
-        severity: 'low',
-        status: 'pass',
-        detail: '当前未检出高危全通或过期孤儿策略',
-        recommendation: '保持定期策略审计与变更复核',
-      });
-    }
-    if (portFindings.length === 0) {
-      list.push({
-        id: 'netsec-port-default-pass',
-        plane: 'netsec',
-        source: 'system',
-        sourceLabel: '系统巡检',
-        domain: '端口暴露基线',
-        title: '公网高危管理端口（22/3389/6379/3306）收敛检查',
-        asset: '纳管主机资产',
-        severity: 'low',
-        status: 'pass',
-        detail: '未发现待处置的高危暴露端口',
-        recommendation: '持续开启周期性端口巡检',
-      });
-    }
-
     // 5. 数据安全基线：全部数据安全合规检查项
     dataBaselines.forEach((b) => {
-      const st = b.status === 'pass' ? 'pass' : b.status === 'warning' ? 'warning' : 'fail';
+      const st = b.status === 'pass' ? 'pass' : b.status === 'warn' ? 'warning' : 'fail';
       list.push({
         id: `dsc-${b.id}`,
         plane: 'datasec',
         source: 'system',
         sourceLabel: '系统巡检',
-        domain: b.domain || '数据安全基线',
-        title: b.title || b.check_code,
-        asset: b.affected_assets || '平台数据资产',
+        domain: b.check_domain || '数据安全基线',
+        title: b.title || b.id,
+        asset: b.affected_asset || '平台数据资产',
         severity: normalizeSev(b.risk_level),
         status: st,
-        detail: b.detail || b.description || '',
+        detail: b.detail || '',
         recommendation: b.remediation || '按数据安全基线规范完成加密、脱敏或权限整改',
       });
     });

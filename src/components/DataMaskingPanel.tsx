@@ -355,7 +355,7 @@ export const DataMaskingPanel: React.FC<DataMaskingPanelProps> = ({
 
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!policyForm.name.trim()) return;
+    if (!policyForm.name.trim() || tab === 'masking_templates' || tab === 'kms_config') return;
     setBusy(true);
     const targetMode = tab === 'static_jobs' ? 'column_encryption' : tab;
     try {

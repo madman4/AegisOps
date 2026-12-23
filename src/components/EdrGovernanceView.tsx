@@ -109,7 +109,7 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
   const [findingCounts, setFindingCounts] = useState<Record<AttackSurfaceCategory, { total: number; open: number }>>({
     vuln: { total: 0, open: 0 },
     port_acl: { total: 0, open: 0 },
-    weak_pass: { total: 0, open: 0 },
+    weak_pass: { total: 0, open: 0 }, config_baseline: { total: 0, open: 0 },
   });
   const [businessProfiles, setBusinessProfiles] = useState<AssetBusinessProfile[]>([]);
 
@@ -166,7 +166,7 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
         fetchAssetBusinessProfiles().catch(() => ({ items: [] as AssetBusinessProfile[] })),
         fetchAttackSurfaceFindings({ sync_edr: true }).catch(() => ({
           items: [] as AttackSurfaceFinding[],
-          counts: { vuln: { total: 0, open: 0 }, port_acl: { total: 0, open: 0 }, weak_pass: { total: 0, open: 0 } },
+          counts: { vuln: { total: 0, open: 0 }, port_acl: { total: 0, open: 0 }, weak_pass: { total: 0, open: 0 }, config_baseline: { total: 0, open: 0 } },
         })),
       ]);
       setOverview(ov);

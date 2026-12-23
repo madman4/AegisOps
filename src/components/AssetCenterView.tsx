@@ -702,15 +702,81 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
     return counts;
   }, [unifiedHosts]);
 
+  const CRIT_SEARCH_TEXT: Record<string, string> = {
+    core: 'core 核心 核心级',
+    important: 'important 重要 重要级',
+    normal: 'normal 一般 一般级',
+    edge: 'edge 边缘 边缘级',
+  };
+
+  const ENV_SEARCH_TEXT: Record<string, string> = {
+    prod: 'prod 生产 生产环境',
+    staging: 'staging 预发 预发布',
+    test: 'test 测试 测试环境',
+    dev: 'dev 开发 开发环境',
+  };
+
+  const matchesSearchTokens = (haystack: string, rawQ: string) => {
+    const tokens = rawQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return true;
+    const low = haystack.toLowerCase();
+    return tokens.every((tk) => low.includes(tk));
+  };
+
+  const allAssetTags = useMemo(() => {
+    const tagCounts = new Map<string, number>();
+    const addTags = (arr?: string[]) => {
+      for (const t of arr || []) {
+        const clean = String(t || '').trim();
+        if (clean) tagCounts.set(clean, (tagCounts.get(clean) || 0) + 1);
+      }
+    };
+    unifiedHosts.forEach((h) => addTags(h.tags));
+    platformDbs.forEach((d) => {
+      const prof = resolveAssetBusinessProfile(d.host, d.host, profileLookup, d.business_unit);
+      addTags(Array.isArray(d.tags_json) && d.tags_json.length ? d.tags_json : prof.tags);
+    });
+    platformWebs.forEach((w) => {
+      const prof = resolveAssetBusinessProfile(w.target, w.resolved_ip || '', profileLookup, w.business_unit);
+      addTags(Array.isArray(w.tags_json) && w.tags_json.length ? w.tags_json : prof.tags);
+    });
+    return Array.from(tagCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12);
+  }, [unifiedHosts, platformDbs, platformWebs, profileLookup]);
+
   const filteredUnifiedHosts = useMemo(
     () =>
       unifiedHosts.filter((item) => {
         if (criticalityFilter !== 'all' && item.criticality !== criticalityFilter) return false;
         if (hostSourceFilter !== 'all' && classifyHostChannel(item.source_type) !== hostSourceFilter) return false;
         if (!qLow) return true;
-        return `${item.hostname} ${item.ip} ${item.public_ip} ${item.os} ${item.vendor} ${item.business_unit} ${item.business_system} ${item.source_type}`
-          .toLowerCase()
-          .includes(qLow);
+        const compText = (item.components || [])
+          .map((c: any) => `${c.name || c.software || ''} ${c.version || ''} ${c.category || ''}`)
+          .join(' ');
+        const haystack = [
+          item.hostname,
+          item.ip,
+          item.public_ip,
+          item.os,
+          item.vendor,
+          item.region,
+          item.business_unit,
+          item.business_system,
+          item.owner,
+          item.business_owner,
+          item.source_type,
+          item.ports,
+          (item as any).status || ((item as any).online ? '在线 online' : '离线 offline'),
+          item.data_sensitivity,
+          CRIT_SEARCH_TEXT[item.criticality] || item.criticality,
+          ENV_SEARCH_TEXT[item.environment] || item.environment,
+          (item.tags || []).join(' '),
+          compText,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return matchesSearchTokens(haystack, qLow);
       }),
     [unifiedHosts, criticalityFilter, hostSourceFilter, qLow]
   );
@@ -718,10 +784,31 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   const filteredPlatformDbs = useMemo(
     () =>
       platformDbs.filter((d) => {
-        const crit = (d.criticality || resolveAssetBusinessProfile(d.host, d.host, profileLookup, d.business_unit).criticality) as AssetCriticality;
+        const prof = resolveAssetBusinessProfile(d.host, d.host, profileLookup, d.business_unit);
+        const crit = (d.criticality || prof.criticality) as AssetCriticality;
         if (criticalityFilter !== 'all' && crit !== criticalityFilter) return false;
         if (!qLow) return true;
-        return `${d.name} ${d.engine} ${d.version} ${d.host} ${d.port} ${d.business_unit} ${d.business_system || ''}`.toLowerCase().includes(qLow);
+        const tags = Array.isArray(d.tags_json) && d.tags_json.length ? d.tags_json : prof.tags || [];
+        const haystack = [
+          d.name,
+          d.engine,
+          d.version,
+          d.host,
+          d.port,
+          d.business_unit || prof.business_unit,
+          d.business_system || prof.business_system,
+          d.owner || prof.owner,
+          d.business_owner || (prof as any).business_owner,
+          d.status,
+          d.source_type,
+          d.data_sensitivity || prof.data_sensitivity,
+          CRIT_SEARCH_TEXT[crit] || crit,
+          ENV_SEARCH_TEXT[d.environment || prof.environment] || d.environment || prof.environment,
+          tags.join(' '),
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return matchesSearchTokens(haystack, qLow);
       }),
     [platformDbs, profileLookup, criticalityFilter, qLow]
   );
@@ -729,12 +816,33 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   const filteredPlatformWebs = useMemo(
     () =>
       platformWebs.filter((w) => {
-        const crit = (w.criticality || resolveAssetBusinessProfile(w.target, w.resolved_ip || '', profileLookup, w.business_unit).criticality) as AssetCriticality;
+        const prof = resolveAssetBusinessProfile(w.target, w.resolved_ip || '', profileLookup, w.business_unit);
+        const crit = (w.criticality || prof.criticality) as AssetCriticality;
         if (criticalityFilter !== 'all' && crit !== criticalityFilter) return false;
         if (!qLow) return true;
-        return `${w.target} ${w.root_domain} ${w.resolved_ip} ${w.title} ${w.server_header} ${w.tech_stack} ${w.business_system || ''}`
-          .toLowerCase()
-          .includes(qLow);
+        const tags = Array.isArray(w.tags_json) && w.tags_json.length ? w.tags_json : prof.tags || [];
+        const haystack = [
+          w.target,
+          w.root_domain,
+          w.resolved_ip,
+          w.title,
+          w.server_header,
+          w.tech_stack,
+          w.http_status,
+          w.status,
+          w.source_type,
+          w.business_unit || prof.business_unit,
+          w.business_system || prof.business_system,
+          w.owner || prof.owner,
+          w.business_owner || (prof as any).business_owner,
+          w.data_sensitivity || prof.data_sensitivity,
+          CRIT_SEARCH_TEXT[crit] || crit,
+          ENV_SEARCH_TEXT[w.environment || prof.environment] || w.environment || prof.environment,
+          tags.join(' '),
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return matchesSearchTokens(haystack, qLow);
       }),
     [platformWebs, profileLookup, criticalityFilter, qLow]
   );
@@ -742,7 +850,24 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   const filterComps = (list: typeof componentAssets) =>
     list.filter((r) => {
       if (!qLow) return true;
-      return `${r.hostname} ${r.ip} ${r.vendor} ${r.name} ${r.version} ${r.category} ${r.ports}`.toLowerCase().includes(qLow);
+      const prof = resolveAssetBusinessProfile(r.hostname, r.ip, profileLookup);
+      const haystack = [
+        r.hostname,
+        r.ip,
+        r.vendor,
+        r.name,
+        r.version,
+        r.category,
+        r.ports,
+        prof.business_unit,
+        prof.business_system,
+        prof.owner,
+        (prof as any).business_owner,
+        (prof.tags || []).join(' '),
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return matchesSearchTokens(haystack, qLow);
     });
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1130,8 +1255,8 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索资产名称 / IP / 业务系统 / 组件版本..."
-                className="pl-8 pr-7 py-1.5 border border-slate-200 rounded-lg text-xs w-60 sm:w-64 focus:outline-none focus:border-indigo-500"
+                placeholder="搜索展示字段或标签（主机/IP/业务/负责人/组件/端口/标签，支持空格多条件）..."
+                className="pl-8 pr-7 py-1.5 border border-slate-200 rounded-lg text-xs w-72 sm:w-96 focus:outline-none focus:border-blue-500"
               />
               {query && (
                 <button
@@ -1259,6 +1384,39 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Quick Tag Search Strip (applies across hosts / databases / websites / components) */}
+      {tab !== 'ingest' && allAssetTags.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2 shadow-2xs flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-[11px] font-semibold text-slate-500 mr-1 inline-flex items-center gap-1 shrink-0">
+            <Tag className="w-3 h-3 text-blue-700" /> 标签快筛
+          </span>
+          {allAssetTags.map(([tg, cnt]) => {
+            const active = query.trim().toLowerCase().split(/\s+/).includes(tg.toLowerCase());
+            return (
+              <button
+                key={tg}
+                type="button"
+                onClick={() => {
+                  const parts = query.trim().split(/\s+/).filter(Boolean);
+                  if (active) {
+                    setQuery(parts.filter((p) => p.toLowerCase() !== tg.toLowerCase()).join(' '));
+                  } else {
+                    setQuery([...parts, tg].join(' '));
+                  }
+                }}
+                className={`px-2 py-0.5 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-blue-700 text-white border-blue-700'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-400 hover:text-blue-700'
+                }`}
+              >
+                #{tg} <span className="opacity-70 text-[10px]">({cnt})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* TAB 1: HOSTS (Full-width Table + Quick Fingerprint Chips + Slide-Over Detail Drawer) */}
       {tab === 'hosts' && (

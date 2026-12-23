@@ -147,11 +147,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
     pool.query(`SELECT * FROM approval_records ORDER BY created_at DESC LIMIT 100`).catch(() => ({ rows: [] })),
     pool.query(`SELECT * FROM workflow_action_runs ORDER BY created_at DESC LIMIT 200`).catch(() => ({ rows: [] })),
     pool.query(`SELECT id, category, severity, status, asset_name, cve_id FROM attack_surface_findings`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT id, product_type, rule_class, status, risk_level, expires_at FROM defense_rules`).catch(() => ({ rows: [] })),
+    pool.query(`SELECT id, product_type, rule_class, status, risk_level, expires_at FROM defense_rules WHERE NOT starts_with(id,'dr_seed_')`).catch(() => ({ rows: [] })),
     pool.query(`SELECT id, asset_type, sensitivity_level, category, encryption_status FROM dsc_data_assets`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT id, status, severity, title, category FROM dsc_baselines`).catch(() => ({ rows: [] })),
+    pool.query(`SELECT id, status, risk_level AS severity, title, category FROM dsc_baselines`).catch(() => ({ rows: [], unavailable: true })),
     pool.query(`SELECT id, enabled, policy_mode FROM dsc_masking_policies`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT id, status, severity, title FROM dsc_risk_events`).catch(() => ({ rows: [] })),
+    pool.query(`SELECT status FROM dsc_risk_events`).catch(() => ({ rows: [], unavailable: true })),
     pool.query(`SELECT * FROM unified_identities`).catch(() => ({ rows: [] })),
     pool.query(`SELECT id, username, role, status, mfa_sms_enabled FROM users`).catch(() => ({ rows: [] })),
     pool.query(`SELECT id, hostname, status, source_type FROM asset_platform_hosts`).catch(() => ({ rows: [] })),
@@ -397,8 +397,8 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
   const monitoredHosts = hostAssets.filter((a) => Array.isArray(a.source_systems_json) && a.source_systems_json.length > 0).length;
   const hostMonitorRate = hostAssets.length > 0 ? Math.round((monitoredHosts / hostAssets.length) * 100) : 0;
   const highVulnCount = findings.filter((f) => (f.category === 'vuln' || f.category === 'code_audit') && f.status === 'open' && ['critical', 'high'].includes(f.severity)).length
-    + openRisks.filter((r) => r.risk_type === 'cve_vuln' && ['critical', 'high'].includes(r.risk_level)).length;
-  const exposureRiskCount = findings.filter((f) => (f.category === 'port' || f.category === 'weak_pass') && f.status === 'open').length
+    + openRisks.filter((r) => r.risk_type === 'cve_vuln' && r.source_module !== 'attack_surface' && ['critical', 'high'].includes(r.risk_level)).length;
+  const exposureRiskCount = findings.filter((f) => (f.category === 'port_acl' || f.category === 'weak_pass') && f.status === 'open').length
     + defenseRules.filter((r) => r.product_type === 'firewall' && r.risk_level && r.risk_level !== 'none').length;
   const onlineEdrHosts = platformHosts.filter((h) => h.status === 'online').length;
   const totalEdrHosts = Math.max(platformHosts.length, hostAssets.length);
@@ -451,8 +451,8 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
         { label: '数据资产识别规模', value: `${totalDscAssets}`, detail: '库表 / API / 账号资产', available: true },
         { label: '敏感数据识别 (L3/L4)', value: `${sensitiveDscAssets}`, detail: `占数据资产 ${totalDscAssets > 0 ? Math.round((sensitiveDscAssets / totalDscAssets) * 100) : 0}%`, available: true },
         { label: '分类分级覆盖率', value: `${classificationCoverage}%`, detail: `已分类 ${classifiedDscAssets}/${totalDscAssets}`, available: true },
-        { label: '加密脱敏策略执行', value: `${enabledMasking}/${dscMasking.length}`, detail: `基线合规率 ${baselineRate}%`, available: true },
-        { label: '数据访问异常/外发风险', value: `${openDscRiskEvents}`, detail: '待处理数据风险事件', available: true, alert: openDscRiskEvents > 0 },
+        { label: '加密脱敏策略执行', value: `${enabledMasking}/${dscMasking.length}`, detail: dscBaselinesRes.unavailable ? '基线数据不可用' : dscBaselines.length ? `基线合规率 ${baselineRate}%` : '暂无基线样本', available: true },
+        { label: '数据访问异常/外发风险', value: dscEventsRes.unavailable ? '不可用' : String(openDscRiskEvents), detail: '待处理数据风险事件', available: !dscEventsRes.unavailable, alert: openDscRiskEvents > 0 },
       ],
     },
     {

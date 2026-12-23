@@ -112,12 +112,13 @@ export async function seedDefaultSecurityEventData(pool) {
     `INSERT INTO security_event_sources
        (id, name, platform_type, ingest_mode, endpoint_url, auth_type, auth_header, ingest_token, enabled, event_count, last_received_at, last_status, last_message)
      VALUES
-       ('src_siem_default', '企业 SIEM / SOC 事件推送接口', 'siem', 'webhook_push', '', 'api_key', 'X-Ingest-Token', $1, TRUE, 2, NOW() - INTERVAL '35 minutes', 'ok', '默认 Webhook 接收通道已就绪'),
-       ('src_fw_waf_default', '边界防火墙 / WAF 告警推送接口', 'waf', 'webhook_push', '', 'api_key', 'X-Ingest-Token', $2, TRUE, 2, NOW() - INTERVAL '18 minutes', 'ok', '默认 Webhook 接收通道已就绪')
+       ('src_siem_default', '企业 SIEM / SOC 事件推送接口', 'siem', 'webhook_push', '', 'api_key', 'X-Ingest-Token', $1, TRUE, 0, NULL, 'ready', '默认 Webhook 接收通道已就绪'),
+       ('src_fw_waf_default', '边界防火墙 / WAF 告警推送接口', 'waf', 'webhook_push', '', 'api_key', 'X-Ingest-Token', $2, TRUE, 0, NULL, 'ready', '默认 Webhook 接收通道已就绪')
      ON CONFLICT (id) DO NOTHING`,
     [siemTok, wafTok]
   );
 
+  if (process.env.DEMO_DATA !== 'true') return;
   const { rows: evCount } = await pool.query('SELECT COUNT(*)::int AS c FROM security_events');
   if ((evCount[0]?.c || 0) > 0) return;
 

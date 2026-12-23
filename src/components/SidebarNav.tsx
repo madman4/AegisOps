@@ -85,22 +85,27 @@ export interface SidebarNavProps {
 const RAIL_META: Array<{ id: RailId; label: string; title: string; icon: React.ReactNode; hasDrawer: boolean }> = [
   { id: 'overview', label: '总览', title: '态势大盘', icon: <LayoutDashboard className="w-[18px] h-[18px]" />, hasDrawer: false },
   { id: 'intel', label: '情报监测', title: '01 · 情报监测与预警', icon: <Flame className="w-[18px] h-[18px]" />, hasDrawer: true },
-  { id: 'soar', label: '编排中心', title: '02 · 统一安全运营编排中心', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'soar', label: '运营中心', title: '02 · 安全运营中心', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'assets', label: '资产中心', title: '03 · 资产治理与中心', icon: <Server className="w-[18px] h-[18px]" />, hasDrawer: false },
   { id: 'detect', label: '风险治理', title: '04 · 风险治理', icon: <Radar className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'events', label: '安全事件', title: '05 · 安全事件中心 (MITRE ATT&CK)', icon: <ShieldAlert className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'defense', label: '规则防护', title: '06 · 规则与防护能力', icon: <Shield className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'data_sec', label: '数据安全', title: '07 · 数据安全治理', icon: <Lock className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'system', label: '系统管理', title: '08 · 平台与系统管理', icon: <Database className="w-[18px] h-[18px]" />, hasDrawer: true },
-  { id: 'other', label: '其他', title: '09 · 其他 · AgenticSOC', icon: <Activity className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'other', label: '其他', title: '09 · 其他 · 监控与扩展', icon: <Activity className="w-[18px] h-[18px]" />, hasDrawer: true },
 ];
 
-function resolveActiveRail(activeTab: NavTab): RailId {
+function resolveActiveRail(activeTab: NavTab, soarSection?: string): RailId {
   if (activeTab === 'dashboard') return 'overview';
   if (activeTab === 'hot_intel' || activeTab === 'trends' || activeTab === 'vulnerabilities' || activeTab === 'exploits' || activeTab === 'vendors' || activeTab === 'alerts') {
     return 'intel';
   }
-  if (activeTab === 'soar') return 'soar';
+  if (activeTab === 'soar') {
+    if (soarSection === 'automation' || soarSection === 'metrics') {
+      return 'other';
+    }
+    return 'soar';
+  }
   if (activeTab === 'assets') return 'assets';
   if (activeTab === 'edr') return 'detect';
   if (activeTab === 'security_events') return 'events';
@@ -130,7 +135,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onSelectDataSecurity,
   onSelectAgenticSoc,
 }) => {
-  const activeRail = resolveActiveRail(activeTab);
+  const activeRail = resolveActiveRail(activeTab, soarSection);
   const [openRail, setOpenRail] = useState<RailId | null>(null);
   const [pinned, setPinned] = useState<boolean>(() => {
     try {
@@ -242,8 +247,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           item: {
             id: 'soar_workbench',
             label: '运营工作台',
-            hint: '全域安全运营事项与统一工作区',
-            isActive: () => activeTab === 'soar' && soarSection === 'workbench',
+            hint: '日常安全问题 · 应急响应 · 历史处理',
+            isActive: () =>
+              activeTab === 'soar' &&
+              (soarSection === 'workbench' || soarSection === 'command' || soarSection === 'work_orders'),
             onClick: () => navigateLeaf(() => onSelectSoar('workbench')),
           },
         },
@@ -251,8 +258,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'soar_playbooks',
-            label: '预案与编排',
-            hint: '可视化DAG编排与四大跨域场景',
+            label: '统一编排',
+            hint: '6步标准流程编排 · 角色与人员配置',
             isActive: () => activeTab === 'soar' && soarSection === 'playbooks',
             onClick: () => navigateLeaf(() => onSelectSoar('playbooks')),
           },
@@ -260,51 +267,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         {
           kind: 'leaf',
           item: {
-            id: 'soar_automation',
-            label: '自动化监控',
-            hint: 'R0-R4审批 · 流程实例 · 连接器',
-            isActive: () => activeTab === 'soar' && soarSection === 'automation',
-            onClick: () => navigateLeaf(() => onSelectSoar('automation')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
             id: 'soar_responders',
-            label: '任务与调度',
-            hint: '组织 · 角色 · 技能 · 值班自动派单',
+            label: '人员调度',
+            hint: '组织 · 角色 · 值班表与自动派单',
             isActive: () => activeTab === 'soar' && soarSection === 'responders',
             onClick: () => navigateLeaf(() => onSelectSoar('responders')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
-            id: 'soar_metrics',
-            label: '运营度量与复盘',
-            hint: '五维指标体系与AI辅助复盘',
-            isActive: () => activeTab === 'soar' && soarSection === 'metrics',
-            onClick: () => navigateLeaf(() => onSelectSoar('metrics')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
-            id: 'soar_command',
-            label: '应急作战室',
-            hint: '经典事件作战室与安全部工单',
-            isActive: () => activeTab === 'soar' && soarSection === 'command',
-            onClick: () => navigateLeaf(() => onSelectSoar('command')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
-            id: 'soar_work_orders',
-            label: '工单归档',
-            hint: '工单查询与历史归档',
-            isActive: () => activeTab === 'soar' && soarSection === 'work_orders',
-            onClick: () => navigateLeaf(() => onSelectSoar('work_orders')),
           },
         },
       ],
@@ -496,6 +463,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         },
       ],
       other: [
+        {
+          kind: 'leaf',
+          item: {
+            id: 'other_automation',
+            label: '执行监控',
+            hint: 'R0-R4 审批 · 流程监控 · 运营度量',
+            isActive: () => activeTab === 'soar' && (soarSection === 'automation' || soarSection === 'metrics'),
+            onClick: () => navigateLeaf(() => onSelectSoar('automation')),
+          },
+        },
         {
           kind: 'group',
           group: {
@@ -773,7 +750,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             if (!pinned) setOpenRail(null);
             onCloseMobile?.();
           }}
-          title="AegisOps · 神盾安全运营平台"
+          title="AegisOps · 基于风险驱动的安全运营平台"
           className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white hover:bg-indigo-700 cursor-pointer"
         >
           <ShieldCheck className="w-5 h-5" />

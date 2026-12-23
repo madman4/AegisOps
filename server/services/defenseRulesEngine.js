@@ -108,6 +108,7 @@ export async function seedDefaultDefenseRulesData(pool) {
     ON CONFLICT (id) DO NOTHING
   `);
 
+  if (process.env.DEMO_DATA !== 'true') return;
   const seedRules = [
     {
       id: 'dr_seed_fw_01',
@@ -275,6 +276,7 @@ export async function seedDefaultDefenseRulesData(pool) {
 }
 
 export async function ensureDefenseRulesLifecycleSeed(pool) {
+  if (process.env.DEMO_DATA !== 'true') return;
   // Backfill lifecycle & 5-tuple metadata on existing seeded rules where ticket_no is empty
   const backfills = [
     {

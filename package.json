@@ -7,7 +7,9 @@
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "node server/index.js",
     "dev:client": "vite",
-    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/review-invariants.mjs",
+    "build": "npm run typecheck && vite build",
     "start": "NODE_ENV=production node server/index.js",
     "sync": "python3 server/sync/real_ingest.py --stage all"
   },

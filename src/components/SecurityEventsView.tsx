@@ -643,7 +643,7 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
                               <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${sev.badge}`}>
                                 {sev.label}
                               </span>
-                              <span className="font-mono text-[10px] text-slate-400">{ev.event_no}</span>
+                              <span className="font-mono text-[10px] text-slate-400">{ev.id.startsWith('sec_evt_seed_') && '【预置样例】'}{ev.event_no}</span>
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
                                 {PLATFORM_LABELS[ev.platform_type] || ev.source_platform}
                               </span>
