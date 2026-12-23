@@ -924,11 +924,12 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         </div>
       </section>
 
-      {/* Unified Risk Detail Drawer (Risk Evidence, Linked Assets, Remediation & ITSM Approval) */}
+      {/* Unified Risk Detail Drawer (Risk Evidence, Linked Assets & Jump to Operations Center) */}
       <RiskDetailDrawer
         riskId={activeRiskId}
         onClose={() => setActiveRiskId(null)}
         onUpdated={() => loadAll(granularity)}
+        onJumpToOpsCenter={() => onNavigate('soar')}
       />
     </div>
   );
