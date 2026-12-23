@@ -63,7 +63,7 @@ type DrawerEntry =
 
 export interface SidebarNavProps {
   activeTab: NavTab;
-  soarSection: 'command' | 'work_orders' | 'playbooks' | 'responders';
+  soarSection: 'workbench' | 'command' | 'work_orders' | 'playbooks' | 'automation' | 'responders' | 'metrics';
   exposureSection: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline';
   securityEventsSubView: SecurityEventsSubView;
   defenseRulesTab: DefenseRulesSubTab;
@@ -74,7 +74,7 @@ export interface SidebarNavProps {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onSelectTab: (tab: NavTab) => void;
-  onSelectSoar: (section: 'command' | 'work_orders' | 'playbooks' | 'responders') => void;
+  onSelectSoar: (section: 'workbench' | 'command' | 'work_orders' | 'playbooks' | 'automation' | 'responders' | 'metrics') => void;
   onSelectExposure: (section: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline') => void;
   onSelectSecurityEvents: (subView: SecurityEventsSubView) => void;
   onSelectDefenseRules: (subTab: DefenseRulesSubTab) => void;
@@ -85,7 +85,7 @@ export interface SidebarNavProps {
 const RAIL_META: Array<{ id: RailId; label: string; title: string; icon: React.ReactNode; hasDrawer: boolean }> = [
   { id: 'overview', label: '总览', title: '态势大盘', icon: <LayoutDashboard className="w-[18px] h-[18px]" />, hasDrawer: false },
   { id: 'intel', label: '情报监测', title: '01 · 情报监测与预警', icon: <Flame className="w-[18px] h-[18px]" />, hasDrawer: true },
-  { id: 'soar', label: '应急响应', title: '02 · 应急响应处置', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'soar', label: '编排中心', title: '02 · 统一安全运营编排中心', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'assets', label: '资产中心', title: '03 · 资产治理与中心', icon: <Server className="w-[18px] h-[18px]" />, hasDrawer: false },
   { id: 'detect', label: '风险治理', title: '04 · 风险治理', icon: <Radar className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'events', label: '安全事件', title: '05 · 安全事件中心 (MITRE ATT&CK)', icon: <ShieldAlert className="w-[18px] h-[18px]" />, hasDrawer: true },
@@ -240,9 +240,59 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         {
           kind: 'leaf',
           item: {
+            id: 'soar_workbench',
+            label: '运营工作台',
+            hint: '全域安全运营事项与统一工作区',
+            isActive: () => activeTab === 'soar' && soarSection === 'workbench',
+            onClick: () => navigateLeaf(() => onSelectSoar('workbench')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'soar_playbooks',
+            label: '预案与编排',
+            hint: '可视化DAG编排与四大跨域场景',
+            isActive: () => activeTab === 'soar' && soarSection === 'playbooks',
+            onClick: () => navigateLeaf(() => onSelectSoar('playbooks')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'soar_automation',
+            label: '自动化监控',
+            hint: 'R0-R4审批 · 流程实例 · 连接器',
+            isActive: () => activeTab === 'soar' && soarSection === 'automation',
+            onClick: () => navigateLeaf(() => onSelectSoar('automation')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'soar_responders',
+            label: '任务与调度',
+            hint: '组织 · 角色 · 技能 · 值班自动派单',
+            isActive: () => activeTab === 'soar' && soarSection === 'responders',
+            onClick: () => navigateLeaf(() => onSelectSoar('responders')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'soar_metrics',
+            label: '运营度量与复盘',
+            hint: '五维指标体系与AI辅助复盘',
+            isActive: () => activeTab === 'soar' && soarSection === 'metrics',
+            onClick: () => navigateLeaf(() => onSelectSoar('metrics')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
             id: 'soar_command',
-            label: '事件作战室',
-            hint: '漏洞与事件协同处置',
+            label: '应急作战室',
+            hint: '经典事件作战室与安全部工单',
             isActive: () => activeTab === 'soar' && soarSection === 'command',
             onClick: () => navigateLeaf(() => onSelectSoar('command')),
           },
@@ -255,26 +305,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             hint: '工单查询与历史归档',
             isActive: () => activeTab === 'soar' && soarSection === 'work_orders',
             onClick: () => navigateLeaf(() => onSelectSoar('work_orders')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
-            id: 'soar_playbooks',
-            label: '流程编排',
-            hint: '应急剧本与工单对接',
-            isActive: () => activeTab === 'soar' && soarSection === 'playbooks',
-            onClick: () => navigateLeaf(() => onSelectSoar('playbooks')),
-          },
-        },
-        {
-          kind: 'leaf',
-          item: {
-            id: 'soar_responders',
-            label: '人员值班',
-            hint: '值班表与响应人员',
-            isActive: () => activeTab === 'soar' && soarSection === 'responders',
-            onClick: () => navigateLeaf(() => onSelectSoar('responders')),
           },
         },
       ],

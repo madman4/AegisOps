@@ -85,7 +85,7 @@ export default function App() {
   const [defenseRulesTabNonce, setDefenseRulesTabNonce] = useState(0);
   const [securityEventsSubView, setSecurityEventsSubView] = useState<SecurityEventsSubView>('workbench');
   const [securityEventsSubViewNonce, setSecurityEventsSubViewNonce] = useState(0);
-  const [soarSection, setSoarSection] = useState<'command' | 'work_orders' | 'playbooks' | 'responders'>('command');
+  const [soarSection, setSoarSection] = useState<'workbench' | 'command' | 'work_orders' | 'playbooks' | 'automation' | 'responders' | 'metrics'>('workbench');
   const [exposureSection, setExposureSection] = useState<'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline'>('vulns');
   const [assetJump, setAssetJump] = useState<{ query: string; nonce: number } | null>(null);
   const [dataSecSection, setDataSecSection] = useState<DataSecuritySection>('assets');
@@ -559,10 +559,13 @@ export default function App() {
                 {activeTab === 'vulnerabilities' && '漏洞情报库'}
                 {activeTab === 'exploits' && 'PoC利用'}
                 {activeTab === 'vendors' && '厂商与生态'}
-                {activeTab === 'soar' && soarSection === 'command' && '事件作战室'}
-                {activeTab === 'soar' && soarSection === 'work_orders' && '工单归档'}
-                {activeTab === 'soar' && soarSection === 'playbooks' && '流程编排'}
-                {activeTab === 'soar' && soarSection === 'responders' && '人员值班'}
+                {activeTab === 'soar' && soarSection === 'workbench' && '统一安全运营编排中心 · 运营工作台'}
+                {activeTab === 'soar' && soarSection === 'playbooks' && '统一编排中心 · 预案与可视化编排'}
+                {activeTab === 'soar' && soarSection === 'automation' && '统一编排中心 · 自动化执行监控'}
+                {activeTab === 'soar' && soarSection === 'responders' && '统一编排中心 · 任务与人员调度'}
+                {activeTab === 'soar' && soarSection === 'metrics' && '统一编排中心 · 运营度量与 AI 复盘'}
+                {activeTab === 'soar' && soarSection === 'command' && '统一编排中心 · 应急作战室'}
+                {activeTab === 'soar' && soarSection === 'work_orders' && '统一编排中心 · 工单归档'}
                 {activeTab === 'assets' && '资产中心'}
                 {activeTab === 'edr' &&
                   (exposureSection === 'config_baseline'

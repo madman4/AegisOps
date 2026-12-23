@@ -1131,6 +1131,176 @@ export async function initSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_sec_dept_tickets_created ON sec_dept_tickets (created_at DESC);
+
+    -- =====================================================================
+    -- Security Orchestration Center (SOC/SOAR V2) Unified Work Item Tables
+    -- =====================================================================
+    CREATE TABLE IF NOT EXISTS soc_work_items (
+      id TEXT PRIMARY KEY,
+      item_no TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT DEFAULT '',
+      domain TEXT NOT NULL DEFAULT 'risk_governance',
+      item_type TEXT NOT NULL DEFAULT 'risk_item',
+      severity TEXT NOT NULL DEFAULT 'high',
+      risk_score INTEGER NOT NULL DEFAULT 60,
+      risk_factors_json JSONB DEFAULT '{}'::jsonb,
+      status TEXT NOT NULL DEFAULT 'discovered',
+      source_system TEXT DEFAULT '',
+      source_ref_type TEXT DEFAULT '',
+      source_ref_id TEXT DEFAULT '',
+      business_system TEXT DEFAULT '核心业务系统',
+      department TEXT DEFAULT '安全运营中心',
+      owner TEXT DEFAULT '',
+      asset_refs_json JSONB DEFAULT '[]'::jsonb,
+      domain_payload_json JSONB DEFAULT '{}'::jsonb,
+      linked_soar_incident_id TEXT DEFAULT '',
+      sla_due_at TIMESTAMPTZ,
+      is_overdue BOOLEAN DEFAULT FALSE,
+      verification_status TEXT NOT NULL DEFAULT 'pending',
+      discovered_at TIMESTAMPTZ DEFAULT NOW(),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_soc_work_items_source_ref
+      ON soc_work_items (source_ref_type, source_ref_id)
+      WHERE source_ref_type <> '' AND source_ref_id <> '';
+    CREATE INDEX IF NOT EXISTS idx_soc_work_items_domain_status ON soc_work_items (domain, status);
+    CREATE INDEX IF NOT EXISTS idx_soc_work_items_score ON soc_work_items (risk_score DESC, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS soc_work_item_links (
+      id TEXT PRIMARY KEY,
+      source_item_id TEXT NOT NULL,
+      target_item_id TEXT NOT NULL,
+      relation_type TEXT NOT NULL DEFAULT 'related_to',
+      note TEXT DEFAULT '',
+      actor TEXT DEFAULT 'admin',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_soc_work_item_links_src ON soc_work_item_links (source_item_id);
+    CREATE INDEX IF NOT EXISTS idx_soc_work_item_links_tgt ON soc_work_item_links (target_item_id);
+
+    CREATE TABLE IF NOT EXISTS soc_work_item_evidences (
+      id TEXT PRIMARY KEY,
+      work_item_id TEXT NOT NULL,
+      evidence_type TEXT NOT NULL DEFAULT 'verification',
+      title TEXT NOT NULL,
+      summary TEXT DEFAULT '',
+      verified_passed BOOLEAN,
+      actor TEXT DEFAULT 'admin',
+      payload_json JSONB DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_soc_work_item_evidences_item ON soc_work_item_evidences (work_item_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS orch_tasks (
+      id TEXT PRIMARY KEY,
+      task_no TEXT UNIQUE NOT NULL,
+      work_item_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      task_type TEXT NOT NULL DEFAULT 'manual_remediation',
+      department TEXT DEFAULT '安全运营中心',
+      role_code TEXT DEFAULT 'L2_RESPONDER',
+      assignee TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      priority TEXT NOT NULL DEFAULT 'high',
+      sla_due_at TIMESTAMPTZ,
+      note TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_orch_tasks_item ON orch_tasks (work_item_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orch_tasks_status ON orch_tasks (status);
+
+    -- Phase 3: Visual DAG Playbooks / Workflows & Execution Instances
+    CREATE TABLE IF NOT EXISTS orch_workflows (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'vuln_remediation',
+      description TEXT DEFAULT '',
+      applicable_domains_json JSONB DEFAULT '["risk_governance"]'::jsonb,
+      applicable_item_types_json JSONB DEFAULT '["risk_item"]'::jsonb,
+      min_severity TEXT DEFAULT 'medium',
+      version INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'published',
+      approval_policy TEXT DEFAULT 'R3单人审批 / R4双人审批',
+      verification_standard TEXT DEFAULT '复测验证通过并留存证据',
+      rollback_strategy TEXT DEFAULT '执行失败自动补偿或人工回滚',
+      nodes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      edges_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      run_count INTEGER NOT NULL DEFAULT 0,
+      success_count INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT DEFAULT 'admin',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS orch_workflow_runs (
+      id TEXT PRIMARY KEY,
+      run_no TEXT UNIQUE NOT NULL,
+      workflow_id TEXT NOT NULL,
+      workflow_name TEXT NOT NULL,
+      workflow_version INTEGER NOT NULL DEFAULT 1,
+      work_item_id TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'running',
+      trigger_mode TEXT NOT NULL DEFAULT 'manual',
+      current_node_id TEXT DEFAULT '',
+      node_logs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      context_vars_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      started_by TEXT DEFAULT 'admin',
+      started_at TIMESTAMPTZ DEFAULT NOW(),
+      finished_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_orch_wf_runs_time ON orch_workflow_runs (started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orch_wf_runs_item ON orch_workflow_runs (work_item_id);
+
+    -- Phase 3: Decoupled Organization / Role / Staff / On-Call Dispatch Model
+    CREATE TABLE IF NOT EXISTS orch_org_units (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      business_systems_json JSONB DEFAULT '[]'::jsonb,
+      lead_name TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS orch_roles (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      tier TEXT NOT NULL DEFAULT 'L2',
+      org_unit_code TEXT DEFAULT '',
+      required_skills_json JSONB DEFAULT '[]'::jsonb,
+      description TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS orch_staff (
+      id TEXT PRIMARY KEY,
+      username TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      org_unit_code TEXT DEFAULT '',
+      role_codes_json JSONB DEFAULT '[]'::jsonb,
+      skills_json JSONB DEFAULT '[]'::jsonb,
+      contact TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS orch_oncall_schedules (
+      id TEXT PRIMARY KEY,
+      role_code TEXT NOT NULL,
+      org_unit_code TEXT DEFAULT '',
+      staff_id TEXT DEFAULT '',
+      staff_name TEXT NOT NULL,
+      backup_staff_name TEXT DEFAULT '',
+      shift_label TEXT DEFAULT '全天值守 (00:00-24:00)',
+      escalation_minutes INTEGER NOT NULL DEFAULT 30,
+      active BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
   `);
 }
 

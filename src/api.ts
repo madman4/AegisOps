@@ -4485,3 +4485,462 @@ export function delegateSoarWorkOrderApi(
     body: JSON.stringify(payload),
   });
 }
+
+// =========================================================================
+// Security Orchestration Center (Unified Work Items, Tasks, Evidence)
+// =========================================================================
+export type OrchDomain = 'risk_governance' | 'security_incident' | 'rule_protection' | 'data_security';
+export type OrchItemType =
+  | 'risk_item'
+  | 'security_incident'
+  | 'detection_finding'
+  | 'protection_finding'
+  | 'data_security_finding';
+
+export interface OrchLifecycleStage {
+  key: string;
+  label: string;
+  closed?: boolean;
+}
+
+export interface OrchWorkItem {
+  id: string;
+  item_no: string;
+  title: string;
+  summary: string;
+  domain: OrchDomain;
+  item_type: OrchItemType;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  risk_score: number;
+  risk_factors_json: Record<string, any>;
+  status: string;
+  source_system: string;
+  source_ref_type: string;
+  source_ref_id: string;
+  business_system: string;
+  department: string;
+  owner: string;
+  asset_refs_json: Array<{ asset_uuid?: string; name?: string; ip?: string; port?: string }>;
+  domain_payload_json: Record<string, any>;
+  linked_soar_incident_id: string;
+  sla_due_at: string | null;
+  is_overdue: boolean;
+  verification_status: string;
+  discovered_at: string;
+  created_at: string;
+  updated_at: string;
+  open_task_count?: number;
+  evidence_count?: number;
+  link_count?: number;
+}
+
+export interface OrchWorkItemLink {
+  id: string;
+  source_item_id: string;
+  target_item_id: string;
+  relation_type: 'merged_into' | 'split_from' | 'escalated_to' | 'related_to';
+  note: string;
+  actor: string;
+  created_at: string;
+  source_item_no?: string;
+  source_title?: string;
+  target_item_no?: string;
+  target_title?: string;
+}
+
+export interface OrchWorkItemEvidence {
+  id: string;
+  work_item_id: string;
+  evidence_type: string;
+  title: string;
+  summary: string;
+  verified_passed: boolean | null;
+  actor: string;
+  payload_json: Record<string, any>;
+  created_at: string;
+}
+
+export interface OrchTask {
+  id: string;
+  task_no: string;
+  work_item_id: string;
+  title: string;
+  task_type: string;
+  department: string;
+  role_code: string;
+  assignee: string;
+  status: 'pending' | 'in_progress' | 'reviewing' | 'completed' | 'rejected';
+  priority: string;
+  sla_due_at: string | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrchOverviewResponse {
+  kpis: {
+    active_items: number;
+    high_risk_items: number;
+    pending_tasks: number;
+    overdue_items: number;
+    automation_success_rate: number | null;
+    risk_completion_rate: number;
+    pending_approvals: number;
+    total_action_runs: number;
+    running_actions: number;
+    failed_actions: number;
+  };
+  domain_counts: {
+    all: number;
+    risk_governance: number;
+    security_incident: number;
+    rule_protection: number;
+    data_security: number;
+  };
+  lifecycles: Record<OrchItemType, OrchLifecycleStage[]>;
+}
+
+export interface OrchWorkItemDetailResponse {
+  item: OrchWorkItem;
+  lifecycle: OrchLifecycleStage[];
+  links: OrchWorkItemLink[];
+  evidences: OrchWorkItemEvidence[];
+  tasks: OrchTask[];
+  soar_work_orders: Array<{
+    id: string;
+    work_order_no: string;
+    hostname: string;
+    ip_address: string;
+    business_unit: string;
+    owner: string;
+    component: string;
+    status: string;
+    note: string;
+    created_at: string;
+  }>;
+  action_runs: Array<Record<string, any>>;
+  approvals: Array<Record<string, any>>;
+  matched_playbooks: Array<{
+    id: string;
+    name: string;
+    description: string;
+    owner: string;
+    sla_hours: number;
+    enabled: boolean;
+  }>;
+}
+
+export function fetchOrchOverview(): Promise<OrchOverviewResponse> {
+  return fetchJson('/api/orch/overview');
+}
+
+export function syncOrchWorkItemsApi(): Promise<{ ok: boolean; synced: Record<string, number>; total: number }> {
+  return fetchJson('/api/orch/sync', { method: 'POST' });
+}
+
+export function fetchOrchWorkItems(params?: {
+  domain?: string;
+  item_type?: string;
+  severity?: string;
+  status?: string;
+  business_system?: string;
+  owner?: string;
+  q?: string;
+}): Promise<{ items: OrchWorkItem[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.domain && params.domain !== 'all') qs.set('domain', params.domain);
+  if (params?.item_type && params.item_type !== 'all') qs.set('item_type', params.item_type);
+  if (params?.severity && params.severity !== 'all') qs.set('severity', params.severity);
+  if (params?.status && params.status !== 'all') qs.set('status', params.status);
+  if (params?.business_system) qs.set('business_system', params.business_system);
+  if (params?.owner) qs.set('owner', params.owner);
+  if (params?.q) qs.set('q', params.q);
+  const s = qs.toString();
+  return fetchJson(`/api/orch/work-items${s ? `?${s}` : ''}`);
+}
+
+export function createOrchWorkItemApi(payload: {
+  title: string;
+  summary?: string;
+  domain: OrchDomain;
+  item_type: OrchItemType;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  business_system?: string;
+  department?: string;
+  owner?: string;
+  exposed?: boolean;
+  exploitable?: boolean;
+}): Promise<{ ok: boolean; item: OrchWorkItem }> {
+  return fetchJson('/api/orch/work-items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchOrchWorkItemDetail(id: string): Promise<OrchWorkItemDetailResponse> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(id)}`);
+}
+
+export function transitionOrchWorkItemApi(
+  id: string,
+  payload: { status: string; note?: string }
+): Promise<{ ok: boolean; item: OrchWorkItem }> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function escalateOrchWorkItemApi(
+  id: string,
+  payload: { reason?: string }
+): Promise<{ ok: boolean; origin: OrchWorkItem; incident: OrchWorkItem }> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(id)}/escalate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function mergeOrchWorkItemsApi(payload: {
+  target_id: string;
+  source_ids: string[];
+  reason?: string;
+}): Promise<{ ok: boolean; target_id: string; merged_count: number }> {
+  return fetchJson('/api/orch/work-items/merge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function splitOrchWorkItemApi(
+  id: string,
+  payload: { sub_title: string; sub_summary?: string; owner?: string }
+): Promise<{ ok: boolean; parent: OrchWorkItem; child: OrchWorkItem }> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(id)}/split`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function addOrchEvidenceApi(
+  id: string,
+  payload: { evidence_type?: string; title: string; summary?: string; verified_passed?: boolean | null }
+): Promise<{ ok: boolean; evidence: OrchWorkItemEvidence }> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(id)}/evidences`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createOrchTaskApi(
+  workItemId: string,
+  payload: { title: string; task_type?: string; department?: string; role_code?: string; assignee?: string; priority?: string; note?: string }
+): Promise<{ ok: boolean; task: OrchTask }> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(workItemId)}/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateOrchTaskApi(
+  taskId: string,
+  payload: { status?: OrchTask['status']; assignee?: string; note?: string }
+): Promise<{ ok: boolean; task: OrchTask }> {
+  return fetchJson(`/api/orch/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+// =========================================================================
+// Phase 3-6: Visual DAG Workflows, Decoupled Dispatch, R0-R4 Monitor, Metrics
+// =========================================================================
+export type WorkflowNodeCategory = 'data' | 'analysis' | 'action' | 'human' | 'control' | 'integration';
+export type ActionRiskLevel = 'R0' | 'R1' | 'R2' | 'R3' | 'R4';
+
+export interface WorkflowNode {
+  id: string;
+  category: WorkflowNodeCategory;
+  node_type: string;
+  label: string;
+  x: number;
+  y: number;
+  risk_level: ActionRiskLevel;
+  config: Record<string, any>;
+}
+
+export interface WorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+  condition_label?: string;
+}
+
+export interface OrchWorkflow {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  description: string;
+  applicable_domains_json: string[];
+  applicable_item_types_json: string[];
+  min_severity: string;
+  version: number;
+  status: 'draft' | 'published' | 'disabled';
+  approval_policy: string;
+  verification_standard: string;
+  rollback_strategy: string;
+  nodes_json: WorkflowNode[];
+  edges_json: WorkflowEdge[];
+  run_count: number;
+  success_count: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrchWorkflowRun {
+  id: string;
+  run_no: string;
+  workflow_id: string;
+  workflow_name: string;
+  workflow_version: number;
+  work_item_id: string;
+  status: 'running' | 'waiting_approval' | 'paused' | 'succeeded' | 'failed' | 'rolled_back';
+  trigger_mode: string;
+  current_node_id: string;
+  node_logs_json: Array<{
+    node_id: string;
+    label: string;
+    category: string;
+    risk_level: string;
+    status: string;
+    approval_id?: string;
+    action_run_id?: string;
+    started_at: string;
+    duration_ms: number;
+    output: string;
+  }>;
+  started_by: string;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface DispatchDirectoryResponse {
+  org_units: Array<{ id: string; code: string; name: string; business_systems_json: string[]; lead_name: string; description: string }>;
+  roles: Array<{ id: string; code: string; name: string; tier: string; org_unit_code: string; required_skills_json: string[]; description: string }>;
+  staff: Array<{ id: string; username: string; display_name: string; org_unit_code: string; role_codes_json: string[]; skills_json: string[]; contact: string; status: string }>;
+  schedules: Array<{ id: string; role_code: string; org_unit_code: string; staff_name: string; backup_staff_name: string; shift_label: string; escalation_minutes: number; active: boolean }>;
+}
+
+export interface AutomationMonitorResponse {
+  summary: {
+    running_workflows: number;
+    waiting_approvals: number;
+    succeeded_actions: number;
+    failed_actions: number;
+    active_connectors: number;
+    real_connectors: number;
+  };
+  workflow_runs: OrchWorkflowRun[];
+  action_runs: Array<Record<string, any>>;
+  approvals: Array<Record<string, any>>;
+  connectors: Array<Record<string, any>>;
+  action_catalog: Array<{
+    code: string;
+    name: string;
+    category: string;
+    risk_level: ActionRiskLevel;
+    connector_type: string;
+    idempotent: boolean;
+    rollbackable: boolean;
+    params_schema: string[];
+  }>;
+  risk_matrix: Record<ActionRiskLevel, { level: ActionRiskLevel; label: string; approval: string; description: string }>;
+}
+
+export interface UnifiedOrchMetricsResponse {
+  window: string;
+  domains: Record<
+    string,
+    {
+      title: string;
+      source: string;
+      metrics: Array<{ label: string; value: string | number; unit: string }>;
+    }
+  >;
+}
+
+export function fetchOrchWorkflows(): Promise<{
+  items: OrchWorkflow[];
+  action_catalog: AutomationMonitorResponse['action_catalog'];
+  risk_matrix: AutomationMonitorResponse['risk_matrix'];
+}> {
+  return fetchJson('/api/orch/workflows');
+}
+
+export function saveOrchWorkflowApi(payload: Partial<OrchWorkflow> & { bump_version?: boolean }): Promise<{ ok: boolean; workflow: OrchWorkflow }> {
+  return fetchJson('/api/orch/workflows', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function executeOrchWorkflowApi(
+  workflowId: string,
+  payload: { work_item_id?: string; trigger_mode?: 'manual' | 'auto' | 'test_dry_run' }
+): Promise<{ ok: boolean; run: OrchWorkflowRun }> {
+  return fetchJson(`/api/orch/workflows/${encodeURIComponent(workflowId)}/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resumeOrchWorkflowRunApi(runId: string): Promise<{ ok: boolean; run: OrchWorkflowRun }> {
+  return fetchJson(`/api/orch/workflow-runs/${encodeURIComponent(runId)}/resume`, {
+    method: 'POST',
+  });
+}
+
+export function fetchDispatchDirectory(): Promise<DispatchDirectoryResponse> {
+  return fetchJson('/api/orch/dispatch/directory');
+}
+
+export function resolveAutoDispatchApi(payload: {
+  business_system?: string;
+  domain?: string;
+  role_code?: string;
+  severity?: string;
+}): Promise<{
+  business_system: string;
+  org_unit: { code: string; name: string; lead: string } | null;
+  role: { code: string; name: string; tier: string } | null;
+  assignee: string;
+  backup_assignee: string;
+  escalation_minutes: number;
+  route_trace: string[];
+}> {
+  return fetchJson('/api/orch/dispatch/resolve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAutomationMonitor(): Promise<AutomationMonitorResponse> {
+  return fetchJson('/api/orch/automation/monitor');
+}
+
+export function fetchUnifiedOrchMetrics(): Promise<UnifiedOrchMetricsResponse> {
+  return fetchJson('/api/orch/metrics');
+}

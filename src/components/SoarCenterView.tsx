@@ -83,8 +83,20 @@ import type { AuthUser } from '../types';
 import { SoarPlaybookManager, SoarResponderManager } from './SoarPlaybookManager';
 import { SoarWorkOrdersView } from './SoarWorkOrdersView';
 import { SecDeptTicketModal } from './SecDeptTicketModal';
+import { OrchestrationWorkbench } from './OrchestrationWorkbench';
+import { WorkflowDesignerView } from './WorkflowDesignerView';
+import { DispatchScheduleView } from './DispatchScheduleView';
+import { AutomationMonitorView } from './AutomationMonitorView';
+import { OrchestrationMetricsView } from './OrchestrationMetricsView';
 
-export type SoarSection = 'command' | 'work_orders' | 'playbooks' | 'responders';
+export type SoarSection =
+  | 'workbench'
+  | 'command'
+  | 'work_orders'
+  | 'playbooks'
+  | 'automation'
+  | 'responders'
+  | 'metrics';
 
 interface SoarCenterViewProps {
   currentUser: AuthUser | null;
@@ -1150,7 +1162,8 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top 5 SOAR KPI Cards */}
+      {/* Top 5 SOAR KPI Cards (shown for classic SOAR views; workbench renders its own 6 unified KPIs) */}
+      {activeSection !== 'workbench' && (
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
         <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs">
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
@@ -1209,16 +1222,20 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
           </div>
         </div>
       </div>
+      )}
 
-      {/* In-Page SOAR Navigation Tabs + Quick Actions */}
+      {/* In-Page Orchestration Center Navigation Tabs + Quick Actions */}
       <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ['command', `安全事件作战室 (${incidents.length})`],
-              ['work_orders', `工单与历史归档 (${overview?.total_work_orders ?? 0})`],
-              ['playbooks', `应急流程编排 (${playbooks.length})`],
-              ['responders', `人员与值班 (${responders.length})`],
+              ['workbench', '统一运营工作台'],
+              ['playbooks', '预案与可视化编排'],
+              ['automation', '自动化执行监控'],
+              ['responders', '任务与人员调度'],
+              ['metrics', '运营度量与AI复盘'],
+              ['command', `应急作战室 (${incidents.length})`],
+              ['work_orders', `工单归档 (${overview?.total_work_orders ?? 0})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -1227,7 +1244,7 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
               onClick={() => onChangeSection(key)}
               className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
                 activeSection === key
-                  ? 'bg-indigo-600 text-white shadow-2xs'
+                  ? 'bg-blue-700 text-white shadow-2xs'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
               }`}
             >
@@ -1268,7 +1285,16 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
         </div>
       )}
 
-      {activeSection === 'command' ? (
+      {activeSection === 'workbench' ? (
+        <OrchestrationWorkbench
+          onOpenSecDeptTicket={() => setSecTicketOpen(true)}
+          onJumpToSoarIncident={(incId) => {
+            setSelectedId(incId);
+            onChangeSection('command');
+          }}
+          onSwitchToLegacyWarRoom={() => onChangeSection('command')}
+        />
+      ) : activeSection === 'command' ? (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
           {/* Left: Incident List */}
           <div className="xl:col-span-4 bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden flex flex-col">
@@ -2472,19 +2498,43 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
           onNotify={(msg) => setToast(msg)}
         />
       ) : activeSection === 'playbooks' ? (
-        <SoarPlaybookManager
-          playbooks={playbooks}
-          responders={responders}
-          initialMode={playbookMode}
-          onReload={loadPlaybooksAndResponders}
-          onNotify={setToast}
-        />
+        <div className="space-y-4">
+          <WorkflowDesignerView />
+          <details className="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
+            <summary className="text-xs font-semibold text-slate-700 cursor-pointer">
+              经典 SOAR 线性剧本与外部 ITSM 工单连接器配置（向下兼容）
+            </summary>
+            <div className="mt-3">
+              <SoarPlaybookManager
+                playbooks={playbooks}
+                responders={responders}
+                initialMode={playbookMode}
+                onReload={loadPlaybooksAndResponders}
+                onNotify={setToast}
+              />
+            </div>
+          </details>
+        </div>
+      ) : activeSection === 'automation' ? (
+        <AutomationMonitorView />
+      ) : activeSection === 'metrics' ? (
+        <OrchestrationMetricsView />
       ) : (
-        <SoarResponderManager
-          responders={responders}
-          onReload={loadPlaybooksAndResponders}
-          onNotify={setToast}
-        />
+        <div className="space-y-4">
+          <DispatchScheduleView />
+          <details className="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
+            <summary className="text-xs font-semibold text-slate-700 cursor-pointer">
+              经典 SOAR 值班联系人管理（向下兼容）
+            </summary>
+            <div className="mt-3">
+              <SoarResponderManager
+                responders={responders}
+                onReload={loadPlaybooksAndResponders}
+                onNotify={setToast}
+              />
+            </div>
+          </details>
+        </div>
       )}
 
       {/* Launch Emergency Incident Modal (Dual-Mode: CVE Vulnerability + SOC Security Incident) */}

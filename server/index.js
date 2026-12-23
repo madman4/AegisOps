@@ -6,6 +6,30 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { initSchema, pool, waitForDatabase } from './db.js';
 import { getCommandCenterV2Data } from './services/commandCenterV2.js';
+import {
+  addWorkItemEvidence,
+  createOrchTask,
+  createWorkItem,
+  escalateWorkItemToIncident,
+  getOrchestrationOverview,
+  getWorkItemDetail,
+  listWorkItems,
+  mergeWorkItems,
+  splitWorkItem,
+  syncWorkItemsFromDomains,
+  transitionWorkItemStatus,
+  updateOrchTask,
+} from './services/orchestrationEngine.js';
+import {
+  executeWorkflowRun,
+  getAutomationMonitorData,
+  getDispatchDirectory,
+  getUnifiedOrchMetrics,
+  listWorkflows,
+  resolveAutoDispatch,
+  resumeWorkflowRun,
+  saveWorkflow,
+} from './services/workflowDispatchEngine.js';
 import { ensureDefaultSyncSources, triggerSync } from './sync/runSync.js';
 import {
   dispatchToChannel,
@@ -4267,6 +4291,195 @@ app.post('/api/soar/work-orders/:id/delegate', requireAdminAuth, async (req, res
       [newOwner, nextNote, req.params.id]
     );
     res.json({ ok: true, work_order: rows[0], message: `已将工单转派给 ${newOwner}` });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// Security Orchestration Center (Unified Work Items, Tasks, Evidence)
+// =========================================================================
+app.get('/api/orch/overview', async (_req, res, next) => {
+  try {
+    res.json(await getOrchestrationOverview(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/sync', requireAdminAuth, async (_req, res, next) => {
+  try {
+    res.json({ ok: true, ...(await syncWorkItemsFromDomains(pool)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/orch/work-items', async (req, res, next) => {
+  try {
+    res.json(
+      await listWorkItems(pool, {
+        domain: req.query.domain,
+        item_type: req.query.item_type,
+        severity: req.query.severity,
+        status: req.query.status,
+        business_system: req.query.business_system,
+        owner: req.query.owner,
+        q: req.query.q,
+        limit: req.query.limit,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items', requireAdminAuth, async (req, res, next) => {
+  try {
+    if (!req.body?.title) return res.status(400).json({ error: '事项标题不能为空' });
+    const item = await createWorkItem(pool, req.body, req.authUser?.username || 'admin');
+    res.status(201).json({ ok: true, item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/orch/work-items/:id', async (req, res, next) => {
+  try {
+    const data = await getWorkItemDetail(pool, req.params.id);
+    if (!data) return res.status(404).json({ error: '未找到指定安全运营事项' });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/orch/work-items/:id/status', requireAdminAuth, async (req, res, next) => {
+  try {
+    const item = await transitionWorkItemStatus(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    res.json({ ok: true, item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items/:id/escalate', requireAdminAuth, async (req, res, next) => {
+  try {
+    const result = await escalateWorkItemToIncident(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items/merge', requireAdminAuth, async (req, res, next) => {
+  try {
+    const result = await mergeWorkItems(pool, req.body || {}, req.authUser?.username || 'admin');
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items/:id/split', requireAdminAuth, async (req, res, next) => {
+  try {
+    const result = await splitWorkItem(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items/:id/evidences', requireAdminAuth, async (req, res, next) => {
+  try {
+    const evidence = await addWorkItemEvidence(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    res.status(201).json({ ok: true, evidence });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/work-items/:id/tasks', requireAdminAuth, async (req, res, next) => {
+  try {
+    const task = await createOrchTask(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    res.status(201).json({ ok: true, task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/orch/tasks/:taskId', requireAdminAuth, async (req, res, next) => {
+  try {
+    const task = await updateOrchTask(pool, req.params.taskId, req.body || {}, req.authUser?.username || 'admin');
+    res.json({ ok: true, task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Phase 3-6: Visual DAG Workflows, Decoupled Dispatch, R0-R4 Monitor, Unified Metrics
+app.get('/api/orch/workflows', async (_req, res, next) => {
+  try {
+    res.json(await listWorkflows(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/workflows', requireAdminAuth, async (req, res, next) => {
+  try {
+    const workflow = await saveWorkflow(pool, req.body || {}, req.authUser?.username || 'admin');
+    res.json({ ok: true, workflow });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/workflows/:id/execute', requireAdminAuth, async (req, res, next) => {
+  try {
+    const run = await executeWorkflowRun(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    res.status(201).json({ ok: true, run });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/workflow-runs/:runId/resume', requireAdminAuth, async (req, res, next) => {
+  try {
+    const run = await resumeWorkflowRun(pool, req.params.runId, req.authUser?.username || 'admin');
+    res.json({ ok: true, run });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/orch/dispatch/directory', async (_req, res, next) => {
+  try {
+    res.json(await getDispatchDirectory(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/orch/dispatch/resolve', async (req, res, next) => {
+  try {
+    res.json(await resolveAutoDispatch(pool, req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/orch/automation/monitor', async (_req, res, next) => {
+  try {
+    res.json(await getAutomationMonitorData(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/orch/metrics', async (_req, res, next) => {
+  try {
+    res.json(await getUnifiedOrchMetrics(pool));
   } catch (err) {
     next(err);
   }
