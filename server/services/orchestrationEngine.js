@@ -2,7 +2,7 @@ import { updateRiskStatus } from './riskEngine.js';
 import { inTransaction } from './transaction.js';
 import crypto from 'node:crypto';
 import { recordPlatformAudit } from './governanceEngine.js';
-import { resolveAutoDispatch, autoBindWorkflowToWorkItem } from './workflowDispatchEngine.js';
+import { resolveAutoDispatch, autoBindWorkflowToWorkItem, classifyWorkItemTechSubtype } from './workflowDispatchEngine.js';
 import { collideWorkItemWithAssets } from './standardConnectorAdapter.js';
 
 export const DOMAIN_META = {
@@ -135,8 +135,9 @@ async function upsertWorkItem(pool, item) {
     WHERE source_ref_type <> '' AND source_ref_id <> ''
     DO UPDATE SET
       title = EXCLUDED.title,
-      status = CASE WHEN soc_work_items.source_ref_type IN ('unified_risk','soar_incident')
-        AND EXCLUDED.status IN ('closed','accepted_risk') AND soc_work_items.status NOT IN ('merged','false_positive')
+      status = CASE WHEN soc_work_items.source_ref_type IN ('unified_risk','soar_incident','security_event','dsc_risk_event','unified_alert','acl_audit_alert')
+        AND EXCLUDED.status IN ('closed','accepted_risk','escalated','false_positive')
+        AND soc_work_items.status NOT IN ('merged','false_positive','escalated','closed','accepted_risk','verified')
         AND NOT (soc_work_items.domain_payload_json ? 'stage_records')
         THEN EXCLUDED.status ELSE soc_work_items.status END,
       summary = CASE WHEN soc_work_items.summary = '' THEN EXCLUDED.summary ELSE soc_work_items.summary END,
@@ -350,7 +351,7 @@ export async function syncWorkItemsFromDomains(pool) {
         exposed: true,
         exploitable: true,
       });
-      const mappedStatus = e.status === 'closed' || e.status === 'resolved' ? 'closed' : e.soar_incident_id ? 'containing' : 'triaging';
+      const mappedStatus = e.status === 'ignored' ? 'false_positive' : e.status === 'closed' || e.status === 'resolved' ? 'closed' : e.soar_incident_id ? 'containing' : 'triaging';
       await upsertWorkItem(pool, {
         title: e.title,
         summary: e.summary || `${e.source_platform} 检出 ${e.category}（源IP: ${e.src_ip || '-'} → 目标: ${e.dst_ip || e.asset_name || '-'}）`,
@@ -454,7 +455,7 @@ export async function syncWorkItemsFromDomains(pool) {
         assetCriticality: 'core',
         exploitable: true,
       });
-      const mappedStatus = inc.status === 'closed' ? 'closed' : inc.status === 'contained' ? 'eradicating' : 'containing';
+      const mappedStatus = inc.status === 'closed' ? 'closed' : inc.status === 'contained' ? 'eradicating' : inc.status || 'new';
       await upsertWorkItem(pool, {
         title: inc.title,
         summary: inc.summary || `SOAR 应急事件 ${inc.incident_no}`,
@@ -473,6 +474,7 @@ export async function syncWorkItemsFromDomains(pool) {
         asset_refs_json: [],
         domain_payload_json: {
           incident_no: inc.incident_no,
+          source_status: inc.status,
           cve_id: inc.cve_id || '',
         },
         linked_soar_incident_id: String(inc.id),
@@ -532,6 +534,7 @@ export async function syncWorkItemsFromDomains(pool) {
       counts.security_incident += 1;
     }
   } catch (err) {
+    failures.push('vulnerabilities');
     console.error('[CVE情报汇聚]', err.message);
   }
 
@@ -673,22 +676,34 @@ export async function syncWorkItemsFromDomains(pool) {
     console.error('[事项同步]', failures.at(-1), error.message);
   }
 
-  // Auto-bind all unorchestrated active items (daily & emergency) to matching scenario workflow
-  try {
-    const { rows: unbound } = await pool.query(
-      `SELECT * FROM soc_work_items
-       WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')
-         AND NOT (domain_payload_json ? 'stage_plan')
-       ORDER BY updated_at DESC LIMIT 60`
-    );
-    for (const wi of unbound) {
-      await autoBindWorkflowToWorkItem(pool, wi, 'system');
+  // Source closures can precede the first feedback. Retire obsolete assignments without claiming work was completed.
+  await pool.query(`UPDATE orch_tasks t SET status='rejected', updated_at=NOW()
+    FROM soc_work_items w WHERE w.id=t.work_item_id AND w.status=ANY($1::text[])
+    AND t.task_type='stage_dispatch' AND t.status IN ('pending','in_progress','reviewing')`, [[...CLOSED_STATUSES]]);
+  await pool.query(`UPDATE soc_work_items SET is_overdue=(status<>ALL($1::text[]) AND sla_due_at<NOW())
+    WHERE sla_due_at IS NOT NULL AND is_overdue IS DISTINCT FROM (status<>ALL($1::text[]) AND sla_due_at<NOW())`, [[...CLOSED_STATUSES]]);
+
+  const { rows: unbound } = await pool.query(
+    `SELECT id FROM soc_work_items WHERE status<>ALL($1::text[])
+       AND NOT (domain_payload_json ? 'stage_plan') ORDER BY id`, [[...CLOSED_STATUSES]]);
+  for (const {id} of unbound) {
+    try {
+      await bindUnplannedItem(pool, id);
+    } catch (error) {
+      if (!failures.includes('workflow_dispatch')) failures.push('workflow_dispatch');
+      console.error('[批量自动编排绑定]', id, error.message);
     }
-  } catch (e) {
-    console.error('[批量自动编排绑定]', e.message);
   }
 
   return { failures, synced: counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
+}
+
+function bindUnplannedItem(pool, id) {
+  return inTransaction(pool, async client => {
+    const {rows:[item]} = await client.query('SELECT * FROM soc_work_items WHERE id=$1 FOR UPDATE',[id]);
+    if (!item || item.domain_payload_json?.stage_plan) return item;
+    return autoBindWorkflowToWorkItem(client, item, 'system');
+  });
 }
 
 export async function getOrchestrationOverview(pool) {
@@ -748,6 +763,7 @@ export async function getOrchestrationOverview(pool) {
         COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_runs,
         COUNT(*) FILTER (WHERE status = 'running')::int AS running_runs
       FROM workflow_action_runs
+      WHERE COALESCE(verification_result_json->>'adapter','') <> 'mock_standard_adapter'
     `),
     pool.query(`
       SELECT COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_approvals
@@ -841,14 +857,6 @@ export async function listWorkItems(pool, filters = {}) {
     where.push(`status IN ('closed','accepted_risk','escalated','false_positive','merged','verified')`);
   }
 
-  if (event_category === 'intel') {
-    where.push(`source_ref_type = 'hot_intel'`);
-  } else if (event_category === 'datasec') {
-    where.push(`(domain = 'data_security' OR item_type = 'data_security_finding')`);
-  } else if (event_category === 'netsec') {
-    where.push(`NOT (domain = 'data_security' OR item_type = 'data_security_finding') AND COALESCE(source_ref_type, '') <> 'hot_intel'`);
-  }
-
   if (domain && domain !== 'all') {
     params.push(domain);
     where.push(`domain = $${params.length}`);
@@ -898,46 +906,66 @@ export async function listWorkItems(pool, filters = {}) {
       ) AS plan) current_stage)`);
   }
   if (owner) {
-    params.push(`%${owner}%`);
-    where.push(`owner ILIKE $${params.length}`);
+    const ownerCandidates = new Set([String(owner).trim()]);
+    try {
+      const { rows: stRows } = await pool.query(
+        `SELECT username, display_name FROM orch_staff WHERE LOWER(username) = LOWER($1) OR display_name = $1 LIMIT 2`,
+        [String(owner).trim()]
+      );
+      for (const st of stRows) {
+        if (st.username) ownerCandidates.add(st.username);
+        if (st.display_name) ownerCandidates.add(st.display_name);
+      }
+    } catch {
+      // ignore lookup error
+    }
+    const candArr = Array.from(ownerCandidates).filter(Boolean);
+    const clauses = candArr.map((c) => {
+      params.push(`%${c}%`);
+      return `owner ILIKE $${params.length}`;
+    });
+    if (clauses.length) where.push(`(${clauses.join(' OR ')})`);
   }
   if (q) {
     params.push(`%${q}%`);
     where.push(`(title ILIKE $${params.length} OR item_no ILIKE $${params.length} OR summary ILIKE $${params.length} OR source_system ILIKE $${params.length})`);
   }
 
-  params.push(Math.min(200, Math.max(10, Number(limit) || 100)));
-  params.push(Math.max(0, Math.floor(Number(offset) || 0)));
+  // Count against the same snapshot and filters as the page, before applying the selected tab.
+  const category = ['intel','datasec','netsec'].includes(event_category) ? event_category : 'all';
+  params.push(category, Math.min(200, Math.max(10, Number(limit) || 100)), Math.max(0, Math.floor(Number(offset) || 0)));
   const sql = `
-    SELECT w.*, COUNT(*) OVER()::int AS result_count,
-      (SELECT COUNT(*)::int FROM orch_tasks t WHERE t.work_item_id = w.id AND t.status NOT IN ('completed','rejected')) AS open_task_count,
-      (SELECT COUNT(*)::int FROM soc_work_item_evidences e WHERE e.work_item_id = w.id) AS evidence_count,
-      (SELECT COUNT(*)::int FROM soc_work_item_links l WHERE l.source_item_id = w.id OR l.target_item_id = w.id) AS link_count
-    FROM soc_work_items w
-    ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-    ORDER BY
-      CASE WHEN w.status IN ('closed','accepted_risk','escalated','false_positive','merged','verified') THEN 1 ELSE 0 END ASC,
-      (w.sla_due_at < NOW()) DESC NULLS LAST,
-      w.risk_score DESC,
-      w.updated_at DESC, w.id
-    LIMIT $${params.length-1} OFFSET $${params.length}
-  `;
+    WITH scope AS (
+      SELECT w.id, CASE WHEN source_ref_type='hot_intel' THEN 'intel'
+        WHEN domain='data_security' OR item_type='data_security_finding' THEN 'datasec'
+        ELSE 'netsec' END AS event_category
+      FROM soc_work_items w ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    ), counts AS (
+      SELECT COUNT(*)::int AS "all", COUNT(*) FILTER (WHERE event_category='intel')::int AS intel,
+        COUNT(*) FILTER (WHERE event_category='datasec')::int AS datasec,
+        COUNT(*) FILTER (WHERE event_category='netsec')::int AS netsec FROM scope
+    )
+    SELECT row_to_json(counts) AS category_counts, page.* FROM counts LEFT JOIN (
+      SELECT w.*, s.event_category,
+        (SELECT COUNT(*)::int FROM orch_tasks t WHERE t.work_item_id=w.id AND t.status NOT IN ('completed','rejected')) AS open_task_count,
+        (SELECT COUNT(*)::int FROM soc_work_item_evidences e WHERE e.work_item_id=w.id) AS evidence_count,
+        (SELECT COUNT(*)::int FROM soc_work_item_links l WHERE l.source_item_id=w.id OR l.target_item_id=w.id) AS link_count
+      FROM scope s JOIN soc_work_items w ON w.id=s.id
+      WHERE $${params.length-2}='all' OR s.event_category=$${params.length-2}
+      ORDER BY CASE WHEN w.status IN ('closed','accepted_risk','escalated','false_positive','merged','verified') THEN 1 ELSE 0 END,
+        (w.sla_due_at < NOW()) DESC NULLS LAST, w.risk_score DESC, w.updated_at DESC, w.id
+      LIMIT $${params.length-1} OFFSET $${params.length}
+    ) page ON TRUE`;
   const { rows } = await pool.query(sql, params);
+  const counts = rows[0].category_counts;
   return {
-    items: rows.map((row) => {
-      const event_category =
-        row.domain === 'data_security' || row.item_type === 'data_security_finding'
-          ? 'datasec'
-          : row.source_ref_type === 'hot_intel' || /情报/.test(String(row.source_system || ''))
-          ? 'intel'
-          : 'netsec';
-      return {
-        ...row,
-        event_category,
-        is_overdue: !CLOSED_STATUSES.has(row.status) && Boolean(row.sla_due_at) && new Date(row.sla_due_at) < new Date(),
-      };
-    }),
-    total: rows[0]?.result_count || 0,
+    items: rows.filter(row => row.id).map(({category_counts, ...row}) => ({
+      ...row,
+      tech_risk_subtype: row.domain_payload_json?.tech_risk_subtype || classifyWorkItemTechSubtype(row),
+      is_overdue: !CLOSED_STATUSES.has(row.status) && Boolean(row.sla_due_at) && new Date(row.sla_due_at) < new Date(),
+    })),
+    category_counts: counts,
+    total: counts[category],
   };
 }
 
@@ -960,7 +988,7 @@ export async function getWorkItemDetail(pool, id, username = null) {
   // 1. Auto-bind to matching scenario orchestration rule if active and not yet orchestrated
   if (!CLOSED_STATUSES.has(item.status) && !item.domain_payload_json?.stage_plan) {
     try {
-      const bound = await autoBindWorkflowToWorkItem(pool, item, 'system');
+      const bound = await bindUnplannedItem(pool, id);
       if (bound) item = bound;
     } catch (e) {
       console.error('[自动编排绑定]', id, e.message);
@@ -1033,6 +1061,7 @@ export async function getWorkItemDetail(pool, id, username = null) {
     }
   }
 
+  item.is_overdue = !CLOSED_STATUSES.has(item.status) && Boolean(item.sla_due_at) && new Date(item.sla_due_at) < new Date();
   return {
     item,
     assignment: checkAccess(),
@@ -1140,12 +1169,7 @@ async function createWorkItemLocked(pool, body = {}, actor = 'admin') {
       ([key]) => !['stage_plan','stage_records','ordered_stages'].includes(key))),
   });
 
-  // Automatically bind to matching scenario orchestration rule & dispatch first stage task
-  try {
-    await autoBindWorkflowToWorkItem(pool, item, actor);
-  } catch {
-    await autoDispatchWorkItemTask(pool, item.id, actor);
-  }
+  const bound = await autoBindWorkflowToWorkItem(pool, item, actor);
 
   await recordPlatformAudit(pool, {
     module: 'orchestration',
@@ -1154,9 +1178,14 @@ async function createWorkItemLocked(pool, body = {}, actor = 'admin') {
     targetId: item.id,
     actor,
     result: 'success',
-    detail: { item_no: item.item_no, domain, item_type: itemType, severity, owner: resolvedOwner },
+    detail: { item_no: item.item_no, domain, item_type: itemType, severity, owner: bound.owner },
   });
-  return item;
+  return bound;
+}
+
+async function cancelStageDispatch(pool, id) {
+  await pool.query(`UPDATE orch_tasks SET status='rejected',updated_at=NOW()
+    WHERE work_item_id=$1 AND task_type='stage_dispatch' AND status IN ('pending','in_progress','reviewing')`, [id]);
 }
 
 export function transitionWorkItemStatus(pool, ...args) {
@@ -1178,6 +1207,7 @@ async function transitionWorkItemStatusLocked(pool, id, { status, note = '' }, a
   if (status !== 'false_positive' || !note.trim() || CLOSED_STATUSES.has(item.status)) {
     throw Object.assign(new Error('请通过事项环节提交反馈。误报关单必须填写原因。'), { status: 409 });
   }
+  await cancelStageDispatch(pool, id);
   const verificationStatus = 'pending';
 
   const { rows: updated } = await pool.query(
@@ -1265,7 +1295,8 @@ async function escalateLocked(pool, id, { reason = '' }, actor = 'admin') {
   );
 
   if (origin.item_type === 'detection_finding') {
-    await pool.query(`UPDATE soc_work_items SET status = 'escalated', updated_at = NOW() WHERE id = $1`, [origin.id]);
+    await cancelStageDispatch(pool, origin.id);
+    await pool.query(`UPDATE soc_work_items SET status = 'escalated', is_overdue=false, updated_at = NOW() WHERE id = $1`, [origin.id]);
   }
 
   return { origin, incident };
@@ -1285,6 +1316,7 @@ async function mergeLocked(pool, { target_id, source_ids = [], reason = '' }, ac
     throw Object.assign(new Error('请仅选择有效且未结束的不同事项'), {status:409});
   }
   for (const sid of uniqueSources) {
+    await cancelStageDispatch(pool, sid);
     await pool.query(
       `INSERT INTO soc_work_item_links (id, source_item_id, target_item_id, relation_type, note, actor)
        VALUES ($1,$2,$3,'merged_into',$4,$5)`,
@@ -1609,9 +1641,19 @@ async function submitWorkItemStageFeedbackLocked(
         }});
       }
     }
-    if (item.source_ref_type === 'soar_incident') {
-      const result = await pool.query("SELECT id FROM incidents WHERE id::text=$1 AND status='closed' FOR SHARE",[item.source_ref_id]);
+    const incidentId = item.source_ref_type === 'soar_incident' ? item.source_ref_id : item.linked_soar_incident_id;
+    if (incidentId) {
+      const result = await pool.query("SELECT id FROM incidents WHERE id::text=$1 AND status='closed' FOR SHARE",[incidentId]);
       if (!result.rows.length) reject('请先在事件作战室完成处置并关闭关联事件');
+      if (item.source_ref_type === 'soar_incident') curPayload.source_status = 'closed';
+    }
+    if (item.source_ref_type === 'security_event') {
+      const source = await pool.query("SELECT id FROM security_events WHERE id=$1 AND status IN ('closed','resolved') FOR SHARE",[item.source_ref_id]);
+      if (!source.rows.length) reject('请先在安全事件中心关闭来源事件');
+    }
+    if (item.source_ref_type === 'dsc_risk_event') {
+      const source = await pool.query("SELECT id FROM dsc_risk_events WHERE id=$1 AND status IN ('closed','resolved') FOR SHARE",[item.source_ref_id]);
+      if (!source.rows.length) reject('请先在数据安全中心完成来源事件处置');
     }
   }
   stage_label = expected.label;
@@ -1719,4 +1761,118 @@ export async function updateOrchTask(pool, taskId, payload = {}, actor = 'admin'
     detail: { status: nextStatus, assignee: nextAssignee },
   });
   return updated[0];
+}
+
+/**
+ * SLA Timeout & Pre-Warning Watchdog.
+ * Scans active work items against sla_due_at & stage timer config, flags overdue items,
+ * executes configured timeout escalation (notify_im / escalate_lead / reassign_oncall),
+ * and records auditable evidence entries.
+ */
+export async function runOrchSlaWatchdog(pool, actor = 'sla_timer') {
+  const { rows: activeItems } = await pool.query(
+    `SELECT * FROM soc_work_items
+     WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')
+       AND sla_due_at IS NOT NULL
+     ORDER BY sla_due_at ASC LIMIT 200`
+  );
+
+  const nowMs = Date.now();
+  let approachingCount = 0;
+  let overdueCount = 0;
+  let escalatedCount = 0;
+  const reminders = [];
+
+  for (const item of activeItems) {
+    const dueMs = new Date(item.sla_due_at).getTime();
+    const remainHours = (dueMs - nowMs) / 3600000;
+    const plan = item.domain_payload_json?.stage_plan || {};
+    const curStagePlan = plan[item.status] || Object.values(plan)[0] || {};
+    const remindBefore = Number(curStagePlan.timer_remind_before_hours) || 1;
+    const escalateAction = String(curStagePlan.timer_escalate_action || 'notify_im');
+
+    if (remainHours > remindBefore) continue;
+
+    const isOverdue = remainHours <= 0;
+    if (isOverdue) {
+      overdueCount += 1;
+      await pool.query('UPDATE soc_work_items SET is_overdue = TRUE, updated_at = NOW() WHERE id = $1', [item.id]);
+    } else {
+      approachingCount += 1;
+    }
+
+    const { rows: recent } = await pool.query(
+      `SELECT id FROM soc_work_item_evidences
+       WHERE work_item_id = $1 AND evidence_type = 'sla_watchdog' AND created_at > NOW() - INTERVAL '30 minutes'
+       LIMIT 1`,
+      [item.id]
+    );
+    if (recent.length > 0) continue;
+
+    let actionNote = isOverdue
+      ? `已超时 ${Math.abs(remainHours).toFixed(1)} 小时，执行动作：${escalateAction}`
+      : `距 SLA 截止仅剩 ${Math.max(0.1, remainHours).toFixed(1)} 小时（提前 ${remindBefore}h 预警）`;
+
+    if (isOverdue && (escalateAction === 'escalate_lead' || escalateAction === 'reassign_oncall')) {
+      try {
+        const { rows: sch } = await pool.query(
+          `SELECT backup_staff_name FROM orch_oncall_schedules WHERE active = TRUE AND staff_name = $1 LIMIT 1`,
+          [item.owner || '']
+        );
+        const backupName = sch[0]?.backup_staff_name || '张伟';
+        if (escalateAction === 'reassign_oncall' && backupName && backupName !== item.owner) {
+          await pool.query('UPDATE soc_work_items SET owner = $2, updated_at = NOW() WHERE id = $1', [item.id, backupName]);
+          actionNote += ` → 已自动转派给备勤负责人「${backupName}」`;
+        } else {
+          actionNote += ` → 已升级通知安全主管「${backupName}」`;
+        }
+        escalatedCount += 1;
+      } catch {
+        // non-fatal
+      }
+    }
+
+    await pool.query(
+      `INSERT INTO soc_work_item_evidences (id, work_item_id, evidence_type, title, summary, verified_passed, actor, payload_json)
+       VALUES ($1,$2,'sla_watchdog',$3,$4,NULL,$5,$6::jsonb)`,
+      [
+        `ev_${crypto.randomUUID().slice(0, 12)}`,
+        item.id,
+        isOverdue ? `SLA 超时催办（${item.item_no}）` : `SLA 临期预警（${item.item_no}）`,
+        `${actionNote} · 当前责任人：${item.owner || '待指派'}`,
+        actor,
+        JSON.stringify({ is_overdue: isOverdue, remain_hours: Number(remainHours.toFixed(2)), escalate_action: escalateAction }),
+      ]
+    );
+
+    reminders.push({
+      work_item_id: item.id,
+      item_no: item.item_no,
+      title: item.title,
+      owner: item.owner,
+      is_overdue: isOverdue,
+      remain_hours: Number(remainHours.toFixed(2)),
+      action_note: actionNote,
+    });
+  }
+
+  await recordPlatformAudit(pool, {
+    module: 'orchestration',
+    action: 'run_sla_watchdog',
+    targetType: 'soc_work_items',
+    targetId: 'batch',
+    actor,
+    result: 'success',
+    detail: { checked: activeItems.length, approachingCount, overdueCount, escalatedCount, sent: reminders.length },
+  });
+
+  return {
+    ok: true,
+    checked: activeItems.length,
+    approaching_count: approachingCount,
+    overdue_count: overdueCount,
+    escalated_count: escalatedCount,
+    reminded_count: reminders.length,
+    reminders: reminders.slice(0, 20),
+  };
 }

@@ -4533,6 +4533,7 @@ export interface OrchWorkItem {
   evidence_count?: number;
   link_count?: number;
   event_category?: 'intel' | 'netsec' | 'datasec';
+  tech_risk_subtype?: string;
 }
 
 export interface OrchWorkItemLink {
@@ -4663,7 +4664,7 @@ export function fetchOrchWorkItems(params?: {
   business_system?: string;
   owner?: string;
   q?: string;
-}): Promise<{ items: OrchWorkItem[]; total: number; unlinked?: boolean }> {
+}): Promise<{ items: OrchWorkItem[]; total: number; unlinked?: boolean; category_counts?: OrchOverviewResponse['event_category_counts'] }> {
   const qs = new URLSearchParams();
   if (params?.mine) qs.set('mine', '1');
   if (params?.bucket && params.bucket !== 'all') qs.set('bucket', params.bucket);
@@ -4884,7 +4885,19 @@ export interface OrchWorkflowRun {
 export interface DispatchDirectoryResponse {
   org_units: Array<{ id: string; code: string; name: string; business_systems_json: string[]; lead_name: string; description: string }>;
   roles: Array<{ id: string; code: string; name: string; tier: string; org_unit_code: string; required_skills_json: string[]; description: string }>;
-  staff: Array<{ id: string; username: string; display_name: string; org_unit_code: string; role_codes_json: string[]; skills_json: string[]; contact: string; status: string }>;
+  staff: Array<{
+    id: string;
+    username: string;
+    display_name: string;
+    org_unit_code: string;
+    role_codes_json: string[];
+    skills_json: string[];
+    contact: string;
+    status: string;
+    account_linked?: boolean;
+    account_status?: string | null;
+    default_password_hint?: string;
+  }>;
   schedules: Array<{ id: string; staff_id: string; role_code: string; org_unit_code: string; staff_name: string; backup_staff_name: string; shift_label: string; escalation_minutes: number; active: boolean }>;
 }
 
@@ -5156,6 +5169,18 @@ export interface AssetCollisionResult {
   recommendation: string;
 }
 
+export function runOrchSlaCheckApi(): Promise<{
+  ok: boolean;
+  checked: number;
+  approaching_count: number;
+  overdue_count: number;
+  escalated_count: number;
+  reminded_count: number;
+  reminders: Array<{ work_item_id: string; item_no: string; title: string; owner: string; is_overdue: boolean; remain_hours: number; action_note: string }>;
+}> {
+  return fetchJson('/api/orch/sla-check', { method: 'POST' });
+}
+
 export function fetchStandardConnectorCatalog(): Promise<{ categories: StandardConnectorCategory[] }> {
   return fetchJson('/api/orch/connectors/catalog');
 }
@@ -5175,6 +5200,18 @@ export function executeStandardConnectorActionApi(payload: {
 }): Promise<{
   ok: boolean;
   run_id: string;
+  receipt_id?: string;
+  receipt?: {
+    receipt_id: string;
+    execution_mode: string;
+    adapter_mode: string;
+    endpoint_used: string | null;
+    http_status: number | null;
+    latency_ms: number;
+    response_excerpt: string | null;
+    status: string;
+    executed_at: string;
+  };
   connector_label: string;
   action_label: string;
   risk_level: string;

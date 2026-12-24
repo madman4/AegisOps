@@ -84,3 +84,11 @@ for (const [label, action] of [
 calls.length = 0;
 const denied = await getWorkItemDetail(pool,'wi','unknown').then(() => false, e => e.status === 403);
 check('未指派账号在自动编排前被拒绝', denied && calls.length === 2);
+
+const { executeStandardConnectorAction } = await import('../server/services/standardConnectorAdapter.js');
+calls.length = 0;
+const scan = await executeStandardConnectorAction(pool, {
+  work_item_id:'wi', connector_category:'security_device', action_code:'scanner_vuln_rescan',
+});
+const scanLog = calls.find(c => c.sql.includes('INSERT INTO soc_work_item_evidences'));
+check('未接入扫描器时不报告成功、不产生复测通过证据', !scan.ok && scan.status === 'blocked' && scanLog?.params[4] === null);

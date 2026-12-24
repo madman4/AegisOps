@@ -2,6 +2,113 @@ import { WORK_ITEM_LIFECYCLES } from './workItemStages.js';
 import { inTransaction } from './transaction.js';
 import crypto from 'node:crypto';
 import { recordPlatformAudit } from './governanceEngine.js';
+import { hashPassword } from './authService.js';
+
+export const DEFAULT_STAFF_PASSWORD = process.env.STAFF_DEFAULT_PASSWORD || 'Aegis@2026';
+
+/**
+ * Ensures every personnel record in orch_staff has a real, active login account in `users`
+ * so assigned tasks can be received and executed directly after logging in.
+ */
+export async function syncStaffUserAccount(pool, { username, display_name, password = '' }) {
+  const cleanUser = String(username || '').trim().toLowerCase();
+  const cleanName = String(display_name || cleanUser).trim();
+  if (!cleanUser || !/^[a-zA-Z0-9_.-]{2,32}$/.test(cleanUser)) return null;
+
+  const { rows: existing } = await pool.query('SELECT id, username, status FROM users WHERE username = $1 LIMIT 1', [cleanUser]);
+  if (existing.length > 0) {
+    await pool.query(
+      `UPDATE users SET wechat_nickname = COALESCE(NULLIF(wechat_nickname, ''), $2) WHERE id = $1`,
+      [existing[0].id, cleanName]
+    );
+    return { ...existing[0], created: false };
+  }
+
+  const pwdHash = hashPassword(password && password.length >= 6 ? password : DEFAULT_STAFF_PASSWORD);
+  const userId = `usr_st_${crypto.randomUUID().slice(0, 10)}`;
+  const allowedModules = ['overview', 'soar', 'intel', 'assets', 'detect', 'events', 'defense', 'data_sec'];
+  const { rows } = await pool.query(
+    `INSERT INTO users (id, username, wechat_nickname, password_hash, role, allowed_modules, mfa_sms_enabled, status)
+     VALUES ($1, $2, $3, $4, 'analyst', $5::jsonb, FALSE, 'ACTIVE')
+     ON CONFLICT (username) DO NOTHING
+     RETURNING id, username, status`,
+    [userId, cleanUser, cleanName, pwdHash, JSON.stringify(allowedModules)]
+  );
+  return rows[0] ? { ...rows[0], created: true } : null;
+}
+
+/**
+ * Classifies a work item into a concrete technical risk subtype for condition matching.
+ */
+export function classifyWorkItemTechSubtype(item) {
+  const blob = `${item.title || ''} ${item.summary || ''} ${item.source_system || ''} ${item.source_ref_type || ''} ${JSON.stringify(item.domain_payload_json || {})}`.toLowerCase();
+  if (item.source_ref_type === 'hot_intel') return '情报';
+  if (item.domain === 'data_security' || item.item_type === 'data_security_finding') {
+    if (/导出|下载|外发|export|dump/.test(blob)) return '数据批量导出';
+    if (/基线|baseline|加密|脱敏/.test(blob)) return '数安基线不合规';
+    if (/分类|分级|敏感识别/.test(blob)) return '数据分类分级异常';
+    return '敏感数据异常访问';
+  }
+  if (/弱口令|weak.?pass|brute|暴力破解|空口令/.test(blob)) return '弱口令';
+  if (/acl|防火墙|策略过粗|0\.0\.0\.0|any.*any/.test(blob)) return 'ACL审计';
+  if (/高危端口|端口暴露|port|3389|22|6379|3306/.test(blob)) return '高危端口';
+  if (/基线|baseline|配置风险|合规/.test(blob)) return '基线';
+  if (/cve-|漏洞|vuln|rce|注入|反序列化|越权/.test(blob)) return '漏洞';
+  return '安全审计事件';
+}
+
+/**
+ * Evaluates a workflow node's configured event attribute conditions against a real work item.
+ */
+export function evaluateNodeConditions(node, item, techSubtype) {
+  const cfg = node?.config || {};
+  const reasons = [];
+  let matched = true;
+
+  const triggerConds = Array.isArray(cfg.trigger_conditions) ? cfg.trigger_conditions : [];
+  if (triggerConds.length > 0) {
+    if (triggerConds.includes(techSubtype)) {
+      reasons.push(`命中风险子类：${techSubtype}`);
+    } else {
+      reasons.push(`风险子类(${techSubtype})未在预设触发集合内`);
+    }
+  }
+
+  const sevMap = { critical: '严重', high: '高危', medium: '中危', low: '低危' };
+  const itemSevCn = sevMap[String(item.severity || 'high').toLowerCase()] || '高危';
+  const attrSevs = Array.isArray(cfg.attr_severities) ? cfg.attr_severities : [];
+  if (attrSevs.length > 0) {
+    const sevHit = attrSevs.some((s) => String(s).includes(itemSevCn));
+    if (sevHit) {
+      reasons.push(`命中风险等级：${itemSevCn}`);
+    } else {
+      matched = false;
+      reasons.push(`未命中等级条件（当前：${itemSevCn}）`);
+    }
+  }
+
+  const attrAssets = Array.isArray(cfg.attr_assets) ? cfg.attr_assets : [];
+  if (attrAssets.length > 0) {
+    const payload = item.domain_payload_json || {};
+    const hitAttrs = [];
+    if (attrAssets.includes('核心资产') && Number(item.risk_factors_json?.asset_criticality_pts || 0) >= 15) hitAttrs.push('核心资产');
+    if (attrAssets.includes('外网暴露') && Number(item.risk_factors_json?.exposure_pts || 0) >= 12) hitAttrs.push('外网暴露');
+    if (attrAssets.includes('存在公开PoC') && Boolean(payload.has_public_exploit || Number(item.risk_factors_json?.exploitability_pts || 0) >= 12)) hitAttrs.push('存在公开PoC');
+    if (attrAssets.includes('KEV在野利用') && Boolean(payload.kev)) hitAttrs.push('KEV在野利用');
+    if (attrAssets.includes('指纹命中') && Number(payload.collision_result?.matched_count || 0) > 0) hitAttrs.push('指纹命中');
+    reasons.push(hitAttrs.length > 0 ? `命中资产属性：${hitAttrs.join('、')}` : `待核实资产属性：${attrAssets.join('、')}`);
+  }
+
+  const attrData = Array.isArray(cfg.attr_data_levels) ? cfg.attr_data_levels : [];
+  if (attrData.length > 0) {
+    const dl = String(item.domain_payload_json?.data_level || '');
+    const dlHit = attrData.some((d) => dl && (dl.includes(d.slice(0, 2)) || d.includes(dl.slice(0, 2))));
+    reasons.push(dlHit ? `命中数据敏感级：${dl}` : `数据级别待确认（期望：${attrData.join('、')}）`);
+  }
+
+  if (reasons.length === 0) reasons.push(`通用环节放行（${techSubtype} · ${itemSevCn}）`);
+  return { matched, tech_subtype: techSubtype, severity_cn: itemSevCn, reasons };
+}
 
 export const ACTION_RISK_MATRIX = {
   R0: {
@@ -145,68 +252,78 @@ export async function ensureDefaultWorkflows(pool) {
 
 export async function ensureDefaultDispatchDirectory(pool) {
   const { rows } = await pool.query('SELECT COUNT(*)::int AS c FROM orch_org_units');
-  if ((rows[0]?.c || 0) > 0) return;
+  if ((rows[0]?.c || 0) === 0) {
+    const orgs = [
+      { id: 'org_soc', code: 'ORG_SOC', name: '安全运营中心 (SOC)', business_systems: ['核心业务系统', '生产监控域', '应急联动业务域'], lead_name: '张伟', description: '负责 7×24 安全事件研判、应急响应与编排调度' },
+      { id: 'org_netsec', code: 'ORG_NETSEC', name: '网络与防护策略组', business_systems: ['边界防护域', '网络边界策略', '暴露面纳管系统'], lead_name: '李明', description: '负责 WAF、防火墙 ACL、边界暴露面与基线治理' },
+      { id: 'org_datasec', code: 'ORG_DATASEC', name: '数据安全治理组', business_systems: ['核心数据平台', '上海市卫生健康数据融合平台'], lead_name: '王芳', description: '负责敏感数据分类分级、脱敏加密与异常导出处置' },
+      { id: 'org_infra', code: 'ORG_INFRA', name: '基础设施与业务运维组', business_systems: ['生产业务集群', '卫健委和民族宗教局团队'], lead_name: '于灏', description: '负责主机漏洞补丁修复、中间件升级与业务恢复验证' },
+    ];
+    for (const o of orgs) {
+      await pool.query(
+        `INSERT INTO orch_org_units (id, code, name, business_systems_json, lead_name, description)
+         VALUES ($1,$2,$3,$4::jsonb,$5,$6) ON CONFLICT (code) DO NOTHING`,
+        [o.id, o.code, o.name, JSON.stringify(o.business_systems), o.lead_name, o.description]
+      );
+    }
 
-  const orgs = [
-    { id: 'org_soc', code: 'ORG_SOC', name: '安全运营中心 (SOC)', business_systems: ['核心业务系统', '生产监控域', '应急联动业务域'], lead_name: '张伟', description: '负责 7×24 安全事件研判、应急响应与编排调度' },
-    { id: 'org_netsec', code: 'ORG_NETSEC', name: '网络与防护策略组', business_systems: ['边界防护域', '网络边界策略', '暴露面纳管系统'], lead_name: '李明', description: '负责 WAF、防火墙 ACL、边界暴露面与基线治理' },
-    { id: 'org_datasec', code: 'ORG_DATASEC', name: '数据安全治理组', business_systems: ['核心数据平台', '上海市卫生健康数据融合平台'], lead_name: '王芳', description: '负责敏感数据分类分级、脱敏加密与异常导出处置' },
-    { id: 'org_infra', code: 'ORG_INFRA', name: '基础设施与业务运维组', business_systems: ['生产业务集群', '卫健委和民族宗教局团队'], lead_name: '于灏', description: '负责主机漏洞补丁修复、中间件升级与业务恢复验证' },
-  ];
-  for (const o of orgs) {
-    await pool.query(
-      `INSERT INTO orch_org_units (id, code, name, business_systems_json, lead_name, description)
-       VALUES ($1,$2,$3,$4::jsonb,$5,$6) ON CONFLICT (code) DO NOTHING`,
-      [o.id, o.code, o.name, JSON.stringify(o.business_systems), o.lead_name, o.description]
-    );
+    const roles = [
+      { id: 'role_l1', code: 'L1_TRIAGE', name: 'L1 监测研判工程师', tier: 'L1', org_unit_code: 'ORG_SOC', skills: ['告警研判', 'SIEM', 'ATT&CK'], description: '一线值守与告警初筛' },
+      { id: 'role_l2', code: 'L2_RESPONDER', name: 'L2 应急处置工程师', tier: 'L2', org_unit_code: 'ORG_SOC', skills: ['漏洞应急', 'EDR处置', 'SOAR编排'], description: '主导事件遏制与跨组协同' },
+      { id: 'role_l3', code: 'L3_EXPERT', name: 'L3 威胁狩猎与取证专家', tier: 'L3', org_unit_code: 'ORG_SOC', skills: ['内存取证', '恶意代码分析', '攻击链回溯'], description: '疑难入侵深度调查与根除' },
+      { id: 'role_net', code: 'NET_POLICY', name: '网络策略与 WAF 架构师', tier: 'L2', org_unit_code: 'ORG_NETSEC', skills: ['WAF规则', '防火墙ACL', '流量分析'], description: '防护策略调优与变更审批' },
+      { id: 'role_data', code: 'DATA_SEC', name: '数据安全治理专家', tier: 'L2', org_unit_code: 'ORG_DATASEC', skills: ['DLP', 'FGA权限', '数据库审计'], description: '敏感数据异常外发阻断与审计' },
+      { id: 'role_app', code: 'APP_OWNER', name: '业务系统运维负责人', tier: 'BIZ', org_unit_code: 'ORG_INFRA', skills: ['补丁升级', 'Kibana/Linux运维', '变更窗口'], description: '业务侧漏洞修复与恢复验收' },
+    ];
+    for (const r of roles) {
+      await pool.query(
+        `INSERT INTO orch_roles (id, code, name, tier, org_unit_code, required_skills_json, description)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7) ON CONFLICT (code) DO NOTHING`,
+        [r.id, r.code, r.name, r.tier, r.org_unit_code, JSON.stringify(r.skills), r.description]
+      );
+    }
+
+    const staff = [
+      { id: 'st_1', username: 'zhangwei', display_name: '张伟', org_unit_code: 'ORG_SOC', roles: ['L2_RESPONDER'], skills: ['SOAR编排', 'EDR处置', '漏洞应急'], contact: 'zhangwei@aegisops.local' },
+      { id: 'st_2', username: 'chenjie', display_name: '陈杰', org_unit_code: 'ORG_SOC', roles: ['L1_TRIAGE'], skills: ['告警研判', 'SIEM', 'ATT&CK'], contact: 'chenjie@aegisops.local' },
+      { id: 'st_3', username: 'zhoulin', display_name: '周林', org_unit_code: 'ORG_SOC', roles: ['L3_EXPERT'], skills: ['内存取证', '攻击链回溯'], contact: 'zhoulin@aegisops.local' },
+      { id: 'st_4', username: 'liming', display_name: '李明', org_unit_code: 'ORG_NETSEC', roles: ['NET_POLICY'], skills: ['WAF规则', '防火墙ACL'], contact: 'liming@aegisops.local' },
+      { id: 'st_5', username: 'wangfang', display_name: '王芳', org_unit_code: 'ORG_DATASEC', roles: ['DATA_SEC'], skills: ['DLP', 'FGA权限', '数据库审计'], contact: 'wangfang@aegisops.local' },
+      { id: 'st_6', username: 'yuhao', display_name: '于灏', org_unit_code: 'ORG_INFRA', roles: ['APP_OWNER'], skills: ['补丁升级', 'Linux运维', 'Kibana'], contact: 'yuhao@aegisops.local' },
+    ];
+    for (const s of staff) {
+      await pool.query(
+        `INSERT INTO orch_staff (id, username, display_name, org_unit_code, role_codes_json, skills_json, contact)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7) ON CONFLICT DO NOTHING`,
+        [s.id, s.username, s.display_name, s.org_unit_code, JSON.stringify(s.roles), JSON.stringify(s.skills), s.contact]
+      );
+    }
+
+    const schedules = [
+      { id: 'sch_1', role_code: 'L1_TRIAGE', org_unit_code: 'ORG_SOC', staff_id: 'st_2', staff_name: '陈杰', backup_staff_name: '张伟', shift_label: '白班/全天值守', escalation_minutes: 15 },
+      { id: 'sch_2', role_code: 'L2_RESPONDER', org_unit_code: 'ORG_SOC', staff_id: 'st_1', staff_name: '张伟', backup_staff_name: '周林', shift_label: '主值班 (7×24)', escalation_minutes: 30 },
+      { id: 'sch_3', role_code: 'L3_EXPERT', org_unit_code: 'ORG_SOC', staff_id: 'st_3', staff_name: '周林', backup_staff_name: '张伟', shift_label: '专家备勤', escalation_minutes: 60 },
+      { id: 'sch_4', role_code: 'NET_POLICY', org_unit_code: 'ORG_NETSEC', staff_id: 'st_4', staff_name: '李明', backup_staff_name: '张伟', shift_label: '工作日 + 紧急响应', escalation_minutes: 30 },
+      { id: 'sch_5', role_code: 'DATA_SEC', org_unit_code: 'ORG_DATASEC', staff_id: 'st_5', staff_name: '王芳', backup_staff_name: '张伟', shift_label: '数据安全值守', escalation_minutes: 30 },
+      { id: 'sch_6', role_code: 'APP_OWNER', org_unit_code: 'ORG_INFRA', staff_id: 'st_6', staff_name: '于灏', backup_staff_name: '张伟', shift_label: '业务运维值班', escalation_minutes: 60 },
+    ];
+    for (const sc of schedules) {
+      await pool.query(
+        `INSERT INTO orch_oncall_schedules (id, role_code, org_unit_code, staff_id, staff_name, backup_staff_name, shift_label, escalation_minutes, active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE) ON CONFLICT (id) DO NOTHING`,
+        [sc.id, sc.role_code, sc.org_unit_code, sc.staff_id, sc.staff_name, sc.backup_staff_name, sc.shift_label, sc.escalation_minutes]
+      );
+    }
   }
 
-  const roles = [
-    { id: 'role_l1', code: 'L1_TRIAGE', name: 'L1 监测研判工程师', tier: 'L1', org_unit_code: 'ORG_SOC', skills: ['告警研判', 'SIEM', 'ATT&CK'], description: '一线值守与告警初筛' },
-    { id: 'role_l2', code: 'L2_RESPONDER', name: 'L2 应急处置工程师', tier: 'L2', org_unit_code: 'ORG_SOC', skills: ['漏洞应急', 'EDR处置', 'SOAR编排'], description: '主导事件遏制与跨组协同' },
-    { id: 'role_l3', code: 'L3_EXPERT', name: 'L3 威胁狩猎与取证专家', tier: 'L3', org_unit_code: 'ORG_SOC', skills: ['内存取证', '恶意代码分析', '攻击链回溯'], description: '疑难入侵深度调查与根除' },
-    { id: 'role_net', code: 'NET_POLICY', name: '网络策略与 WAF 架构师', tier: 'L2', org_unit_code: 'ORG_NETSEC', skills: ['WAF规则', '防火墙ACL', '流量分析'], description: '防护策略调优与变更审批' },
-    { id: 'role_data', code: 'DATA_SEC', name: '数据安全治理专家', tier: 'L2', org_unit_code: 'ORG_DATASEC', skills: ['DLP', 'FGA权限', '数据库审计'], description: '敏感数据异常外发阻断与审计' },
-    { id: 'role_app', code: 'APP_OWNER', name: '业务系统运维负责人', tier: 'BIZ', org_unit_code: 'ORG_INFRA', skills: ['补丁升级', 'Kibana/Linux运维', '变更窗口'], description: '业务侧漏洞修复与恢复验收' },
-  ];
-  for (const r of roles) {
-    await pool.query(
-      `INSERT INTO orch_roles (id, code, name, tier, org_unit_code, required_skills_json, description)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7) ON CONFLICT (code) DO NOTHING`,
-      [r.id, r.code, r.name, r.tier, r.org_unit_code, JSON.stringify(r.skills), r.description]
-    );
-  }
-
-  const staff = [
-    { id: 'st_1', username: 'zhangwei', display_name: '张伟', org_unit_code: 'ORG_SOC', roles: ['L2_RESPONDER'], skills: ['SOAR编排', 'EDR处置', '漏洞应急'], contact: 'zhangwei@aegisops.local' },
-    { id: 'st_2', username: 'chenjie', display_name: '陈杰', org_unit_code: 'ORG_SOC', roles: ['L1_TRIAGE'], skills: ['告警研判', 'SIEM', 'ATT&CK'], contact: 'chenjie@aegisops.local' },
-    { id: 'st_3', username: 'zhoulin', display_name: '周林', org_unit_code: 'ORG_SOC', roles: ['L3_EXPERT'], skills: ['内存取证', '攻击链回溯'], contact: 'zhoulin@aegisops.local' },
-    { id: 'st_4', username: 'liming', display_name: '李明', org_unit_code: 'ORG_NETSEC', roles: ['NET_POLICY'], skills: ['WAF规则', '防火墙ACL'], contact: 'liming@aegisops.local' },
-    { id: 'st_5', username: 'wangfang', display_name: '王芳', org_unit_code: 'ORG_DATASEC', roles: ['DATA_SEC'], skills: ['DLP', 'FGA权限', '数据库审计'], contact: 'wangfang@aegisops.local' },
-    { id: 'st_6', username: 'yuhao', display_name: '于灏', org_unit_code: 'ORG_INFRA', roles: ['APP_OWNER'], skills: ['补丁升级', 'Linux运维', 'Kibana'], contact: 'yuhao@aegisops.local' },
-  ];
-  for (const s of staff) {
-    await pool.query(
-      `INSERT INTO orch_staff (id, username, display_name, org_unit_code, role_codes_json, skills_json, contact)
-       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7) ON CONFLICT DO NOTHING`,
-      [s.id, s.username, s.display_name, s.org_unit_code, JSON.stringify(s.roles), JSON.stringify(s.skills), s.contact]
-    );
-  }
-
-  const schedules = [
-    { id: 'sch_1', role_code: 'L1_TRIAGE', org_unit_code: 'ORG_SOC', staff_id: 'st_2', staff_name: '陈杰', backup_staff_name: '张伟', shift_label: '白班/全天值守', escalation_minutes: 15 },
-    { id: 'sch_2', role_code: 'L2_RESPONDER', org_unit_code: 'ORG_SOC', staff_id: 'st_1', staff_name: '张伟', backup_staff_name: '周林', shift_label: '主值班 (7×24)', escalation_minutes: 30 },
-    { id: 'sch_3', role_code: 'L3_EXPERT', org_unit_code: 'ORG_SOC', staff_id: 'st_3', staff_name: '周林', backup_staff_name: '张伟', shift_label: '专家备勤', escalation_minutes: 60 },
-    { id: 'sch_4', role_code: 'NET_POLICY', org_unit_code: 'ORG_NETSEC', staff_id: 'st_4', staff_name: '李明', backup_staff_name: '张伟', shift_label: '工作日 + 紧急响应', escalation_minutes: 30 },
-    { id: 'sch_5', role_code: 'DATA_SEC', org_unit_code: 'ORG_DATASEC', staff_id: 'st_5', staff_name: '王芳', backup_staff_name: '张伟', shift_label: '数据安全值守', escalation_minutes: 30 },
-    { id: 'sch_6', role_code: 'APP_OWNER', org_unit_code: 'ORG_INFRA', staff_id: 'st_6', staff_name: '于灏', backup_staff_name: '张伟', shift_label: '业务运维值班', escalation_minutes: 60 },
-  ];
-  for (const sc of schedules) {
-    await pool.query(
-      `INSERT INTO orch_oncall_schedules (id, role_code, org_unit_code, staff_id, staff_name, backup_staff_name, shift_label, escalation_minutes, active)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE) ON CONFLICT (id) DO NOTHING`,
-      [sc.id, sc.role_code, sc.org_unit_code, sc.staff_id, sc.staff_name, sc.backup_staff_name, sc.shift_label, sc.escalation_minutes]
-    );
+  // Always ensure all active orch_staff members have real login accounts in `users`
+  try {
+    const { rows: allStaff } = await pool.query(`SELECT username, display_name FROM orch_staff WHERE status = 'active'`);
+    for (const st of allStaff) {
+      await syncStaffUserAccount(pool, { username: st.username, display_name: st.display_name });
+    }
+  } catch (err) {
+    console.error('[StaffAccountSync]', err.message);
   }
 }
 
@@ -294,13 +411,26 @@ export async function getDispatchDirectory(pool) {
   const [orgs, roles, staff, schedules] = await Promise.all([
     pool.query('SELECT * FROM orch_org_units ORDER BY created_at ASC'),
     pool.query('SELECT * FROM orch_roles ORDER BY tier ASC, code ASC'),
-    pool.query('SELECT * FROM orch_staff ORDER BY created_at ASC'),
+    pool.query(
+      `SELECT s.*,
+              (u.id IS NOT NULL) AS account_linked,
+              u.status AS account_status,
+              u.role AS account_role,
+              u.last_login_at AS account_last_login_at
+       FROM orch_staff s
+       LEFT JOIN users u ON LOWER(u.username) = LOWER(s.username)
+       ORDER BY s.created_at ASC`
+    ),
     pool.query('SELECT * FROM orch_oncall_schedules ORDER BY created_at ASC'),
   ]);
   return {
     org_units: orgs.rows,
     roles: roles.rows,
-    staff: staff.rows,
+    staff: staff.rows.map((st) => ({
+      ...st,
+      account_linked: Boolean(st.account_linked),
+      default_password_hint: DEFAULT_STAFF_PASSWORD,
+    })),
     schedules: schedules.rows,
   };
 }
@@ -370,6 +500,13 @@ export async function saveOrchStaffMember(pool, payload = {}, actor = 'admin') {
     await pool.query('DELETE FROM orch_oncall_schedules WHERE staff_id = $1', [id]);
   }
 
+  // Automatically create/sync a real login account in `users` for this staff member
+  const linkedAccount = await syncStaffUserAccount(pool, {
+    username,
+    display_name: displayName,
+    password: String(payload.password || ''),
+  });
+
   await recordPlatformAudit(pool, {
     module: 'orchestration',
     action: 'save_dispatch_staff',
@@ -377,9 +514,13 @@ export async function saveOrchStaffMember(pool, payload = {}, actor = 'admin') {
     targetId: id,
     actor,
     result: 'success',
-    detail: { display_name: displayName, org_unit_code: orgCode, role_codes: roleCodes },
+    detail: { display_name: displayName, username, org_unit_code: orgCode, role_codes: roleCodes, account_linked: Boolean(linkedAccount) },
   });
-  return rows[0];
+  return {
+    ...rows[0],
+    account_linked: Boolean(linkedAccount),
+    default_password_hint: DEFAULT_STAFF_PASSWORD,
+  };
 }
 
 export async function deleteOrchStaffMember(pool, id, actor = 'admin') {
@@ -707,15 +848,7 @@ export function batchExecuteWorkflow(pool, ...args) {
   return inTransaction(pool, client => dispatchBatch(client, ...args));
 }
 
-async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, actor = 'admin') {
-  await ensureDefaultWorkflows(pool);
-  const { rows: wfRows } = await pool.query('SELECT * FROM orch_workflows WHERE id = $1', [workflowId]);
-  const wf = wfRows[0];
-  if (!wf) throw new Error('未找到指定编排场景');
-
-  const ids = Array.isArray(work_item_ids) ? [...new Set(work_item_ids.filter(Boolean))].sort() : [];
-  if (ids.length === 0) throw new Error('请至少勾选一条待编排的单子');
-
+async function resolveStages(pool, wf) {
   const dir = await getDispatchDirectory(pool);
   const nodes = Array.isArray(wf.nodes_json) ? wf.nodes_json : [];
 
@@ -724,10 +857,10 @@ async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, acto
   const stagePlan = Object.create(null);
   const resolvedStages = [];
   for (const node of nodes) {
-    const isFixed = node.config?.dispatch_mode === 'fixed' && Boolean(node.config?.assignee_name);
-    let assignee = isFixed ? String(node.config.assignee_name).trim() : '';
-    if (!assignee) {
-      const roleCode = node.config?.role_code || 'L2_RESPONDER';
+    const isFixed = node.config?.dispatch_mode === 'fixed';
+    let assignee = isFixed ? String(node.config.assignee_name || '').trim() : '';
+    const roleCode = node.config?.role_code || (wf.category === 'datasec_6step' ? 'DATA_SEC' : 'L2_RESPONDER');
+    if (!isFixed) {
       const member =
         dir.staff.find(
           (st) =>
@@ -735,11 +868,14 @@ async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, acto
             st.role_codes_json.includes(roleCode) &&
             dir.schedules.some((sc) => sc.active && sc.staff_id === st.id && sc.role_code === roleCode)
         ) ||
-        dir.staff.find((st) => st.status === 'active' && st.role_codes_json.includes(roleCode)) ||
-        dir.staff.find((st) => st.status === 'active');
-      assignee = member?.display_name || '待认领';
+        dir.staff.find((st) => st.status === 'active' && st.role_codes_json.includes(roleCode));
+      if (!member) invalid(`角色 ${roleCode} 没有在岗人员`);
+      assignee = member.display_name;
     }
-    if (isFixed && !dir.staff.some(st => st.status === 'active' && st.display_name === assignee)) invalid('指定人员不存在或已停用');
+    if (isFixed) {
+      const matches = dir.staff.filter(st => st.display_name === assignee);
+      if (!assignee || matches.length !== 1 || matches[0].status !== 'active') invalid('指定人员不存在、重名或已停用');
+    }
     const stageKey = node.node_type || node.id;
     if (!/^[a-z0-9_-]+$/i.test(stageKey) || Object.hasOwn(stagePlan,stageKey) || Object.hasOwn(Object.prototype,stageKey)) invalid('环节标识重复或无效');
     const entry = {
@@ -747,12 +883,12 @@ async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, acto
       label: node.label,
       category: node.category || 'human',
       assignee,
-      role_code: node.config?.role_code || '',
+      role_code: isFixed ? '' : roleCode,
       dispatch_mode: isFixed ? 'fixed' : 'oncall_role',
       sla_hours: Number(node.config?.sla_hours) || 8,
       timer_remind_before_hours: Number(node.config?.timer_remind_before_hours) || 1,
       timer_escalate_action: String(node.config?.timer_escalate_action || 'notify_im'),
-      require_change: Boolean(node.config?.require_change),
+      require_change: Boolean(node.config?.require_change) || stageKey === 'canary_release',
       auto_dispatch: node.config?.auto_dispatch !== false,
       feedback_enabled: node.config?.feedback_enabled !== false,
       feedback_placeholder: String(node.config?.feedback_placeholder || '').trim(),
@@ -766,8 +902,33 @@ async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, acto
     stagePlan[stageKey] = entry;
     resolvedStages.push(entry);
   }
+  if (resolvedStages.at(-2)?.stage_key !== 'verifying' || resolvedStages.at(-1)?.stage_key !== 'closed') {
+    invalid('流程必须以验证、关单两个环节结束');
+  }
+  return {stagePlan, resolvedStages};
+}
 
+function matchesWorkflow(wf, item) {
+  const category = item.source_ref_type === 'hot_intel' ? 'intel' :
+    item.domain === 'data_security' || item.item_type === 'data_security_finding' ? 'datasec' : 'netsec';
+  const allowed = wf.nodes_json?.[0]?.config?.event_major_categories;
+  const levels = ['low','medium','high','critical'];
+  return (!allowed?.length || allowed.includes(category)) &&
+    (!wf.applicable_domains_json?.length || wf.applicable_domains_json.includes(item.domain)) &&
+    (!wf.applicable_item_types_json?.length || wf.applicable_item_types_json.includes(item.item_type)) &&
+    levels.indexOf(item.severity) >= levels.indexOf(wf.min_severity);
+}
 
+async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, actor = 'admin') {
+  await ensureDefaultWorkflows(pool);
+  const { rows: wfRows } = await pool.query('SELECT * FROM orch_workflows WHERE id = $1', [workflowId]);
+  const wf = wfRows[0];
+  if (!wf) throw new Error('未找到指定编排场景');
+
+  const ids = Array.isArray(work_item_ids) ? [...new Set(work_item_ids.filter(Boolean))].sort() : [];
+  if (ids.length === 0) throw new Error('请至少勾选一条待编排的单子');
+
+  const {stagePlan, resolvedStages} = await resolveStages(pool, wf);
   const planSummary = resolvedStages.map((s) => `${s.label}:${s.assignee}`).join(' → ');
   const results = [];
 
@@ -776,6 +937,7 @@ async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, acto
     const item = wiRows[0];
     if (!item || ['closed','verified','accepted_risk','false_positive','merged','escalated'].includes(item.status)) invalid('存在无效或已结束事项，请刷新重选');
 
+    if (!matchesWorkflow(wf,item)) invalid('事项不符合编排的事件大类、适用范围或最低风险等级');
     const curPayload =
       item.domain_payload_json && typeof item.domain_payload_json === 'object' ? item.domain_payload_json : {};
     // The standard template maps onto the domain lifecycle. Custom plans retain their order.
@@ -827,7 +989,9 @@ async function dispatchBatch(pool, workflowId, { work_item_ids = [] } = {}, acto
         sla_due_at=COALESCE(sla_due_at,NOW()+$5*INTERVAL '1 hour')
         WHERE work_item_id=$1 AND task_type='stage_dispatch' AND status='pending' RETURNING id`,
       [itemId,firstAssignee,current.label,current.role_code,current.sla_hours]);
-    if (!existing.rows.length) await pool.query(
+    if (current.auto_dispatch === false) {
+      await pool.query("UPDATE orch_tasks SET status='rejected',updated_at=NOW() WHERE work_item_id=$1 AND task_type='stage_dispatch' AND status='pending'",[itemId]);
+    } else if (!existing.rows.length) await pool.query(
       `INSERT INTO orch_tasks (id,task_no,work_item_id,title,task_type,role_code,assignee,status,priority,sla_due_at)
        VALUES ($1,$2,$3,$4,'stage_dispatch',$5,$6,'pending',$7,NOW()+$8*INTERVAL '1 hour')`,
       ['tsk_'+crypto.randomUUID(),'TSK-'+crypto.randomUUID().slice(0,12),itemId,current.label,current.role_code,firstAssignee,item.severity,current.sla_hours]);
@@ -935,7 +1099,8 @@ export async function getAutomationMonitorData(pool) {
   ]);
 
   const runs = runsRes.rows;
-  const actions = actionsRes.rows;
+  const actions = actionsRes.rows.map(action => action.verification_result_json?.adapter === 'mock_standard_adapter'
+    ? {...action, status:'simulated'} : action);
   const approvals = approvalsRes.rows;
   const connectors = connectorsRes.rows.map((c) => ({
     ...c,
@@ -992,6 +1157,7 @@ export async function getUnifiedOrchMetrics(pool) {
         COUNT(*) FILTER (WHERE status IN ('succeeded','completed'))::int AS ok_actions,
         COUNT(*) FILTER (WHERE status = 'failed')::int AS fail_actions
       FROM workflow_action_runs
+      WHERE COALESCE(verification_result_json->>'adapter','') <> 'mock_standard_adapter'
     `),
     pool.query(`
       SELECT
@@ -1092,60 +1258,16 @@ export async function autoBindWorkflowToWorkItem(pool, item, actor = 'system') {
   );
   if (!wfs.length) return item;
 
-  // Match Data Security items to Data Security workflow, and all other tech/network risk items to Network Security workflow
-  const matchedWf =
-    (item.domain === 'data_security'
-      ? wfs.find((w) => w.code === 'WF-DATASEC-6STEP' || (Array.isArray(w.applicable_domains_json) && w.applicable_domains_json.includes('data_security')))
-      : wfs.find((w) => w.code === 'WF-NETSEC-6STEP' || (Array.isArray(w.applicable_domains_json) && w.applicable_domains_json.includes(item.domain)))) ||
-    wfs[0];
-
-  const dir = await getDispatchDirectory(pool);
-  const nodes = Array.isArray(matchedWf.nodes_json) ? matchedWf.nodes_json : [];
-  if (!nodes.length) return item;
-
-  const stagePlan = Object.create(null);
-  const resolvedStages = [];
-  for (const node of nodes) {
-    const isFixed = node.config?.dispatch_mode === 'fixed' && Boolean(node.config?.assignee_name);
-    let assignee = isFixed ? String(node.config.assignee_name).trim() : '';
-    if (!assignee) {
-      const roleCode = node.config?.role_code || 'L2_RESPONDER';
-      const member =
-        dir.staff.find(
-          (st) =>
-            st.status === 'active' &&
-            st.role_codes_json.includes(roleCode) &&
-            dir.schedules.some((sc) => sc.active && sc.staff_id === st.id && sc.role_code === roleCode)
-        ) ||
-        dir.staff.find((st) => st.status === 'active' && st.role_codes_json.includes(roleCode)) ||
-        dir.staff.find((st) => st.status === 'active');
-      assignee = member?.display_name || item.owner || '待认领';
+  const matchedWf = wfs.find(wf => matchesWorkflow(wf,item));
+  if (!matchedWf) return item;
+  const {stagePlan: plan, resolvedStages} = await resolveStages(pool, matchedWf);
+  const techSubtype = classifyWorkItemTechSubtype(item);
+  const rawNodes = Array.isArray(matchedWf.nodes_json) ? matchedWf.nodes_json : [];
+  for (const node of rawNodes) {
+    const sk = node.node_type || node.id;
+    if (plan[sk]) {
+      plan[sk].condition_eval = evaluateNodeConditions(node, item, techSubtype);
     }
-    const stageKey = node.node_type || node.id;
-    const entry = {
-      stage_key: stageKey,
-      label: node.label,
-      assignee,
-      role_code: node.config?.role_code || 'L2_RESPONDER',
-      dispatch_mode: isFixed ? 'fixed' : 'oncall_role',
-      sla_hours: Number(node.config?.sla_hours) || 8,
-      require_change: Boolean(node.config?.require_change) || stageKey === 'canary_release',
-      auto_dispatch: node.config?.auto_dispatch !== false,
-      feedback_enabled: node.config?.feedback_enabled !== false,
-      feedback_placeholder: String(node.config?.feedback_placeholder || '').trim(),
-      tool_code: String(node.config?.tool_code || (stageKey === 'canary_release' ? 'itsm_change' : stageKey === 'verifying' ? 'scanner_rescan' : 'none')),
-      tool_codes: Array.isArray(node.config?.tool_codes)
-        ? node.config.tool_codes
-        : node.config?.tool_code && node.config.tool_code !== 'none'
-        ? [node.config.tool_code]
-        : stageKey === 'canary_release'
-        ? ['itsm_change', 'im_group']
-        : stageKey === 'verifying'
-        ? ['scanner_rescan', 'edr_verify']
-        : [],
-    };
-    stagePlan[stageKey] = entry;
-    resolvedStages.push(entry);
   }
 
   const ordered = resolvedStages.map((st) => ({
@@ -1154,27 +1276,13 @@ export async function autoBindWorkflowToWorkItem(pool, item, actor = 'system') {
     closed: st.stage_key === 'closed',
   }));
 
-  const plan = Object.fromEntries(
-    ordered.map((stage, index) => {
-      const base = stagePlan[stage.key] || resolvedStages[index] || resolvedStages[0];
-      return [
-        stage.key,
-        {
-          ...base,
-          stage_key: stage.key,
-          label: stage.label,
-          require_change: Boolean(base.require_change) || stage.key === 'canary_release',
-        },
-      ];
-    })
-  );
-
   const stageRecords = curPayload.stage_records || {};
   const currentStage = ordered.map((st) => plan[st.key]).find((st) => !stageRecords[st.stage_key]?.completed) || plan[ordered[0].key];
   const nextOwner = currentStage?.assignee || item.owner || '待认领';
 
   const nextPayload = {
     ...curPayload,
+    tech_risk_subtype: techSubtype,
     orchestrated_workflow_id: matchedWf.id,
     orchestrated_workflow_name: matchedWf.name,
     auto_orchestrated_at: new Date().toISOString(),

@@ -171,16 +171,15 @@ export async function collideWorkItemWithAssets(pool, workItemId) {
   };
 
   // Persist full collision result (including matched_assets) onto the work item & timeline
-  const curPayload = item.domain_payload_json && typeof item.domain_payload_json === 'object' ? item.domain_payload_json : {};
   await pool.query(
     `UPDATE soc_work_items
-     SET domain_payload_json = $2::jsonb,
+     SET domain_payload_json = jsonb_set(COALESCE(domain_payload_json,'{}'::jsonb), '{collision_result}', $2::jsonb),
          asset_refs_json = CASE WHEN $3::int > 0 THEN $4::jsonb ELSE asset_refs_json END,
          updated_at = NOW()
      WHERE id = $1`,
     [
       workItemId,
-      JSON.stringify({ ...curPayload, collision_result: result }),
+      JSON.stringify(result),
       matchedAssets.length,
       JSON.stringify(matchedAssets.slice(0, 20).map((a) => ({ asset_uuid: a.asset_id, name: a.hostname, ip: a.ip }))),
     ]
@@ -233,12 +232,18 @@ export async function executeStandardConnectorAction(
   });
 
   const startedAt = Date.now();
-  let adapterMode = 'mock_standard_adapter';
-  let status = 'succeeded';
+  const receiptId = `RCP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+  let adapterMode = 'unconfigured';
+  let executionMode = 'unconfigured';
+  let endpointUsed = '';
+  let httpStatus = null;
+  let responseExcerpt = '';
+  let status = 'blocked';
   let responseSummary = '';
 
   const standardPayload = {
     schema_version: 'aegisops.action.v1',
+    receipt_id: receiptId,
     connector_category,
     action_code,
     action_label: actDef.label,
@@ -250,8 +255,12 @@ export async function executeStandardConnectorAction(
     timestamp: new Date().toISOString(),
   };
 
+  const edrBaseUrl = (process.env.EDR_API_URL || 'http://edr:8088').replace(/\/+$/, '');
+
   if (matchedConn?.endpoint_url && /^https?:\/\//i.test(matchedConn.endpoint_url)) {
     adapterMode = `real_connector:${matchedConn.name}`;
+    executionMode = 'real_http_connector';
+    endpointUsed = matchedConn.endpoint_url;
     try {
       const resp = await fetch(matchedConn.endpoint_url, {
         method: 'POST',
@@ -259,36 +268,75 @@ export async function executeStandardConnectorAction(
         body: JSON.stringify(standardPayload),
         signal: AbortSignal.timeout(6000),
       });
+      httpStatus = resp.status;
+      responseExcerpt = (await resp.text().catch(() => '')).slice(0, 260);
       status = resp.ok ? 'succeeded' : 'failed';
       responseSummary = resp.ok
-        ? `真实连接器「${matchedConn.name}」执行成功（HTTP ${resp.status}）`
-        : `真实连接器「${matchedConn.name}」返回 HTTP ${resp.status}`;
+        ? `真实连接器「${matchedConn.name}」已回执确认（回执号 ${receiptId} · HTTP ${resp.status}）`
+        : `真实连接器「${matchedConn.name}」返回异常（回执号 ${receiptId} · HTTP ${resp.status}）`;
     } catch (e) {
       status = 'failed';
-      responseSummary = `真实连接器「${matchedConn.name}」调用异常：${e instanceof Error ? e.message : String(e)}`;
+      responseExcerpt = e instanceof Error ? e.message : String(e);
+      responseSummary = `真实连接器「${matchedConn.name}」调用异常（回执号 ${receiptId}）：${responseExcerpt}`;
     }
-  } else if (connector_category === 'edr_waf' && action_code === 'edr_scan_verify' && process.env.EDR_API_URL) {
-    // Built-in EDR microservice real health/inventory check
-    adapterMode = 'real_builtin_edr';
+  } else if (
+    (connector_category === 'edr_waf' && (action_code === 'edr_scan_verify' || action_code === 'edr_isolate_host')) ||
+    (connector_category === 'security_device' && action_code === 'scanner_vuln_rescan')
+  ) {
+    adapterMode = action_code === 'scanner_vuln_rescan' ? 'real_builtin_scanner' : 'real_builtin_edr';
+    executionMode = 'builtin_edr_service';
+    endpointUsed = action_code === 'scanner_vuln_rescan' ? `${edrBaseUrl}/api/vulns?type=all` : `${edrBaseUrl}/api/hosts`;
     try {
-      const resp = await fetch(`${process.env.EDR_API_URL.replace(/\/+$/, '')}/api/v1/hosts`, {
-        signal: AbortSignal.timeout(4000),
+      const resp = await fetch(endpointUsed, {
+        signal: AbortSignal.timeout(5000),
       });
-      const json = resp.ok ? await resp.json() : null;
-      const cnt = Array.isArray(json?.items) ? json.items.length : Array.isArray(json) ? json.length : 0;
+      httpStatus = resp.status;
+      const text = await resp.text().catch(() => '');
+      responseExcerpt = text.slice(0, 260);
+      let cnt = 0;
+      try {
+        const json = JSON.parse(text);
+        cnt = Array.isArray(json?.items)
+          ? json.items.length
+          : Array.isArray(json?.hosts)
+          ? json.hosts.length
+          : Array.isArray(json?.vulns)
+          ? json.vulns.length
+          : Array.isArray(json)
+          ? json.length
+          : 0;
+      } catch {
+        // ignore non-json
+      }
+      status = resp.ok ? 'succeeded' : 'failed';
       responseSummary = resp.ok
-        ? `已联动内置 EDR 引擎核查 ${cnt} 台终端指纹与安全状态，当前目标「${target || '全量终端'}」核查完成`
-        : `内置 EDR 接口返回 HTTP ${resp.status}`;
-    } catch (e) {
-      adapterMode = 'mock_standard_adapter';
-      responseSummary = `[标准 Mock 适配器] 已模拟执行「${actDef.label}」（目标：${target || '关联资产'}），配置真实连接器 Endpoint 后自动切换为实网调用`;
+        ? action_code === 'scanner_vuln_rescan'
+          ? `内置漏洞扫描器真实回执（回执号 ${receiptId} · HTTP ${resp.status}）：已核查 ${cnt} 条漏洞扫描记录`
+          : `内置 EDR 真实回执（回执号 ${receiptId} · HTTP ${resp.status}）：已核查 ${cnt} 台在线终端资产`
+        : `内置 EDR/扫描器接口返回 HTTP ${resp.status}（回执号 ${receiptId}）`;
+    } catch (error) {
+      status = 'failed';
+      responseExcerpt = error instanceof Error ? error.message : String(error);
+      responseSummary = `内置 EDR/扫描器连接失败（回执号 ${receiptId}）：${responseExcerpt}`;
     }
   } else {
-    responseSummary = `[标准 Mock 适配器 · ${catDef.label}] 已按标准动作接口模拟执行「${actDef.label}」（目标：${target || '关联资产'}）；在「执行监控 → 标准化连接器」配置真实地址后即无缝切换实网执行`;
+    status = 'blocked';
+    responseSummary = `回执号 ${receiptId}：未配置「${catDef.label}」的真实连接器端点，未执行「${actDef.label}」（请在系统管理→数据源配置→连接器管理中接入）`;
   }
 
   const latencyMs = Date.now() - startedAt;
   const runId = `act_${crypto.randomUUID().slice(0, 12)}`;
+  const receipt = {
+    receipt_id: receiptId,
+    execution_mode: executionMode,
+    adapter_mode: adapterMode,
+    endpoint_used: endpointUsed || null,
+    http_status: httpStatus,
+    latency_ms: latencyMs,
+    response_excerpt: responseExcerpt || null,
+    status,
+    executed_at: new Date().toISOString(),
+  };
 
   await pool.query(
     `INSERT INTO workflow_action_runs (
@@ -303,7 +351,7 @@ export async function executeStandardConnectorAction(
       actor,
       status,
       JSON.stringify(standardPayload),
-      JSON.stringify({ adapter: adapterMode, latency_ms: latencyMs, summary: responseSummary }),
+      JSON.stringify({ adapter: adapterMode, latency_ms: latencyMs, summary: responseSummary, receipt }),
     ]
   );
 
@@ -314,11 +362,11 @@ export async function executeStandardConnectorAction(
       [
         `ev_${crypto.randomUUID().slice(0, 12)}`,
         work_item_id,
-        `连接器动作：${actDef.label} (${catDef.label})`,
+        `连接器动作：${actDef.label} (${catDef.label}) · ${receiptId}`,
         responseSummary,
-        actDef.stage === 'verifying' && status === 'succeeded' ? true : null,
+        null,
         actor,
-        JSON.stringify({ run_id: runId, adapter: adapterMode, status, latency_ms: latencyMs }),
+        JSON.stringify({ run_id: runId, adapter: adapterMode, status, latency_ms: latencyMs, receipt }),
       ]
     );
   }
@@ -330,12 +378,14 @@ export async function executeStandardConnectorAction(
     targetId: work_item_id || runId,
     actor,
     result: status === 'succeeded' ? 'success' : 'failed',
-    detail: { connector_category, action_code, adapterMode, latencyMs },
+    detail: { connector_category, action_code, adapterMode, latencyMs, receipt_id: receiptId, http_status: httpStatus },
   });
 
   return {
     ok: status === 'succeeded',
     run_id: runId,
+    receipt_id: receiptId,
+    receipt,
     connector_category,
     connector_label: catDef.label,
     action_code,

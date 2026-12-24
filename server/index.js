@@ -18,6 +18,7 @@ import {
   getWorkItemDetail,
   listWorkItems,
   mergeWorkItems,
+  runOrchSlaWatchdog,
   saveImWebhookConfig,
   splitWorkItem,
   submitWorkItemStageFeedback,
@@ -29,6 +30,7 @@ import {
   batchExecuteWorkflow,
   bindStaffMembers,
   deleteOrchStaffMember,
+  ensureDefaultDispatchDirectory,
   executeWorkflowRun,
   getAutomationMonitorData,
   getDispatchDirectory,
@@ -4324,6 +4326,14 @@ app.get('/api/orch/overview', async (_req, res, next) => {
   }
 });
 
+app.post('/api/orch/sla-check', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await runOrchSlaWatchdog(pool, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post('/api/orch/sync', requireAdminAuth, async (_req, res, next) => {
   try {
     res.json({ ok: true, ...(await syncWorkItemsFromDomains(pool)) });
@@ -4885,6 +4895,12 @@ async function bootstrap() {
 
   registerUnifiedIntelCycleRunner(runUnifiedIntelCycle);
   await rescheduleHotIntelAutoRefresh();
+  // Ensure default dispatch staff & linked login accounts exist on startup
+  await ensureDefaultDispatchDirectory(pool).catch((err) => console.error('[DispatchInit]', err?.message || err));
+  // Run SLA timeout watchdog every 5 minutes
+  setInterval(() => {
+    runOrchSlaWatchdog(pool, 'sla_timer').catch((err) => console.error('[OrchSlaWatchdog]', err?.message || err));
+  }, 5 * 60 * 1000);
   // Immediately pre-warm home page hot-intel cache on boot so first visitor gets <10ms response
   getHotEnterpriseRankings({ category: '', component: '', days: 365, limit: 80 })
     .then(() => console.log('[Cache Warmup] Hot-intel home ranking pre-warmed.'))

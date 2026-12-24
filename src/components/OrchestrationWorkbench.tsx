@@ -40,6 +40,7 @@ import {
   fetchOrchWorkItems,
   fetchStandardConnectorCatalog,
   mergeOrchWorkItemsApi,
+  runOrchSlaCheckApi,
   saveOrchImConfigApi,
   splitOrchWorkItemApi,
   submitOrchStageFeedbackApi,
@@ -142,6 +143,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
 
   const [overview, setOverview] = useState<OrchOverviewResponse | null>(null);
   const [offset,setOffset] = useState(0);
+  const [categoryCounts, setCategoryCounts] = useState<OrchOverviewResponse['event_category_counts']>();
   const [total,setTotal] = useState(0);
   const listRequest = React.useRef(0);
   const [items, setItems] = useState<OrchWorkItem[]>([]);
@@ -212,22 +214,21 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
       const request = ++listRequest.current;
       setLoading(true);
       try {
-        const [ov, listRes] = await Promise.all([
-          fetchOrchOverview(),
-          fetchOrchWorkItems({
-            bucket,
-            event_category: eventCategory,
-            offset: start,
-            domain,
-            item_type: itemType,
-            severity,
-            status: bucket === 'history' ? 'all' : statusFilter,
-            mine,
-            q: q.trim() || undefined,
-          }),
-        ]);
+        const ov = mine ? null : await fetchOrchOverview();
+        const listRes = await fetchOrchWorkItems({
+          bucket,
+          event_category: eventCategory,
+          offset: start,
+          domain,
+          item_type: itemType,
+          severity,
+          status: bucket === 'history' ? 'all' : statusFilter,
+          mine,
+          q: q.trim() || undefined,
+        });
         if (request !== listRequest.current) return;
         setUnlinked(Boolean(listRes.unlinked));
+        setCategoryCounts(listRes.category_counts);
         setTotal(listRes.total);
         setOffset(start);
         setOverview(ov);
@@ -295,6 +296,24 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
       .catch(() => {});
   }, []);
 
+  const [slaBusy, setSlaBusy] = useState(false);
+
+  const handleRunSlaWatchdog = async () => {
+    setSlaBusy(true);
+    try {
+      const res = await runOrchSlaCheckApi();
+      setToast(
+        `SLA 计时催办完成：已巡检 ${res.checked} 条事项，临期 ${res.approaching_count} 条，超期 ${res.overdue_count} 条，触发催办/升级 ${res.reminded_count} 条`
+      );
+      await loadAll(selectedId);
+      if (selectedId) await loadDetail(selectedId);
+    } catch (e) {
+      setToast(`SLA 催办检查失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSlaBusy(false);
+    }
+  };
+
   const handleCollideAssets = async () => {
     if (!detail) return;
     setCollisionBusy(true);
@@ -332,12 +351,10 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
         target: autoTarget,
         params: { change_ticket_no: changeTicketNo || undefined },
       });
-      setToast(`${res.action_label}：${res.summary}`);
-      if (act === 'scanner_vuln_rescan' || act === 'edr_scan_verify') {
-        setStageFeedback((prev) => (prev ? `${prev}\n[${res.action_label}] ${res.summary}` : `[${res.action_label}] ${res.summary}`));
-      }
-      if (act === 'itsm_submit_change' && !changeTicketNo) {
-        setChangeTicketNo(`CHG-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`);
+      const receiptTag = res.receipt_id ? ` [回执 ${res.receipt_id}${res.receipt?.http_status ? ` · HTTP ${res.receipt.http_status}` : ''} · ${res.latency_ms}ms]` : '';
+      setToast(`${res.action_label}${receiptTag}：${res.summary}${res.ok && act === 'itsm_submit_change' ? '，请填写 ITSM 返回的真实单号' : ''}`);
+      if (res.ok && (act === 'scanner_vuln_rescan' || act === 'edr_scan_verify')) {
+        setStageFeedback((prev) => (prev ? `${prev}\n[${res.action_label}${receiptTag}] ${res.summary}` : `[${res.action_label}${receiptTag}] ${res.summary}`));
       }
       await loadDetail(detail.item.id);
     } catch (e) {
@@ -585,7 +602,12 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
   const domainCounts = overview?.domain_counts;
 
   const getStatusLabel = (item: OrchWorkItem) => {
-    if (item.status === 'merged') return '已归并';
+    const ended: Record<string,string> = { merged:'已归并', closed:'已关闭', accepted_risk:'已接受风险', verified:'已验证', escalated:'已升级', false_positive:'误报关单' };
+    if (ended[item.status]) return ended[item.status];
+    const payload = item.domain_payload_json;
+    const next = payload?.ordered_stages?.find((stage: {key:string}) => !payload.stage_records?.[stage.key]?.completed);
+    if (next) return next.key === 'verifying' && item.verification_status === 'failed' ? '复测未通过' : next.label;
+    if (!payload?.stage_plan) return '待编排';
     const stages = overview?.lifecycles?.[item.item_type] || [];
     return stages.find((s) => s.key === item.status)?.label || item.status;
   };
@@ -722,17 +744,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
               if (bucket === 'daily') return t.key !== 'intel';
               return true;
             }).map((t) => {
-              const catCounts = overview?.event_category_counts;
-              const count =
-                t.key === 'all'
-                  ? bucket === 'emergency'
-                    ? overview?.bucket_counts?.emergency ?? 0
-                    : bucket === 'daily'
-                    ? overview?.bucket_counts?.daily ?? 0
-                    : overview?.bucket_counts?.history ?? 0
-                  : catCounts
-                  ? catCounts[t.key]
-                  : 0;
+              const count = categoryCounts?.[t.key] ?? 0;
               const active = eventCategory === t.key;
               return (
                 <button
@@ -762,6 +774,18 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
               >
                 <GitMerge className="w-3.5 h-3.5" /> 归并选中 ({checkedIds.length})
+              </button>
+            )}
+            {roleView === 'admin' && (
+              <button
+                type="button"
+                disabled={slaBusy}
+                onClick={handleRunSlaWatchdog}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer disabled:opacity-50"
+                title="扫描所有未闭环事项的 SLA 计时器并触发临期预警 / 超时催办升级"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                {slaBusy ? '催办巡检中...' : 'SLA 计时催办'}
               </button>
             )}
             <button
@@ -827,15 +851,14 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
             <option value="medium">中危</option>
             <option value="low">低危</option>
           </select>
-          <select
+          {bucket !== 'history' && <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-700"
           >
             <option value="active">仅未闭环事项</option>
             <option value="overdue">仅超期事项</option>
-            <option value="all">全部状态（含已闭环）</option>
-          </select>
+          </select>}
           <button
             type="button"
             onClick={() => void loadAll(null,0)}
@@ -920,6 +943,11 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                                 {EVENT_CAT_BADGE[it.event_category].label}
                               </span>
                             )}
+                            {it.tech_risk_subtype && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-medium">
+                                {it.tech_risk_subtype}
+                              </span>
+                            )}
                             <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${dMeta.cls}`}>
                               {dMeta.label}
                             </span>
@@ -985,11 +1013,14 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                     <div className="text-[11px] text-slate-500">
                       来源：{detail.item.source_system} · 业务系统：{detail.item.business_system} · 责任部门：{detail.item.department} · 责任人：{detail.item.owner || '待指派'}
                     </div>
+                    {detail.item.domain_payload_json?.source_status && (
+                      <div className="text-[11px] text-slate-500">来源事件状态：{detail.item.domain_payload_json.source_status}</div>
+                    )}
                     {detail.item.domain_payload_json?.orchestrated_workflow_name && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-semibold">
                           <GitBranch className="w-3 h-3" />
-                          已自动联动编排：{detail.item.domain_payload_json.orchestrated_workflow_name}
+                          关联编排：{detail.item.domain_payload_json.orchestrated_workflow_name}
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold">
                           进度：{Object.values(detail.item.domain_payload_json?.stage_records || {}).filter((r: any) => r?.completed).length} / {(detail.lifecycle || []).filter((s) => s.key !== 'false_positive').length} 环节
@@ -1058,9 +1089,9 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                   const showChangeBox = Boolean((curStage as any).requireChange || (curStage as any).allowChange);
                   return (
                     <div className="space-y-4">
-                      {!mine && detail.tasks.some(t => t.status !== 'completed') && (
+                      {!mine && detail.tasks.some(t => t.status !== 'completed' && t.status !== 'rejected') && (
                         <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
-                          {detail.tasks.filter(t => t.status !== 'completed').map(t => (
+                          {detail.tasks.filter(t => t.status !== 'completed' && t.status !== 'rejected').map(t => (
                             <div className="flex items-center gap-2 p-2" key={t.id}>
                               <strong className="flex-1">{t.title}</strong>
                               <span>{t.assignee || '待认领'} · {TASK_STATUS_LABEL[t.status]?.label || t.status}</span>
@@ -1495,7 +1526,18 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                                     )}
                                     {planEntry?.tool_code && planEntry.tool_code !== 'none' && (
                                       <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-medium">
-                                        工具：{planEntry.tool_code}
+                                        工具：{Array.isArray(planEntry.tool_codes) && planEntry.tool_codes.length ? planEntry.tool_codes.join(', ') : planEntry.tool_code}
+                                      </span>
+                                    )}
+                                    {planEntry?.condition_eval?.reasons?.length > 0 && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                          planEntry.condition_eval.matched
+                                            ? 'bg-purple-50 text-purple-700'
+                                            : 'bg-amber-50 text-amber-700'
+                                        }`}
+                                      >
+                                        条件：{planEntry.condition_eval.reasons[0]}
                                       </span>
                                     )}
                                     {rec?.change_ticket_no && (

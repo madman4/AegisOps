@@ -393,10 +393,19 @@ export const DispatchScheduleView: React.FC<{ isAdmin: boolean }> = ({ isAdmin }
                   {(dir?.staff || []).map((st) => (
                     <tr key={st.id} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-4 font-bold text-slate-900">
-                        {st.display_name}
-                        {isAdmin && <div className="text-[11px] font-normal text-slate-500">
-                          {accounts.includes(st.username) ? st.username : '未关联可用账号'}
-                        </div>}
+                        <div>{st.display_name}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                          {st.account_linked || accounts.includes(st.username) ? (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-semibold"
+                              title={`可用此账号登录系统直接接收个人待办（初始密码：${st.default_password_hint || 'Aegis@2026'}）`}
+                            >
+                              账号: {st.username} · 已打通
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-normal text-amber-600">未关联账号</span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 text-slate-700 font-medium">{orgNameMap.get(st.org_unit_code) || st.org_unit_code}</td>
                       <td className="py-2.5 px-3">

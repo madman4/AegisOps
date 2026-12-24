@@ -166,7 +166,13 @@ export const WorkflowDesignerView: React.FC = () => {
       const list = wfRes.items || [];
       setWorkflows(list);
       setDirectory(dirRes);
-      setWorkItems(wiRes.items || []);
+      const allItems = [...wiRes.items];
+      while (allItems.length < wiRes.total) {
+        const page = await fetchOrchWorkItems({ status: 'active', offset: allItems.length });
+        if (!page.items.length) break;
+        allItems.push(...page.items);
+      }
+      setWorkItems(Array.from(new Map(allItems.map(item => [item.id, item])).values()));
       const target = list.find((w) => w.id === (keepWfId || activeWf?.id)) || list[0] || null;
       if (target) {
         const cloned = structuredClone(target);
@@ -362,7 +368,7 @@ export const WorkflowDesignerView: React.FC = () => {
         condition_label: '',
       }));
       const res = await saveOrchWorkflowApi({ ...activeWf, edges_json: edges });
-      setToast(`已保存「${res.workflow.name}」（共 ${res.workflow.nodes_json.length} 个画布节点，已实时生效）`);
+      setToast(`已保存「${res.workflow.name}」（共 ${res.workflow.nodes_json.length} 个画布节点，已有编排需批量应用后更新）`);
       await loadAll(res.workflow.id);
     } catch (e) {
       setToast(`保存失败：${e instanceof Error ? e.message : String(e)}`);
@@ -372,8 +378,18 @@ export const WorkflowDesignerView: React.FC = () => {
   };
 
   const matchingWorkItems = useMemo(() => {
-    return workItems.filter((w) => (isDataSecFlow ? w.domain === 'data_security' : w.domain !== 'data_security'));
-  }, [workItems, isDataSecFlow]);
+    if (!activeWf) return [];
+    const levels = ['low','medium','high','critical'];
+    return workItems.filter(w => activeMajorCategories.includes(w.event_category || 'netsec') &&
+      (!activeWf.applicable_domains_json?.length || activeWf.applicable_domains_json.includes(w.domain)) &&
+      (!activeWf.applicable_item_types_json?.length || activeWf.applicable_item_types_json.includes(w.item_type)) &&
+      levels.indexOf(w.severity) >= levels.indexOf(activeWf.min_severity));
+  }, [workItems, activeWf, activeMajorCategories]);
+
+  useEffect(() => {
+    const eligible = new Set(matchingWorkItems.map(item => item.id));
+    setSelectedItemIds(ids => ids.filter(id => eligible.has(id)));
+  }, [matchingWorkItems]);
 
   const handleBatchApply = async () => {
     if (!activeWf || selectedItemIds.length === 0) return;
