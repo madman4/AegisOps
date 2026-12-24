@@ -1,309 +1,283 @@
 <p align="center">
-  <a href="./README_zh.md">简体中文</a> | English
+  简体中文 | <a href="./README_en.md">English</a>
 </p>
 
-# AegisOps — Enterprise SecOps, Attack Surface & SOAR Platform
+# AegisOps — 神盾安全运营平台
 
-> AegisOps — Threat Intelligence, Continuous Exposure Governance, AI Defense & Automated Incident Response Platform
+> AegisOps — Enterprise SecOps, Attack Surface Governance & SOAR Platform
 
-AegisOps is an integrated enterprise security operations platform combining full-spectrum vulnerability intelligence (TIP), security media threat radar, host attack surface governance (205-rule runtime asset fingerprinting, port/weak-credential exposure & Ansible one-click remediation), AI defense rule generation, and automated Security Orchestration, Automation, and Response (SOAR).
+AegisOps（神盾安全运营平台）是一款融合全量漏洞情报(TIP)、全网高热舆情雷达、主机暴露面治理（205规则运行时指纹采集、内外网高危端口/弱口令管理与Ansible一键修复回滚）、AI自动规则生成与应急响应自动化处置(SOAR)的一体化企业级安全运营平台。
 
-Built around real-world enterprise SecOps workflows, the platform connects Executive Posture Overview, 01 Threat Monitoring & Alerting, 02 Incident Response & SOAR, 03 Asset Governance, 04 Risk Governance (Exposure Management / EASM), 05 Security Event Center (MITRE ATT&CK), 06 Rule & Defense Capabilities, 07 Data Security Governance, 08 Platform & System Management, and 09 Other (AgenticSOC) into a single risk-driven closed loop, with instant Chinese / English UI switching.
+平台围绕企业安全运营真实业务流，构建了「全局态势大盘 → 01 情报监测与预警 → 02 应急响应处置 → 03 资产治理 → 04 风险治理（暴露面管理 EASM） → 05 安全事件中心（MITRE ATT&CK） → 06 规则与防护能力 → 07 数据安全治理 → 08 平台与系统管理 → 09 其他（AgenticSOC）」风险驱动全链路闭环，并支持全站中英双语实时切换。
 
-The data layer ingests 7 official open vulnerability feeds plus 8 real-time security media RSS sources into PostgreSQL 16 keyed by standard `CVE-ID`, paired with Redis 7 real-time Pub/Sub, Celery SLA patrol workers, an integrated Attack Surface Governance engine, and a native AgenticSOC event detection backend — zero API key barriers, no rate limits, and ready to run via an 8-container Docker Compose stack.
-
----
-
-## 1. Core Capabilities
-
-### Overview: Executive Posture & Ops Command (Risk-Driven SecOps Closed Loop)
-- Risk-Driven Core Operations Strip & Global AI Security Copilot: Anchors the workspace on unified master data (`unified_assets`, `asset_relations`, `unified_identities`), a differentiated per-type risk scoring engine (`Risk = f(T, A, E, B, C)` with inline formula tooltip, verification-gated closure, and expiring exceptions), 5 core SecOps operational metrics (`Asset Coverage`, `Risk Verification Closure Rate`, `Alert Efficacy`, `MTTR`, `MTTD`), a Core Risk Priority Queue, a Unified Inbox & High-Risk Approval Center (pre-check, human approval, execution verification, retry/rollback/manual compensation, and `platform_audit_logs`), Threat Intel-to-Asset auto-collision, and an evidence-backed AI Security Copilot drawer (`POST /api/copilot/analyze`).
-- Real-Time Automatic Emergency Ticker (SSE Push): Continuously scrolls the highest-priority enterprise vulnerabilities blended with live authoritative security media headlines, backed by a scheduled backend RSS engine and instant `/api/hot-intel/stream` Server-Sent Events push so the frontend updates immediately whenever backend feeds refresh.
-- Progressive 4-Dimension Decision Loop Across Network Security & Data Security: Organizes the top KPI bar and visual layout along a clear operational sequence — `01 External Threats` (Hot Emergency CVEs TOP 6 with disclosure dates and one-click SOAR escalation + tabbed live security media RSS intelligence), `02 Risk Governance` (Exposure Management prioritized by Asset Criticality x Exploitability alongside Data Security Baseline Compliance issues and L3/L4 sensitive data assets), `03 Detected Events` (SOAR active incidents + MITRE ATT&CK Security Events + Cross-Scenario Unified Risk Event Audit), and `04 Defense & Quality` (clamped smooth recent CVE & high-risk disclosure trend curve without axis/spike clipping, 3-stage AI rule coverage across Discovery / Detection / Protection, column encryption / API dynamic masking coverage, SOAR remediation SLA/MTTR, and 7 official feeds + multi-IM alerting). Powered by route-level code splitting, progressive non-blocking rendering, `sessionStorage` instant hydration, and backend startup/post-sync cache pre-warming.
-- Bilingual Interface (`EN / 中文`): One-click header switcher translating all views, modals, drawers, status badges, and ECharts visualizations in real time while preserving code blocks untouched.
-- Compact Icon-Rail Navigation with 2nd/3rd-Level Drawer: Uses a narrow 72px primary icon rail on the left to maximize workspace width; clicking any primary module opens a pinnable floating drawer containing all 2nd- and 3rd-level sub-menus across all 9 functional groups.
+系统底层采用7大官方开源漏洞数据源 + 8大主流安全媒体实时RSS，全部以标准`CVE-ID`主键关联入库PostgreSQL 16，结合Redis 7实时推送、Celery异步SLA巡检、独立暴露面治理引擎与原生 AgenticSOC 安全检测引擎，8容器一键启动，零API Key门槛、无请求频率限制。
 
 ---
 
-### 01 Threat Monitoring & Alerting
+## 一、全链路核心功能一览
 
-#### 1. Hot Threat Intel Radar
-- Enterprise Component Noise Reduction & Fresh High-Risk Recall: Built-in whitelist of 99+ widely deployed enterprise components (including accurate Linux kernel and Node.js vendor/product mapping, Nginx/Tomcat/Spring/WebLogic, MySQL/PostgreSQL/Redis/Kafka/ClickHouse/Elasticsearch, Docker/Kubernetes/Harbor/Jenkins/GitLab, etc.), paired with a dual-path candidate pool ensuring newly disclosed 14/30-day critical enterprise CVEs are never crowded out by older records, plus recency boosting and time decay for stale inactive CVEs.
-- Real-Time Media Aggregation & Component Boosting: Ingests RSS feeds from BleepingComputer, The Hacker News, Wiz Blog, Google Cloud Security, Reddit r/netsec, Reddit r/cybersecurity, Ars Technica, and Wired, linking component-focused coverage to recent critical/high CVEs within +/-3 days and computing `hype_score`, `exploit_ease_score`, and `emergency_score`.
-- AI Triage & One-Click Escalation: Invokes configured OpenAI-compatible LLMs (DeepSeek, OpenAI, Qwen, Ollama, etc.) to assess practical exploitability and remediation steps, with one-click SOAR incident creation.
-
-#### 2. Vulnerability Trends (Submenu: Trends Dashboard / Vuln Library / Vendors & OSV)
-- Trends Dashboard: All-time historical CVE total, current calendar year total, daily actual high/critical additions, daily actual updates, CISA KEV count, and public PoC count; switch between Day, Week, Month, Quarter, and Year to synchronize 1999–2026 trend area charts (with August 2024 NVD backlog spike callout), Three-Ring Overview, Flattened Venn Analysis (`Solvable x Exploit x Remote`), and multi-dimensional distributions.
-- Vulnerability Library, PoC/KEV & Global Instant Search: Press `Cmd/Ctrl+K` for instant global search by CVE-ID, vendor, product, CWE, or keyword. Streamlined search bar with quick Day/Week/Month/Year pickers, collapsible Advanced Filters, live backfill from `CVEProject/cvelistV5` / Google OSV / FIRST EPSS, and full-context Detail Drawer linking directly to SOAR response or AI rules.
-- Vendors & OSV Ecosystem Risk: Vendor Risk Treemap (7-step diverging risk heat map with All/Day/Week/Month/Quarter/Year ranges, metric switching, Top 40/60/100 toggles, and click-to-drill-down) plus OSV ecosystem breakdowns across `npm`, `PyPI`, `Go`, `Maven`, `NuGet`, `Packagist`, `RubyGems`, and `crates.io`.
-
-#### 3. Alert Subscriptions & Multi-Channel Dispatch
-- Supports DingTalk, Feishu (Lark), WeCom, SMS, and Email channels.
-- Custom trigger conditions (Critical only, CISA KEV, EPSS threshold, specific vendors/components), one-click test delivery, and full `alert_logs` audit history.
+### 0. 全局总览：风险驱动安全运营与应急态势大盘
+- 风险驱动运营闭环与全局 AI Security Copilot：基于统一资产与身份主数据（`unified_assets` / `asset_relations` / `unified_identities`）、分类型差异化统一风险引擎（`Risk = f(T, A, E, B, C)` 含统一公式提示、复测验证关闭约束与带有效期豁免）、五大核心运营指标（资产覆盖率、风险验证闭环率、告警有效率、MTTR、MTTD）、核心风险优先队列、统一待办与高风险审批中心（白名单预检、人工审批、执行验证、重试/回滚/转人工补偿与 `platform_audit_logs` 全链路审计）、情报-资产-风险自动碰撞及证据化 AI Security Copilot 侧边助手（`POST /api/copilot/analyze`，所有高风险动作须经人工审批）。
+- 全自动实时应急播报跑马灯(SSE 推送)：融合高热应急漏洞 TOP 6 与全网权威安全媒体最新快讯，后端按配置周期自动抓取全网安全媒体 RSS 并通过 `/api/hot-intel/stream` SSE 实时推送至前端，实现后端更新即前端秒级同步。
+- 网安与数安一体化四维决策视图：顶部 4 阶段 KPI 联动主体视图按真实防御递进逻辑编排 —— 「01 外部威胁」（高热应急漏洞 TOP 6 含披露时间与一键应急 + 页签切换全网权威安全媒体 RSS 实时情报）→「02 风险治理」（暴露面管理按「资产重要性 × 可利用性」综合优先评估 + 数安基线合规与 L3/L4 高敏资产盘点）→「03 检测事件」（SOAR 应急处置进展、MITRE ATT&CK 安全事件与跨场景统一风险事件审计）→「04 防护趋势质量」（防裁剪双曲线近期漏洞与高危披露趋势图、AI 规则 01发现/02检测/03防护 三阶段覆盖度、数据列加密/API 动态脱敏覆盖率、SOAR 修复闭环率与 SLA/MTTR 及 7 官方源/多 IM 联动）；首页采用路由级按需代码分割、渐进式非阻塞渲染、`sessionStorage` 秒开缓存及后端启动/同步后自动预热。
+- 全站中英双语切换(`EN / 中文`)：顶部一键免刷新切换全站界面、弹窗、状态标签与 ECharts 图表，自动跳过代码块确保规则与脚本原样展示。
+- 窄轨图标导航与二/三级展开抽屉：左侧采用 72px 窄一级图标栏最大化内容区视野；点击任一主模块弹出支持固定（Pin）的二/三级菜单抽屉，完整覆盖 9 大业务域全部子页面。
 
 ---
 
-### 02 Incident Response & SOAR
+### 01 情报监测与预警
 
-#### 4. Security Incident War Room (In-Page Tabs: Security Incident War Room / Work Orders & Archive / Playbook Orchestration / Responders & On-Call)
-- Per-Incident One-Click Response Launch & Auto-Routing: Each incident card in the queue provides an inline `Launch Emergency Response` action that automatically references the incident's CVE ID and title (no manual re-entry), selects the matching built-in L1 -> L2 -> L3 tiered playbook (`Vulnerability Standard Response Playbook` or `Security Incident Standard Response Playbook`), executes asset collision and work-order generation, and transitions the incident straight into active remediation.
-- Automatic Closure Upon Full Work-Order Verification: Once every work order under an incident is verified closed (either in the War Room or via external ITSM callback), the SOAR engine automatically closes the incident and displays an `Auto-Close After Full Verification` status badge while retaining a secondary `Manual Close` fallback.
-- Dual-Track Vulnerability & SOC Incident Response: Unified incident queue with All / Vulnerability / SOC Incident filters, explicit type badges, one-click import from Security Events and Unified Risk Audit open alerts, and a rapid SOC containment bar (Source IP Block, Host Micro-Isolation, Session Revocation, C2/Process Termination) persisted directly to the War Room SSE timeline.
-- Focused 3-Tab War Room Layout: Organizes each active incident cleanly into Work Orders & Remediation, Discovery · Detection · Protection (3-stage loop), and Collaboration & Timeline (live SSE timeline + real IM group creation), while linking directly to 03 Asset Governance -> Asset Center and 05 Security Event Center.
-- Cross-Incident Work Order Ledger & Historical Archive: Dedicated Work Orders & Archive view (`GET /api/v1/work-orders`) providing cross-incident search by work order ID, CVE, host, owner, business unit, and external ticket ID, with open/closed/SLA-overdue filters, CSV export, and one-click external ticketing dispatch.
-- Visual Playbook Orchestration & ITSM Ticketing Integration:
-  - Add, enable/disable, and reorder execution steps across 7 real action types: Role-Based Task Assignment (`role_assign` with L1/L2/L3 tiering), Enterprise Asset Collision (`asset_match`), Attack Surface Scan & Auto-Fix (`edr_scan_fix`), 3-Stage AI Rule Binding (`ai_rule_bind`), External ITSM Ticket Dispatch (`itsm_ticket`), IM Group Webhook Notification (`im_webhook`), and External HTTP/REST API Callback (`http_callback`).
-  - Native ITSM Connectors & Bi-Directional Sync: Built-in connector management (`/api/v1/ticket-connectors`) with connectivity testing for Jira, ServiceNow, Feishu Approval, DingTalk OA, ZenTao, and Custom REST ticketing systems, plus bi-directional callback webhook (`/soar/api/v1/work-orders/external-callback`) that updates SOAR work orders and auto-closes incidents upon remote completion.
-  - Real Incident Chat Group Creation & Member Invite: Official OpenAPI integration for Feishu (`/open-apis/im/v1/chats`), DingTalk (`/chat/create`), and WeCom (`/cgi-bin/appchat/create`) to create dedicated incident war-room groups and invite selected role members directly from the War Room.
+#### 1. 全网热点情报与企业组件应急研判(Hot Intel Radar)
+- 降噪聚焦企业通用组件与近 14/30 天高危保底召回：内置 99+ 企业高频核心组件白名单（精准识别 Linux 内核、Node.js、Nginx/Tomcat/Spring/WebLogic、MySQL/PostgreSQL/Redis/Kafka/ClickHouse/ES、Docker/Kubernetes/Harbor/Jenkins/GitLab 等），采用双路候选池确保近 14/30 天新披露核心组件超危/高危漏洞不被历史老洞挤出，并对新洞做时效加权、对超过 90 天的非活跃老洞引入衰减。
+- 实时舆情聚合与媒体组件联动热度：自动抓取`BleepingComputer`、`The Hacker News`、`Wiz Blog`、`Google Cloud Security`、`Reddit r/netsec`、`Reddit r/cybersecurity`、`Ars Technica`、`Wired`等主流安全媒体RSS，当媒体报道核心组件高危漏洞未写明 CVE 号时自动关联同期（±3 天）同组件高危漏洞并加权，综合计算炒作热度(`hype_score`)、利用难度(`exploit_ease_score`)与应急优先级(`emergency_score`)。
+- AI智能研判与一键立案：支持调用已配置的DeepSeek/OpenAI等大模型对高热CVE做实战利用难度与应急建议研判，并一键启动SOAR应急响应。
 
----
+#### 2. 漏洞趋势（折叠子菜单：趋势大盘 / 漏洞情报库 / 厂商与生态）
+- 趋势大盘：展示历史全库总数、当前自然年累计、每日实际新增高/超危、每日更新、CISA KEV 与公开 PoC 统计；支持按日/周/月/季度/年度切换，联动 1999~2026 趋势图（含底部 `dataZoom` 缩放与 2024 年 8 月 NVD 积压清理说明）、三环图、扁平化三维度韦恩图与多维分布图。
+- 漏洞情报库（含 PoC/KEV 与全局秒搜）：支持 `Cmd/Ctrl+K` 快捷全局秒搜、时间快捷选择与可折叠高级筛选，并支持输入任意标准 `CVE-YYYY-NNNN+` 实时回源 `CVEProject/cvelistV5`、Google OSV 与 FIRST EPSS 入库；详情抽屉一键发起 SOAR 应急或生成 AI 规则。
+- 厂商与生态：厂商漏洞风险热力树图（Treemap，7 级高/超危占比色阶与点击下钻）及 8 大 OSV 开源生态分布。
 
-### 03 Asset Governance
-
-#### 5. Independent Asset Center (Unified Fabric / Hosts / Databases / Containers / Websites / Collectors)
-- Compact Single-Row KPI Strip & Unified Asset Fabric (`统一底座`): Streamlined 6-column top KPI bar paired with a unified asset governance fabric implementing UUID + multi-dimensional fingerprint identity (never using IP alone as primary key), 5-stage asset lifecycle (`discovered` -> `registered` -> `active` -> `changed` -> `decommissioned`), asset data quality telemetry (source confidence, last-seen freshness, completeness score), ownership metadata (owner, business unit, system tier, environment), and asset dependency relations (`host -> component -> application -> database`).
-- Business Attributes, Multi-Tag Tree Standard & Batch Tagging (`GET/PUT /api/asset-platform/business-profiles`, `POST /api/asset-platform/batch-tag`, `PATCH /api/asset-platform/hosts|databases|websites/:id`, `POST /api/asset-platform/scan-target`): Supports persistent business metadata and multi-tag standard trees (`tags_json`) across hosts, databases, and websites, with row checkboxes and a batch-tagging modal (`append`/`replace` modes plus optional attribute overrides). Host rows expose `SOAR Action` and `More` (`SOAR Action`, `View Details`, `Edit`, `Scan`, `Delete`).
-- Host Assets (Auto-Mapping API + Native EDR Client + Scripts + Ansible + Manual): Unified host ledger with source-channel filtering (`API / EDR Client / Script / Ansible / Manual`) and a 5-mode Host Onboarding Modal. API Push/Pull ingestion (`POST /api/asset-platform/hosts/preview-map`, `POST /api/asset-platform/hosts/batch`, and cloud/PAM sync) automatically unwraps nested cloud/CMDB/bastion envelopes, flattens tags/labels, matches 60+ bilingual field aliases, and normalizes criticality, environment, sensitivity, and status values with a live mapping preview table. All agent/script/Ansible paths distribute the native `edr/client/` v1.6.12 205-rule collector (`collect_server_info_v1.6.12_20261211.py`, `services.yaml`, `collect_v1.6.12_20261211.go`) reporting directly to `/edr/api/ingest`.
-- Database Assets (API Sync + Manual + TCP/Protocol Probe): Supports manual registration or RDS/API discovery across PostgreSQL, MySQL, Redis, MongoDB, ClickHouse, Oracle, and SQL Server, paired with live TCP/handshake probing (`POST /api/asset-platform/databases/:id/scan`) measuring latency and banners.
-- Website Assets (Root-Domain Discovery + Domain/IP HTTP & TLS Probe): Discovers active subdomains from root domains via concurrent DNS resolution (`POST /api/asset-platform/websites/discover-domain`), supports manual domain or IP entry, and extracts HTTP status, HTML titles, `Server`/tech stack headers, and TLS certificate issuers.
-- Open-Source Collectors, Cloud/PAM Connectors & Ansible SSH: Integrates native 205-rule read-only fingerprint collectors (`v1.6.12`), an open-source agent onboarding gateway (`osquery`, `Telegraf`, `Node Exporter`, `Wazuh`, `Zabbix`, `Salt Minion` via `/api/asset-platform/agents/heartbeat`), encrypted Cloud/PAM/DB API connectors (`/api/asset-platform/integrations`), and agentless Ansible SSH collection.
+#### 3. 高危预警订阅
+- 支持钉钉、飞书、企业微信、短信、邮件 5 大通道，支持自定义触发条件、一键测试推送与完整 `alert_logs` 推送审计。
 
 ---
 
-### 04 Risk Governance
+### 02 应急响应处置(SOAR)
 
-#### 6. Exposure Management (EASM) (Collapsible 4 Sub-Menus: Vulnerabilities / High-Risk Ports / ACL Audit / Weak Passwords & Identity Exposure)
-- 5-Pillar Exposure Management Overview: Unifies External Attack Surface, CAASM Asset Correlation, Vulnerability Management, Configuration Risk Assessment, and Identity & Privilege Exposure into a cohesive exposure bar prioritizing risks via Asset Criticality x Exploitability (`0–100` composite score and `P0 / P1 / P2 / P3` tiers).
-- Vulnerabilities (`vulns`): Unifies EDR vulnerabilities, scanner tool API results (Nuclei/Trivy/CSV), code audit results (`POST /api/attack-surface/code-audit/ingest` supporting SARIF 2.1.0, Semgrep JSON, SonarQube JSON, and CSV), and manual uploads into the single standardized `attack_surface_findings` table (including `cwe_id`, `rule_id`, `repo_name`, `file_path`, `line_number`, `language`, and `code_snippet`), with Ansible SSH patching and one-click escalation into SOAR.
-- High-Risk Ports (`ports`): Dedicated view for EDR-discovered exposed ports and scanner/manual port reports (`JSON / JSONL / CSV / Nmap XML` auto-parsed via `/api/attack-surface/ingest`), classifying internet-facing vs internal lateral exposure with inline host fingerprint context and SOAR escalation.
-- ACL Audit (`acl_audit`, `/api/acl-audit/*`): Pure firewall/ACL compliance audit workspace displaying strictly ACL-relevant KPIs and findings — over-permissive CIDRs/ports (`any-to-any`, broad subnets, internet high-risk ports), redundant/shadowed rules (`acl-first-match` vs `application-form`), expired/expiring policies, and orphan policies bound to offline assets or decommissioned business systems. Asset edits/deletions and business-system decommissions automatically trigger re-audits and unread alerts (`acl_audit_alerts`).
-- Weak Passwords & Identity Exposure (`weak_pass`): Aggregates EDR weak-credential findings, identity exposure records, scanner report API feeds, and manual CSV/JSON/single-item uploads (supporting English and Chinese column headers), allowing status triage (`open / fixed / ignored`), deletion, and one-click SOAR escalation.
-
----
-
-### 05 Security Event Center (MITRE ATT&CK)
-
-#### 7. Independent Security Event Center (ATT&CK Closed-Loop Workbench / Event Duty Stream / Unified Risk Audit / API Integration)
-- MITRE ATT&CK Detection Knowledge Framework (`GET /api/alerts/attack-coverage`): Maps security events across 8 core ATT&CK tactics and techniques (Initial Access, Execution, Persistence, Privilege Escalation, Defense Evasion, Credential Access, Lateral Movement, Exfiltration) with real-time detection rule coverage heatbars and active alert counts.
-- Auto-Correlation & 5-Stage Closed-Loop Workbench (`POST /api/alerts/auto-correlate`): Automatically merges related alerts into unified security incidents and walks responders through `Security Event -> Impacted Assets -> Correlated Risks & Detection Rules -> Controlled Remediation -> Attack-Stop Verification & Evidence Retention`.
-- Controlled Automated Remediation, Failure Compensation & Evidence Retention: Supports high-risk human approval gating before executing host isolation, IP blocking, WAF rule push, or account disablement; includes failure compensation (`retry`, `rollback`, `manual handoff`), post-action verification confirming attack cessation and risk closure, and full execution audit logs (operator, timestamp, result).
-- API-Driven External Event Stream & Unified Risk Audit (`/api/security-events`, `/api/data-security/audit/ingest`): Receives alerts from SIEM, SOC, NDR, Firewall, WAF, EDR, and cloud security platforms via Webhook Push (`POST /api/security-events/ingest/:sourceId` with `X-Ingest-Token`) or reserved API Pull connectors, unifies 5-scenario risk event auditing (`data_exfiltration`, `privilege_abuse`, `db_risk_op`, `api_security`, `host_intrusion`), and supports one-click SOAR dispatch.
+#### 4. 安全事件作战室（页内页签：安全事件作战室 / 工单与历史归档 / 应急流程编排 / 人员与值班）
+- 列表卡片一键启动应急与分类型自动编排：在「应急响应事件列表」的每条事件卡片上直接提供「启动应急响应」入口，自动引用该事件的 CVE 编号与标题（无需手工二次填写），按事件类型自动匹配内置两套 L1→L2→L3 分级剧本（「漏洞标准应急编排流程」与「安全事件标准应急编排流程」），自动执行资产碰撞与工单下发并转入处置状态。
+- 工单全验自动结案与手动兜底：当事件下所有处置工单完成复测验证（无论在作战室操作或外部 ITSM 回调完成），引擎自动完成事件结案并在作战室展示「工单全验后自动结案」状态徽标，同时保留次级「手动结案」兜底操作。
+- 漏洞应急与 SOC 安全事件双轨协同处置：统一事件队列提供「全部 / 漏洞应急 / SOC安全事件」分类筛选与明确类型徽章；支持一键引入安全事件与统一风险审计开放事件转入作战室；针对 SOC 事件内置快速遏制栏（封禁攻击源 IP、隔离受影响主机、吊销异常会话、阻断外联/查杀进程），处置动作实时持久化并推送至作战室 SSE 时间线。
+- 聚焦三页签作战室布局：将单个事件的作战室拆分为「处置与工单」、「发现·检测·防护」、「协同与时间线」三个专注页签，消除长页面滚屏干扰；直连「03 资产治理 → 资产中心」与「05 安全事件中心」。
+- 跨事件工单与历史归档台账：独立「工单与历史归档」视图（`GET /api/v1/work-orders`），支持跨所有历史与进行中事件按工单号、CVE、资产主机、责任人、业务线、SLA 超期与外部单号检索、CSV 导出及一键下发外部工单平台。
+- 可视化应急流程编排与工单系统集成：
+  - 支持自由增删、启停及上下调整节点顺序，内置 7 类真实执行节点：按 L1/L2/L3 角色派单(`role_assign`)、企业资产碰撞(`asset_match`)、暴露面发现与一键治理(`edr_scan_fix`)、关联 AI 规则(`ai_rule_bind`)、下发外部工单系统(`itsm_ticket`)、IM 群 Webhook 推送(`im_webhook`)、外部 HTTP/REST API 回调(`http_callback`)。
+  - 原生外部工单系统对接与双向回传：内置 Jira、ServiceNow、飞书审批、钉钉 OA、禅道及通用 REST 工单连接器管理与连通性测试（`/api/v1/ticket-connectors`），支持编排自动建单或手动下发；双向回调接口（`/soar/api/v1/work-orders/external-callback`）在外部工单完结后自动流转 SOAR 状态并触发自动结案。
+  - 一键拉真实应急群 / 加人进群：直接对接飞书、钉钉、企业微信官方建群与拉人 OpenAPI，在作战室勾选角色成员即可一键拉建专属应急群并随时邀请新成员。
 
 ---
 
-### 06 Rule & Defense Capabilities
+### 03 资产治理
 
-#### 8. Defense Rules Center (Detection Rules vs Prevention Rules & 7-Stage Policy Lifecycle)
-- Clear Separation of Detection Rules vs Prevention Rules: Unified management console that explicitly separates Detection Rules (anomalous login, webshell, malicious behavior, SIEM/IDS detection models) from Prevention Rules (WAF blocking, firewall ACL enforcement, EDR isolation) so execution semantics and efficacy metrics are never conflated.
-- 7-Stage Policy Lifecycle Governance (`/api/defense-rules`, `/api/p1/defense-rules/*`): Covers Policy Creation (template / manual / AI-assisted), Policy Review (risk evaluation, conflict check, approval), Policy Testing (simulation & canary dry-run), Policy Publishing (API dispatch & batch release with mandatory secondary risk confirmation modal), Policy Monitoring (active status & live readback verification), Policy Reclamation (expiration tracking & automated expired-rule revocation), and Policy Audit (change history, owner, version `vN`, linked request ticket `ticket_no`, and linked CVEs).
-- Reserved API Connectors & Export (`/api/defense-rules/connectors`, `/api/defense-rules/export`): Provides reserved outbound REST API connectors for Firewall, WAF, EDR, and Detection Models, pull-based rule export, one-click sync from AI Studio (`POST /api/defense-rules/sync-ai`), and complete dispatch audit trails.
-
-#### 9. AI Detection & Defense Studio (Integrated inside Defense Rules Center)
-- Embedded as a helper tab (`AI Rules Studio`) directly inside Defense Rules Center (`06 Rule & Defense Capabilities`), connecting to DeepSeek, OpenAI, Qwen, Google Gemini, local Ollama, or any OpenAI-compatible endpoint with optional AES-256-GCM API key encryption at rest.
-- Per-channel enable/disable switches, unified API URL and key configuration, live connectivity testing with categorized error diagnostics (401/402/404/429/timeout/unreachable).
-- Batch sequential task queue supporting ModSecurity WAF virtual patches, Suricata/Snort IDS rules, harmless Nuclei YAML templates, Sigma SIEM log rules, and Python compliance audit scripts, with live `PENDING/RUNNING/OK/REUSED/FAILED` status tracking and local rule deduplication.
-- Inline code editing, real syntax validation & dry-run payload simulation (`POST /api/ai/validate-rule`) across all 5 rule types, and one-click publishing to the Defense Rules Center (`POST /api/defense-rules`).
+#### 5. 独立资产中心（统一底座 / 主机 / 数据库 / 容器 / 网站 / 采集与平台对接）
+- 紧凑单行 6 列指标栏与统一资产底座（`统一底座`）：顶部 KPI 收缩为紧凑单行 6 列布局，同时内置统一资产治理底座，实现 UUID + 多维指纹唯一标识（不以 IP 作为唯一主键）、五阶段资产生命周期（发现 → 登记 → 运行 → 变更 → 下线）、资产数据质量监控（来源可信度、最近发现时间、数据完整性）、资产归属信息（责任人、业务部门、系统等级、环境）及资产依赖关系图谱（主机 → 组件 → 应用 → 数据库）。
+- 业务属性、树形标准多标签与批量打标（`GET/PUT /api/asset-platform/business-profiles`、`POST /api/asset-platform/batch-tag`、`PATCH /api/asset-platform/hosts|databases|websites/:id`、`POST /api/asset-platform/scan-target`）：支持在主机、数据库与网站全类资产上维护业务属性及多标签（`tags_json`，基于四类企业标准标签树与自定义标签），列表提供勾选框与「批量打标」弹窗（支持追加/覆盖模式及可选属性批量覆盖）；主机明细行提供直达 `SOAR处置` 与 `更多 ▾`（保留 5 项：`SOAR处置`、`查看详情`、`编辑`、`检测`、`删除`）。
+- 主机资产（自动字段解析 API + 原生 EDR 客户端 + 采集脚本 + Ansible + 手工录入）：统一主机台账内置多来源筛选（`API / EDR客户端 / 脚本 / Ansible / 手工`）与五合一接入弹窗；API 接入新增自动字段解析与映射预览接口（`POST /api/asset-platform/hosts/preview-map`）并升级 `POST /api/asset-platform/hosts/batch` 及云平台/PAM 拉取同步，自动解包嵌套云厂商/堡垒机/中文 CMDB JSON、展开标签并匹配 60+ 中英文字段别名，自动标准化重要性、环境、密级与状态；EDR 客户端、Linux/Windows/Python 引导脚本与 Ansible 统一调度原生 `edr/client/` v1.6.12（205 规则）采集器直报 `/edr/api/ingest`。
+- 数据库资产（接口对接 + 手工添加 + TCP/协议扫描）：支持 PostgreSQL、MySQL、Redis、MongoDB、ClickHouse、Oracle、SQL Server 实例的手工录入或 API 对接，内置实时 TCP 连通与安全握手扫描（`POST /api/asset-platform/databases/:id/scan`），精确采集可达状态、时延与服务 Banner。
+- 网站与域名资产（一级域名探测 + 域名/IP 手工添加与 HTTP/TLS 探测）：支持输入一级域名自动批量解析子域并识别存活站点（`POST /api/asset-platform/websites/discover-domain`），同时支持手工录入域名或 IP 地址并实时探测 HTTP 状态码、网页标题、Server 技术栈与 TLS 证书。
+- 采集器与平台对接中心：支持 AegisOps v1.6.12 只读指纹采集器、开源公开 Agent 接入网关（`osquery`、`Telegraf`、`Node Exporter`、`Wazuh`、`Zabbix`、`Salt Minion` 通过 `/api/asset-platform/agents/heartbeat` 上报）、AES-256-GCM 凭证加密的云平台/PAM/数据库 API 对接（`/api/asset-platform/integrations`），以及无代理 Ansible SSH 批采与漏洞修复连接器。
 
 ---
 
-### 07 Data Security Governance
+### 04 风险治理
 
-#### 10. Data Security Center (6 Collapsible Sidebar Sub-Menus)
-- Data Assets (`db_table`, `api_endpoint`, `account_data`): Live PostgreSQL schema/table/column/row discovery (`information_schema` & `pg_class`), REST API sensitivity inventory, and platform/IAM account repositories.
-- Data Lineage: Interactive dot-grid canvas supporting Table-Level Lineage (`表级血缘`), Column-Level Lineage (`字段血缘`), and Relational App-Call Lineage (`应用调用血缘`), distinguishing Hive big-data ETL flows from PostgreSQL/API call relationships with zoom/focus controls and an Asset Information side panel.
-- Data Catalog: Tree-structured navigation organized by asset type (`db_table`, `api_endpoint`, `account_data`) and data domain on the left, paired with aggregate counts, sensitivity summaries, sortable detail tables, and field/column schema inspection on the right.
-- 4-Stage Classification & Grading Workflow:
-  - Stage 01 Category Tree & Identification Rules: Multi-level (up to 4 levels) classification category tree (`dsc_classification_categories`), multi-dimensional regex matching (`field` / `content` / `comment`) with `AND / OR` combinators, AI semantic recognition, and 4 built-in compliance template suites (`GB/T 43697`, `JR/T 0197`, `PIPL / GDPR`, and developer secrets).
-  - Stage 02 Identification Task Scheduling (`dsc_classification_tasks`): Supports one-time, daily, weekly, and monthly scheduled scans with scope selection and a mandatory secondary risk confirmation modal before execution.
-  - Stage 03 Recognition Results & Manual Verification: Displays sensitivity distribution across `L1`–`L4`, supports inline manual level/category revision (`PATCH /api/data-security/assets/:id/classification`), and provides batch AI review/apply (`POST /api/data-security/classification/ai-scan`, `POST /api/data-security/classification/apply`).
-  - Stage 04 Online Rule Test Sandbox (`POST /api/data-security/rules/test`): Live dry-run validation of regex and semantic rules against sample fields and values.
-- Static Encryption & Dynamic Masking:
-  - Column Encryption (`column_encryption` with KMS aliases, key rotation cycles, and apply scenes) and Data & Volume Encryption (`data_encryption` for TDE/backup/TLS policies).
-  - 3-Step Static Masking Job Wizard (`dsc_static_masking_jobs`): Guided step-by-step creation (`01 Target Selection -> 02 Algorithm Selection -> 03 Masking Storage Target`) with real-time before/after sample previews and a secondary risk confirmation modal before job launch.
-  - Dynamic Masking & Algorithm Testbench (`POST /api/data-security/api-masking/transform`): Supports masking, AES-256-GCM field encryption/decryption, SHA-256 pseudonymization, fixed replacement, truncation/generalization, format-preserving shuffle, and role-whitelist bypass (`whitelist_roles`).
-- Data Security Baselines: Multi-domain compliance baseline inspection (`high` / `medium` / `low` risk filtering and on-demand `POST /api/data-security/baselines/scan`) across Identity Auth, Column Key Management, Data/Backup Encryption, Dynamic Masking/DLP, API Access Control, and Audit Retention; risk event auditing routes directly into 05 Security Event Center -> Unified Risk Audit.
+#### 6. 暴露面管理（EASM）（左侧可折叠 4 项子菜单：漏洞 / 高危端口 / ACL审计 / 弱口令与身份暴露）
+- 五大暴露面治理支柱：统一纳管外部攻击面、CAASM 资产关联、Vulnerability 漏洞管理、Configuration 配置风险评估与 Identity 身份权限暴露，结合「资产重要性 × 可利用性」计算 `0–100` 综合风险分与 `P0/P1/P2/P3` 治理优先级。
+- 漏洞（`vulns`）：将 EDR 多资产漏洞、扫描工具 API（Nuclei/Trivy/CSV）、代码审计结果（`POST /api/attack-surface/code-audit/ingest`，自动解析 SARIF 2.1.0、Semgrep JSON、SonarQube JSON 与 CSV）及手工上传报告全部统一落入 `attack_surface_findings` 标准表字段（含 `cwe_id`、`rule_id`、`repo_name`、`file_path`、`line_number`、`language`、`code_snippet`），支持统一筛选、Ansible 修复与一键转交 SOAR。
+- 高危端口（`ports`）：独立管理 EDR 发现的暴露端口及端口探测工具报告（支持 `JSON / JSONL / CSV / Nmap XML` 自动解析），按公网与内网分类治理并支持一键转交 SOAR。
+- ACL审计（`acl_audit`，`/api/acl-audit/*`）：纯净的防火墙 ACL 合规审计工作台（仅展示 ACL 审计相关指标，去除无关全局风险卡片），自动检测过粗/高危暴露（Any-to-Any、宽网段、互联网高危端口）、冗余/遮蔽策略（区分 `acl-first-match` 与 `application-form` 模型）、过期/14天临期策略，以及与离线资产或已下线业务系统绑定的孤儿策略；资产中心编辑/删除资产或标记业务系统下线时自动触发重审计并生成未读提示（`acl_audit_alerts`）。
+- 弱口令与身份暴露（`weak_pass`）：统一纳管 EDR 弱口令检测结果、身份权限暴露记录、工具扫描报告 API 推送与人工报告上传/单条录入（自动识别中英文 CSV 表头），支持来源筛选、处置闭环与 SOAR 应急立案。
 
 ---
 
-### 08 Platform & System Management
+### 05 安全事件中心（MITRE ATT&CK）
 
-#### 11. Data Source, Unified Connector Hub & Real-Time Media Broadcast Config
-- CVE Vulnerability Feeds: Manage all 7 official feeds and custom data sources with Cron schedules, enable toggles, manual sync triggers, and `sync_logs` audit history.
-- Unified Connector Hub (`unified_connectors`): Centralized lifecycle and health-check management for `collector`, `query`, and `actuator` connectors across asset discovery, threat intelligence, ITSM, and defense enforcement.
-- Unified 1-Hour Threat Intel Pipeline & Real-Time Broadcast Config: Visually enable/disable the aligned background schedule (`5 / 15 / 30 / 60 / 120 min`, defaulting to every 1 hour and taking effect immediately without restart). Each cycle sequentially executes: 1) Official `CVEProject/cvelistV5` Delta ZIP incremental sync -> 2) CISA KEV & FIRST EPSS sync -> 3) Security Media RSS fetch -> 4) Unified cache invalidation (Trends + Hot Intel) -> 5) Deduplicated high-risk alert subscription dispatch -> 6) Instant `/api/hot-intel/stream` SSE broadcast to all connected browsers.
-
-#### 12. Authentication, Platform Audit & Live System Telemetry
-- Mandatory Login Gate & Clean Auth Console: All platform menus and views require authentication first via a clean light centered login/registration page (`src/components/LoginPage.tsx`) backed by server-side SVG CAPTCHA, salted `scrypt` password hashing, SHA-256 session tokens, unified RBAC, and `login_audit_logs`.
-- Unified Platform Operation & Automation Audit (`platform_audit_logs`): Dedicated audit tab recording all risk overrides, high-risk approval decisions, automated containment executions, rollbacks, and policy dispatches with actor, timestamp, and payload trace.
-- Bottom-left live telemetry widget polling CPU usage, memory usage, database storage size, and active online users every 10 seconds.
+#### 7. 独立安全事件中心（ATT&CK 事件闭环工作台 / 事件值守流 / 统一风险审计 / API 对接配置）
+- MITRE ATT&CK 检测分析框架（`GET /api/alerts/attack-coverage`）：围绕 8 大核心攻击战术与技术（初始访问、执行、持久化、权限提升、防御规避、凭据访问、横向移动、数据渗出）实时展示检测规则覆盖度热力条与活跃告警统计。
+- 事件自动归并与五步闭环工作台（`POST /api/alerts/auto-correlate`）：自动将多条关联告警归并为同一安全事件，并按「安全事件 → 影响资产 → 关联风险与检测规则 → 受控处置动作 → 效果验证与证据留存」全链路推进闭环。
+- 高风险处置审批、失败补偿与证据留存：对主机隔离、封禁 IP、下发 WAF 规则、禁用账号等高风险动作强制人工审批；支持执行失败后的重试、一键回滚或转人工补偿；支持处置后效果验证（确认攻击停止、风险消除）与完整操作人/时间/结果留证。
+- 外部平台事件 API 值守流与统一风险审计（`/api/security-events`、`/api/data-security/audit/ingest`）：接收 SIEM、SOC、NDR、防火墙、WAF、EDR 与云安全平台推送的安全事件（Webhook `POST /api/security-events/ingest/:sourceId` 含 `X-Ingest-Token` 校验）与预留主动 API 拉取源，同时内置五大场景统一风险审计（数据防泄漏、特权越权、数据库高危操作、API 异常与主机入侵）及一键 SOAR 处置联动。
 
 ---
 
-### 09 Other
+### 06 规则与防护能力
 
-#### 13. AgenticSOC Security Detection (Full Autonomous SOC Suite)
-- Retained under the `09 · Other` menu group as a standalone full-featured autonomous detection workspace with 5 collapsible sub-menus: Duty Console (`command`), Incidents (`Cases & 6-Agent Investigation` / `Unified Risk Audit` / `4-Layer Noise Reduction`), Asset Threats (`Asset Threat Story & Containment` / `Org Topology & Lateral Paths` / `Exposures & Toxic Combinations`), Detection Rules (`Detection Models (DaC)` / `6-Agent Mesh`), and Integrations (`Data Sources (OCSF)` / `LLM Inference Setup` / `MCP Tools & Guardrails` / `Alerts & Ticketing` / `Token & Cost Quotas`).
-- Backed by `/agentic-soc/api/*` and PostgreSQL persistence, supporting SSH brute-force replay validation, 4-layer log noise reduction, unified 5-scenario risk audit (`POST /api/data-security/audit/ingest`), toxic combination ranking, and one-click SOAR escalation.
+#### 8. 防护规则中心（检测规则与防护规则分离 · 策略 7 阶段全生命周期）
+- 检测规则与防护规则清晰分离：统一纳管但严格区分 Detection Rules（检测规则：异常登录、WebShell、恶意行为、SIEM/IDS 检测模型）与 Prevention Rules（防护规则：WAF 拦截、防火墙访问控制、EDR 隔离），避免执行逻辑与效果评估混淆。
+- 策略 7 阶段全生命周期治理（`/api/defense-rules`、`/api/p1/defense-rules/*`）：完整覆盖策略创建（模板/人工/AI 辅助）、策略审核（风险评估、冲突检测、审批）、策略测试（模拟验证与灰度测试）、策略发布（API 下发与批量发布，强制弹窗二次风险确认防误影响业务）、策略监控（生效状态与回读校验）、策略回收（过期检查与自动撤销过期策略）及策略审计（变更记录、责任人、版本号 `vN`、关联申请单号 `ticket_no` 与关联 CVE）。
+- 预留 API 对接与规则导出（`/api/defense-rules/connectors`、`/api/defense-rules/export`）：为防火墙、WAF、EDR 与检测模型预留标准 REST API 连接器配置，支持规则导出、一键从 AI 工坊同步（`POST /api/defense-rules/sync-ai`）及完整下发审计记录。
+
+#### 9. AI检测和防护规则工坊（已并入防护规则中心辅助工具）
+- 作为「AI规则工坊（辅助工具）」页签内置于「06 规则与防护能力 → 防护规则中心」，支持接入 DeepSeek、OpenAI、通义千问(Qwen)、Google Gemini、本地 Ollama 及任意 OpenAI 兼容接口，支持应用层 AES-256-GCM 静态密钥加密、连通性分类诊断与 5 类防御规则批量队列生成及本地库复用。
+- 内置规则代码编辑、语法校验与报文模拟测试台（`POST /api/ai/validate-rule`），覆盖 ModSecurity、Suricata、Nuclei、Sigma 与 Python 巡检脚本的语法/正则/安全合规检查及测试样本命中判定，并支持一键发布至防护规则中心（`POST /api/defense-rules`）。
 
 ---
 
-## 2. Official Data Sources & Scale
+### 07 数据安全治理
 
-All data is synced directly from official upstream feeds and public security media with zero mock data, joined via `cve_id`:
+#### 10. 数据安全中心（左侧 6 项可折叠子菜单）
+- 数据资产：自动扫描 PostgreSQL 全库表结构与行规模（`information_schema` / `pg_class`），并纳管核心 REST/SSE API 接口与 IAM 账号库（`users` / `soar_responders`）。
+- 数据血缘：交互式点阵画布支持「表级血缘」、「字段血缘」与「应用调用血缘」三视图切换，区分大数据 Hive ETL 血缘（表级与字段级脱敏传递）与关系型数据库应用调用关系，支持节点点击切换中心、上下游折叠、画布缩放及右侧资产信息面板。
+- 数据目录：采用左树右表结构，左侧按库表、API 接口与账号数据三级类型树及下属数据域折叠展示数量与高敏统计，右侧集中呈现节点汇总指标、资产明细列表及字段/属性结构检查面板。
+- 四阶段智能分类分级工作流：
+  - 01 分类体系与识别规则：支持最多 4 级分类分级目录树（`dsc_classification_categories`），支持字段名/内容/注释三维度正则与 `AND/OR` 组合逻辑、AI 大模型语义识别及 4 套合规模板库（`GB/T 43697`、`JR/T 0197`、`PIPL / GDPR`、研发凭据套件）。
+  - 02 识别任务调度（`dsc_classification_tasks`）：支持单次/每日/每周/每月定时扫描任务创建与执行，启动前强制弹窗二次风险确认。
+  - 03 识别结果与人工核验：展示 `L1`~`L4` 分级统计，支持行内人工修正分类分级（`PATCH /api/data-security/assets/:id/classification`）以及批量 AI 识别复核与一键写回（`POST /api/data-security/classification/ai-scan`、`POST /api/data-security/classification/apply`）。
+  - 04 规则在线测试沙箱（`POST /api/data-security/rules/test`）：支持实时输入样例字段与值验证规则命中效果。
+- 静态加密与动态脱敏：
+  - 静态加密·列加密（KMS 别名绑定、轮转周期与场景管理）与静态加密·数据与卷加密（表空间 TDE/备份归档/传输层策略）。
+  - 三步向导式静态脱敏任务（`dsc_static_masking_jobs`）：严格按「01 目标选择 → 02 算法选择 → 03 脱敏存储目标」分步创建任务，内置脱敏前后实时样例预览，启动任务前强制弹窗二次风险确认。
+  - 动态脱敏与算法演练台（`POST /api/data-security/api-masking/transform`）：支持掩码遮蔽、AES-256-GCM 加解密、SHA-256 哈希假名化、固定替换、截断泛化、格式保留扰动 6 大类算法与角色豁免白名单放行（`whitelist_roles`）。
+- 数据安全基线：覆盖身份安全、列加密与密钥管理、数据与备份加密、动态脱敏与 DLP、接口访问控制、日志审计留存六大检查域，支持高/中/低危筛选与一键基线重扫描（`POST /api/data-security/baselines/scan`），并将风险事件审计统一联动至「05 安全事件中心 → 统一风险审计」。
 
-| Source | Official Repository / Feed | Coverage | Verified Volume |
+---
+
+### 08 平台与系统管理
+
+#### 11. 数据源、统一连接器中心与实时播报配置
+- CVE 漏洞数据源管理：可视化管理 7 大官方数据源与自定义源，支持 Cron 调度配置、启停开关、手动触发同步与 `sync_logs` 审计追踪。
+- 统一连接器中心（`unified_connectors`）：统一管理采集（`collector`）、查询（`query`）、执行（`actuator`）三类外部连接器，提供配置维护与实时健康检查。
+- 统一 1 小时全链路情报同步与实时播报配置：可视化配置全链路定时同步开关与周期（`5 / 15 / 30 / 60 / 120 分钟`，默认每 1 小时，保存后无需重启立即生效）。每轮按顺序严格对齐执行：1) 拉取 `CVEProject/cvelistV5` 官方 Delta ZIP 增量包 → 2) 同步 CISA KEV 与 FIRST EPSS → 3) 拉取安全媒体 RSS → 4) 统一清空趋势大盘与热点排行缓存 → 5) 执行已启用高危预警订阅去重推送 → 6) 通过 `/api/hot-intel/stream` SSE 广播通知所有在线浏览器静默刷新。
+
+#### 12. 账号与安全审计及实时系统监控
+- 强制登录门禁与简洁浅色登录页：访问全站功能前需通过简洁清爽的浅色单卡片登录/注册页（`src/components/LoginPage.tsx`）完成认证；保留服务端 SVG 图形验证码、`scrypt` 随机加盐密码存储、SHA-256 会话令牌、统一管理员 RBAC 鉴权与 `login_audit_logs` 审计。
+- 平台操作与自动化审计（`platform_audit_logs`）：内置独立审计页签，完整记录风险状态变更、高风险审批决策、自动化遏制执行、回滚操作与策略下发日志。
+- 左下角每 10 秒实时展示 CPU、内存、数据库存储大小与在线人数。
+
+---
+
+### 09 其他
+
+#### 13. AgenticSOC 安全检测（完整自主研判套件）
+- 原重量级 AgenticSOC 值守台与自主研判套件归入「09 · 其他」菜单组，保留 5 项可折叠子菜单：值守台、事件调查（安全事件与六岗调查 / 统一风险审计 / 四层日志降噪）、资产威胁（单资产威胁溯源与止血 / 组织拓扑与越权路径 / 暴露与有毒组合）、检测规则（风险检测模型 DaC / 六岗智能体编排）、接入设置（数据源 OCSF / 大模型推理配置 / MCP 工具与护栏 / 告警通道与工单 / Token 与成本配额）。
+- 基于 `/agentic-soc/api/*` 与 PostgreSQL 持久化，支持 SSH 暴力破解回放验证、四层日志降噪、五大场景统一风险审计（`POST /api/data-security/audit/ingest`）、有毒组合排序与一键转交 SOAR。
+
+---
+
+## 二、7大官方漏洞源与8大安全媒体舆情源
+
+| 数据源 | 官方仓库/直链 | 作用维度 | 实测入库规模 |
 | :--- | :--- | :--- | :--- |
-| CVEProject/cvelistV5 | `https://github.com/CVEProject/cvelistV5` | Full CVE master records (1999–present), CVSS v3/v2, CWE, vendors & products | 424,661 CVEs (1999–2026) |
-| Google OSV | `https://github.com/google/osv.dev` | Exact affected and fixed package version ranges across 8 ecosystems | 65,799 deduplicated ranges |
-| CISA KEV | `https://www.cisa.gov/known-exploited-vulnerabilities-catalog` | Confirmed Known Exploited Vulnerabilities catalog | 1,821 KEV records |
-| FIRST EPSS | `https://www.first.org/epss/` | 30-day exploitation probability and percentile scoring | 423,977 live scores |
-| Exploit-DB | `https://gitlab.com/exploit-database/exploitdb` | Verified public exploit index mapping | 33,237 mappings |
-| Nuclei Templates | `https://github.com/projectdiscovery/nuclei-templates` | Official harmless automated detection YAML templates | 4,955 templates |
-| PoC-in-GitHub | `https://github.com/nomi-sec/PoC-in-GitHub` | Public GitHub PoC/EXP repository index | 19,133 public PoCs |
-| Security Media RSS (8 Feeds) | BleepingComputer / THN / Wiz / Google Cloud / Reddit / Ars / Wired | Real-time media hype signals and automatic CVE extraction | Incremental scheduled sync |
+| CVEProject/cvelistV5 | `https://github.com/CVEProject/cvelistV5` | 1999年至今全量CVE主表、CVSS V3/V2、CWE、厂商与受影响产品 | 424,661条CVE（1999~2026） |
+| Google OSV | `https://github.com/google/osv.dev` | 精准开源组件版本影响区间与修复版本（8大主流生态） | 65,799条去重版本区间 |
+| CISA KEV | `https://www.cisa.gov/known-exploited-vulnerabilities-catalog` | 美国CISA官方确认的在野已利用高危漏洞目录 | 1,821条在野利用记录 |
+| FIRST EPSS | `https://www.first.org/epss/` | 未来30天内被实战利用的概率预测与百分位 | 423,977条实时评分 |
+| Exploit-DB | `https://gitlab.com/exploit-database/exploitdb` | 经典漏洞利用代码（EDB）索引关联 | 33,237条利用映射 |
+| Nuclei Templates | `https://github.com/projectdiscovery/nuclei-templates` | ProjectDiscovery官方无害化自动化检测模板 | 4,955条检测模板 |
+| PoC-in-GitHub | `https://github.com/nomi-sec/PoC-in-GitHub` | GitHub公开PoC/EXP仓库实时汇总 | 19,133条公开PoC |
+| 安全媒体RSS(8源) | BleepingComputer/THN/Wiz/Google Cloud/Reddit/Ars/Wired | 实时舆情热度提取、CVE自动抽取与炒作趋势分析 | 定时增量拉取 |
 
 ---
 
-## 3. Architecture & Directory Structure
+## 三、技术架构与目录结构
 
 ```mermaid
 flowchart LR
-  User["Browser (React 19 + TypeScript + Tailwind v4 + ECharts 5 + EN/ZH)"] --> Nginx["Nginx 1.27 (:8080 Dynamic DNS Proxy)"]
-  Nginx -->|"/api/*"| Backend["TIP Backend (Node.js 22 + Express 5 :3001)"]
-  Nginx -->|"/soar/* SSE"| SoarAPI["SOAR API (Python 3.11 + FastAPI :8000)"]
-  Nginx -->|"/edr/*"| EdrSvc["Attack Surface / EDR Engine (Python 3.12 + Ansible :8088)"]
-  Nginx -->|"/agentic-soc/api/*"| SocSvc["AgenticSOC Engine (Fastify + TypeScript :8787)"]
-  Backend --> PG["PostgreSQL 16 (:5432 Unified DB)"]
+  User["浏览器(React 19 + TypeScript + Tailwind v4 + ECharts 5 + 中英双语)"] --> Nginx["Nginx 1.27(:8080 动态DNS反代)"]
+  Nginx -->|"/api/*"| Backend["TIP Backend(Node.js 22 + Express 5 :3001)"]
+  Nginx -->|"/soar/* SSE"| SoarAPI["SOAR API(Python 3.11 + FastAPI :8000)"]
+  Nginx -->|"/edr/*"| EdrSvc["暴露面治理引擎(Python 3.12 + Ansible :8088)"]
+  Nginx -->|"/agentic-soc/api/*"| SocSvc["AgenticSOC 检测引擎(Fastify + TypeScript :8787)"]
+  Backend --> PG["PostgreSQL 16(:5432 统一数据底座)"]
   SoarAPI --> PG
   SocSvc --> PG
-  SoarAPI <-->|Pub/Sub & Broker| Redis["Redis 7 (:6379)"]
-  SoarWorker["SOAR Worker (Celery + Beat SLA Checks)"] <--> Redis
+  SoarAPI <-->|Pub/Sub & Broker| Redis["Redis 7(:6379)"]
+  SoarWorker["SOAR Worker(Celery + Beat SLA巡检)"] <--> Redis
   SoarWorker --> PG
-  SoarAPI <-->|Host Discovery & Fix| EdrSvc
-  EdrSvc -->|Admin Auth Verify| Backend
-  Ingest["7-Source Sync Engine (real_ingest.py)"] -->|Full/Incremental Ingest| PG
-  Backend -->|AI Rules & Triage| LLM["DeepSeek / OpenAI / Qwen / Gemini / Ollama"]
-  Backend -->|Alert Dispatch| AlertCh["DingTalk / Feishu / WeCom / SMS / Email"]
-  SoarAPI -->|Group Create / Webhooks / APIs| ExtSys["Feishu / DingTalk / WeCom / Jira / ITSM / WAF"]
+  SoarAPI <-->|主机发现与一键修复| EdrSvc
+  EdrSvc -->|管理员鉴权校验| Backend
+  Ingest["7源同步引擎(real_ingest.py)"] -->|全量/增量入库| PG
+  Backend -->|AI规则与研判| LLM["DeepSeek/OpenAI/Qwen/Gemini/Ollama"]
+  Backend -->|预警订阅| AlertCh["钉钉/飞书/企微/短信/邮件"]
+  SoarAPI -->|建群/Webhook/外部API| ExtSys["飞书/钉钉/企微/Jira/ITSM/WAF"]
 ```
 
 ```text
 aegisops/
-├── docker-compose.yml           # 8-container stack (PG16 + Redis7 + Backend + SOAR API + Worker + EDR/Ansible + AgenticSOC + Frontend)
-├── agentic-soc/                 # AgenticSOC detection engine (Fastify / TypeScript / OCSF & 4-layer noise reduction)
-├── .env.example                 # Production security & RBAC environment template
+├── docker-compose.yml           # 8容器一体化编排(PG16 + Redis7 + Backend + SOAR API + Worker + 暴露面治理/Ansible + AgenticSOC + Frontend)
+├── agentic-soc/                 # AgenticSOC安全检测引擎(Fastify / TypeScript / OCSF与四层降噪)
+├── .env.example                 # 生产安全、鉴权与静态加密环境变量模板
 ├── deploy/
-│   └── nginx-https.conf.example # Production TLS 1.2/1.3 HTTPS edge reverse-proxy template
+│   └── nginx-https.conf.example # 生产TLS 1.2/1.3 HTTPS反向代理配置模板
 ├── scripts/
-│   └── backup_and_sync.sh       # Automated PG + SQLite daily backup & incremental 7-feed sync
-├── Dockerfile.backend           # Node.js 22 TIP backend image
-├── Dockerfile.frontend          # Vite build + Nginx 1.27 static hosting & dynamic DNS reverse proxy
-├── nginx.conf                   # Routing, /api, /soar (SSE) and /edr proxy & security headers
-├── edr/                         # Attack Surface Governance Engine (Python 3.12 + Ansible SSH)
-│   ├── Dockerfile               # Includes openssh-client, sshpass & ansible-core
-│   ├── client/                  # v1.6.12 205-rule read-only Python & Go asset collectors
-│   └── server/                  # Host inventory, exposure surface, 5-type vuln scan, Ansible fix & rollback
-├── server/                      # TIP Backend (Node.js 22 / Express 5)
-│   ├── db.js                    # PostgreSQL pool & schema initialization
-│   ├── index.js                 # Express 5 REST API (with dashboard TTL cache & /api/auth/verify-admin)
-│   ├── sync/real_ingest.py      # 7-source full/staged ingestion script (Python stdlib only)
-│   └── services/                # hotIntelEngine, aiRuleEngine, alertEngine, authService, liveCveLookup, securityGuard (AES-256-GCM)
-├── soar/                        # SOAR Engine (Python 3.11 / FastAPI / Celery)
-│   └── src/secops_soar/
-│       ├── main.py              # Unified Bearer / session RBAC middleware
-│       ├── api/                 # Incidents, work orders, assets, responders, playbooks, IM groups, EDR bridge & SSE
-│       └── application/         # playbook_executor, im_group_service, edr_client, timeline_service, battle_report_service
-└── src/                         # Unified Frontend (React 19 / TypeScript / Tailwind v4 / ECharts 5)
-    ├── i18n/                    # Full EN/ZH bilingual context, DOM translator & ECharts option translator
-    └── components/              # ExecutiveDashboard, HotIntel, Dashboard, VulnLibrary, SoarCenter, SoarPlaybookManager, EdrGovernance, Vendors, Alerts, AiStudio, SyncCenter, AuthModal, SecurityAudit
+│   └── backup_and_sync.sh       # 每日自动备份(PG+SQLite)与7源增量同步脚本
+├── edr/                         # 暴露面治理引擎(Python 3.12 + Ansible SSH + v1.6.12 205规则采集器)
+├── server/                      # TIP核心后端(Node.js 22 / Express 5 / AES-256-GCM / 统一鉴权)
+├── soar/                        # SOAR应急响应引擎(Python 3.11 / FastAPI / Celery / 真实拉群与编排)
+└── src/                         # 统一前端(React 19 / TypeScript / Tailwind v4 / ECharts 5 / 全站双语)
 ```
 
 ---
 
-## 4. Quick Start & Production Deployment
+## 四、快速开始与生产部署
 
-### Step 1: Prerequisites
-- Docker & Docker Compose v2 (runs all 8 containers; `>= 4 GB` RAM recommended)
-- Python 3.9+, `curl`, `git` (only needed if running full historical `real_ingest.py`; uses Python stdlib only)
-- Outbound network access to GitHub, CISA, FIRST, and Google OSV static feeds
+### 第 1 步：确认基础环境
+- 已安装 **Docker** 与 **Docker Compose**（v2）
+- 宿主机可用内存建议 `>= 4 GB`，开放 `8080` 端口（或自定义 `WEB_PORT`）
 
-### Step 2: Clone the Repository & Configure Environment Variables (Required)
-> **Important**: The repository only ships `.env.example`. You **must** create `.env` and replace the placeholder secrets before running `docker compose up`, otherwise database authentication or secret encryption will fail on startup.
+### 第 2 步：拉取代码并配置环境变量（必做，不可省略）
+> **重要提示**：仓库仅提供模板文件 `.env.example`，**必须先生成 `.env` 并替换默认密钥后再启动容器**，否则数据库鉴权或后端密钥加密会启动失败。
 
 ```bash
 git clone https://github.com/madman4/AegisOps.git
 cd AegisOps
 
-# 1) Copy environment template
+# 1) 复制环境变量模板
 cp .env.example .env
 
-# 2) Generate strong random secrets
-openssl rand -hex 16   # Use for POSTGRES_PASSWORD
-openssl rand -hex 32   # Use for APP_SECRET_KEY (AES-256-GCM encryption for AI/KMS secrets)
-openssl rand -hex 32   # Use for ADMIN_API_TOKEN (optional automation token)
+# 2) 生成随机强密钥（可分别填入 .env 对应项）
+openssl rand -hex 16   # 用作 POSTGRES_PASSWORD
+openssl rand -hex 32   # 用作 APP_SECRET_KEY（AI/KMS 凭证 AES-256-GCM 静态加密密钥）
+openssl rand -hex 32   # 用作 ADMIN_API_TOKEN（可选，自动化调用令牌）
 
-# 3) Edit .env and update all required values:
-#    - POSTGRES_PASSWORD=<strong-password>
-#    - APP_SECRET_KEY=<32-byte-hex-secret>
-#    - WEB_PORT=8080
+# 3) 编辑 .env，务必修改以下关键项：
+#    - POSTGRES_PASSWORD=<强密码>
+#    - APP_SECRET_KEY=<32字节十六进制密钥>
+#    - WEB_PORT=8080（如需修改对外访问端口）
 #    - REQUIRE_AUTH=true / SOAR_REQUIRE_AUTH=true / EDR_REQUIRE_AUTH=true
-#    - CORS_ORIGINS=http://<YOUR_SERVER_IP>:8080
+#    - CORS_ORIGINS=http://<服务器公网或内网IP>:8080
 vi .env
 ```
 
-### Step 3: Build & Start the 8-Container Stack
+### 第 3 步：一键构建并启动 8 容器服务
 ```bash
 docker compose up -d --build
+
+# 查看全部 8 个容器健康状态
 docker compose ps
 ```
+- Web控制台：`http://<服务器IP>:8080`
+- 初始管理员账号：`admin` / `Admin@2026`（首次登录后请立即修改密码）
+- 后端启动约 10 秒后会自动初始化 5 大官方漏洞数据源并执行首次实时同步与媒体情报抓取。
 
-Once containers are healthy:
-- Web Console: `http://<YOUR_SERVER_IP>:8080`
-- Initial admin account: `admin` / `Admin@2026` (change immediately after first login)
-- TIP Backend Health: `http://127.0.0.1:3001/api/health`
-- SOAR Engine Health: `http://localhost:8080/soar/health/live`
-- Attack Surface Engine: `http://127.0.0.1:8088/api/overview`
-- Default CVE sources and security media feeds are seeded automatically on boot and synced 10 seconds after startup.
-
-### Step 4: Sync All 7 Official Historical Vulnerability Feeds (Optional)
+### 第 4 步：全量同步 7 大官方历史漏洞数据（可选，推荐首次部署执行）
 ```bash
 python3 server/sync/real_ingest.py --stage all
 ```
-Incremental stage refresh (`kev`, `epss`, `nuclei`, `poc_github`, `osv`, `finalize`) and daily automated backups can be scheduled via `scripts/backup_and_sync.sh`.
+日常定时备份与增量同步可将 `scripts/backup_and_sync.sh` 加入宿主机 `crontab`。
 
-### Step 5: Collect Host / Container Asset Fingerprints
-Run the read-only v1.6.12 collector on any Linux/macOS/Windows server to populate Attack Surface Governance:
+### 第 5 步：上报主机/容器资产指纹至暴露面治理
 ```bash
 python3 edr/client/python/collect_server_info_v1.6.12_20261211.py \
   -r edr/client/rules/services.yaml \
-  --submit http://<PLATFORM_HOST>:8080/edr/api/ingest
+  --submit http://<平台IP>:8080/edr/api/ingest
 ```
 
 ---
 
-## 5. Security Design Highlights
+## 五、安全设计要点
 
-- Unified TIP + SOAR + Attack Surface RBAC: When `REQUIRE_AUTH=true` is enabled in `.env`, all mutating APIs across `/api/*`, `/soar/api/v1/*`, and `/edr/api/*` enforce active `user_sessions` admin authentication or static `ADMIN_API_TOKEN`.
-- AES-256-GCM Secret Encryption at Rest: Setting `APP_SECRET_KEY` encrypts stored AI API keys with authenticated AES-256-GCM (`enc:v1:...`), while masking secrets on all frontend responses.
-- SQL Injection & SSRF Protection: 100% parameterized queries; outbound AI, webhook, and SOAR HTTP callbacks block cloud metadata/link-local IPs and support `SOAR_CALLBACK_ALLOWLIST`.
-- Minimal Port Exposure & TLS Ready: PostgreSQL, Redis, TIP API, SOAR API, and Attack Surface API bind internally or to `127.0.0.1`; deploy `deploy/nginx-https.conf.example` at the edge for TLS 1.2/1.3 termination.
+- TIP + SOAR + 暴露面治理统一RBAC鉴权：在`.env`中开启`REQUIRE_AUTH=true`后，全部`/api/*`、`/soar/api/v1/*`、`/edr/api/*`写操作统一校验活跃`user_sessions`管理员会话或`ADMIN_API_TOKEN`。
+- 敏感密钥AES-256-GCM静态加密：配置`APP_SECRET_KEY`后，AI模型API Key自动以`enc:v1:...`认证加密落库，前端回显一律脱敏掩码。
+- 防SQL注入与SSRF：全链路参数化查询；AI接口、预警Webhook与SOAR外部回调均拦截云元数据/链路本地地址，并支持`SOAR_CALLBACK_ALLOWLIST`域名白名单。
+- 最小端口暴露与HTTPS就绪：PostgreSQL、Redis、TIP API、SOAR API与暴露面引擎均仅绑定内网或`127.0.0.1`，生产可在边缘套用`deploy/nginx-https.conf.example`启用TLS 1.2/1.3。
 
 ---
 
-## 6. Upstream Data Licensing & Disclaimer
+## 六、数据源开源许可说明与免责声明
 
-This repository does not bundle, host, or redistribute any upstream vulnerability datasets or exploit code (PoC/EXP). All data is synced locally by the operator directly from official public feeds:
+本项目本身不在代码仓库中打包、托管或分发任何上游漏洞数据集或漏洞利用代码（PoC/EXP），所有数据均由部署方自行通过官方公开接口同步至本地数据库：
 
-| Source | Publisher | License / Terms | Integration Scope |
+| 数据源 | 发布机构 | 适用协议/条款 | 本项目集成方式与合规说明 |
 | :--- | :--- | :--- | :--- |
-| CVEProject/cvelistV5 | CVE Program / MITRE | [CVE Terms of Use](https://www.cve.org/Legal/TermsOfUse) | Publicly free for commercial and non-commercial use; retains standard CVE IDs and attribution |
-| CISA KEV | U.S. CISA | Public Domain | References official KEV status and due dates |
-| Google OSV | Google (`osv.dev`) | CC-BY-4.0 (data) | Attributes affected/fixed version ranges to Google OSV |
-| FIRST EPSS | FIRST.org | [EPSS Terms of Use](https://www.first.org/epss/) | Retains attribution; used for risk prioritization |
-| Nuclei Templates | ProjectDiscovery | MIT License | Indexes CVE metadata and official links only; does not redistribute template source |
-| Exploit-DB | OffSec | GPL v2/v3 (scripts) | Parses `files_exploits.csv` metadata and links only; does not host exploit scripts |
-| PoC-in-GitHub | `nomi-sec` & authors | Per-repository licenses | Indexes CVE-ID and GitHub repository links only; does not host third-party PoC code |
+| CVEProject/cvelistV5 | CVE Program/MITRE | [CVE Terms of Use](https://www.cve.org/Legal/TermsOfUse) | 公开免费、允许商业与非商业使用，保留标准CVE编号与归属 |
+| CISA KEV | 美国网络安全和基础设施安全局(CISA) | Public Domain（公共领域） | 无版权限制，直接引用在野利用状态与到期日期 |
+| Google OSV | Google(`osv.dev`) | CC-BY-4.0（数据） | 遵循署名义务，明确标注受影响版本区间来源于Google OSV |
+| FIRST EPSS | FIRST.org | [EPSS Terms of Use](https://www.first.org/epss/) | 遵循来源署名要求，仅用于风险优先级辅助评估 |
+| Nuclei Templates | ProjectDiscovery | MIT License | 仅索引CVE关联元数据与官方仓库链接，不打包分发模板源码 |
+| Exploit-DB | OffSec | GPL v2/v3（仓库脚本） | 仅解析`files_exploits.csv`索引映射与外链，不托管、不分发利用脚本 |
+| PoC-in-GitHub | `nomi-sec`及各GitHub作者 | 各上游仓库独立协议 | 仅提取CVE-ID与GitHub仓库链接元数据，不托管任何第三方PoC代码 |
 
-1. Authorized Defensive Use Only: This platform is intended strictly for enterprise defensive vulnerability management, attack surface assessment, incident response orchestration, and security rule engineering on authorized systems.
-2. Provided As-Is: All vulnerability data, scores, media summaries, and host scan results are provided as-is without warranty of absolute completeness.
-3. Mandatory Review Before Production Rollout: AI-generated WAF/IDS/Nuclei/Sigma/Python artifacts and Ansible package remediation jobs must undergo human review and snapshot/canary verification before production execution.
+1. 仅限防御与授权用途：本项目仅限用于已获得明确书面授权的企业防御性漏洞管理、暴露面治理、应急响应编排与安全规则生成，严禁用于未授权扫描或攻击行为。
+2. 数据按现状（AS-IS）提供：所有漏洞情报、评分与扫描结果均同步自上游公开源或主机采集快照，不对绝对完整性作担保。
+3. 生产变更灰度要求：AI生成的防护/检测规则及Ansible软件包一键修复/回滚任务，上线生产前务必经过人工复核与快照/灰度验证。
