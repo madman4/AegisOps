@@ -1108,10 +1108,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                             <div>
                               <div className="font-bold text-rose-900 text-xs flex items-center gap-1.5">
                                 <Server className="w-3.5 h-3.5 text-rose-600" />
-                                自动版本 × 资产指纹碰撞 · 影响资产范围
-                              </div>
-                              <div className="text-[11px] text-rose-700/80">
-                                系统已自动对全量企业资产执行版本与指纹碰撞，无需人工选择资产；若指纹不足以判断，可直接调用下方 8 大类标准化连接器联动处置。
+                                版本 × 资产指纹碰撞（影响资产范围）
                               </div>
                             </div>
                             <button
@@ -1174,7 +1171,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                           {/* Standardized 8-Category Connector Dispatcher (auto-targeted, decoupled from workflow engine) */}
                           <div className="pt-2 border-t border-rose-200/70 space-y-1.5">
                             <div className="text-[11px] font-semibold text-slate-700">
-                              8 大类标准化连接器联动调度（自动作用于上述影响范围）：
+                              标准化连接器调度
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                               <select
@@ -1322,7 +1319,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
                             <div className="p-2.5 rounded-lg bg-white border border-blue-200 flex flex-wrap items-center justify-between gap-2">
                               <span className="text-[11px] font-semibold text-slate-700 flex items-center gap-1">
                                 <Wrench className="w-3.5 h-3.5 text-blue-600" />
-                                编排集成工具（支持多工具联动，结果自动写入反馈）：
+                                集成工具
                               </span>
                               <div className="flex flex-wrap gap-1.5">
                                 {toolSet.has('im_group') && (

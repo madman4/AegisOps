@@ -573,12 +573,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         {/* B. 风险变化趋势 */}
         <div className="xl:col-span-8 bg-white rounded-lg border border-slate-200 p-4 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">风险变化趋势</h2>
-              <span className="text-[11px] text-slate-400">
-                左轴：周期新增 / 已关闭风险（柱状） · 右轴：当前未关闭风险存量（折线），口径严格分离
-              </span>
-            </div>
+            <h2 className="text-sm font-bold text-slate-900">风险变化趋势</h2>
             <div className="flex items-center gap-1">
               {(
                 [
@@ -615,9 +610,6 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             </h2>
             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[11px] font-semibold">
               {filteredRisks.length} 项
-            </span>
-            <span className="text-[11px] text-slate-400 hidden md:inline">
-              排序依据：超期优先 → 风险等级 → 综合评分（严重度 × 资产重要性 × 外部暴露 × 可利用性）
             </span>
           </div>
 
@@ -829,7 +821,6 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
           <div className="flex items-center gap-2">
             <Siren className="w-4 h-4 text-indigo-600" />
             <h2 className="text-sm font-bold text-slate-900">安全运营工作台</h2>
-            <span className="text-[11px] text-slate-400">一线运营统一待办闭环队列</span>
           </div>
           <div className="flex flex-wrap items-center gap-1">
             {(

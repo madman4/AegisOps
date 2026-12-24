@@ -374,7 +374,7 @@ export const DispatchScheduleView: React.FC<{ isAdmin: boolean }> = ({ isAdmin }
 
           <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <span className="font-bold text-slate-900 text-sm">人员花名册（双向绑定组织/角色/值班，实时同步至运营工作台与 IM 拉群）</span>
+              <span className="font-bold text-slate-900 text-sm">人员花名册</span>
               <span className="text-[11px] text-slate-400">共 {dir?.staff.length || 0} 人</span>
             </div>
             <div className="overflow-x-auto">
