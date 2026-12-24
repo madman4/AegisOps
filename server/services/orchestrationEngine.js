@@ -179,6 +179,65 @@ async function upsertWorkItem(pool, item) {
   return rows[0];
 }
 
+function syncRiskItem(pool, r) {
+  const sev = normalizeSeverity(r.risk_level);
+  const mappedStatus =
+    r.status === 'closed' || r.status === 'verified'
+      ? 'closed'
+      : r.status === 'in_progress'
+      ? 'remediating'
+      : r.status === 'accepted_exception'
+      ? 'accepted_risk'
+      : 'assessed';
+  return upsertWorkItem(pool, {
+    title: r.title,
+    summary: r.remediation_advice || `来源模块：${r.source_module} · 风险类型：${r.risk_type}`,
+    domain: 'risk_governance',
+    item_type: 'risk_item',
+    severity: sev,
+    risk_score: r.score,
+    risk_factors_json: r.scoring_explanation_json,
+    status: mappedStatus,
+    source_system: `风险引擎(${r.source_module})`,
+    source_ref_type: 'unified_risk',
+    source_ref_id: String(r.risk_id),
+    business_system: r.business_system || '核心业务系统',
+    department: '安全与基础设施组',
+    owner: r.owner_name || '',
+    asset_refs_json: r.asset_name ? [{ asset_uuid: r.asset_uuid || '', name: r.asset_name }] : [],
+    domain_payload_json: {
+      risk_type: r.risk_type,
+      cve_id: r.cve_id || '',
+      remediation_advice: r.remediation_advice || '',
+    },
+    sla_due_at: r.due_at || undefined,
+    discovered_at: r.created_at,
+  });
+}
+
+export async function resolveRiskWorkItem(pool, riskId, user) {
+  const { rows: [risk] } = await pool.query(
+    "SELECT * FROM unified_risks WHERE risk_id=$1 AND status NOT IN ('closed','verified','accepted_exception')",
+    [riskId]
+  );
+  if (!risk) throw Object.assign(new Error('风险已处理或不存在，请刷新台账'), { status: 404 });
+  const { rows: [existing] } = await pool.query(
+    "SELECT item_no, status FROM soc_work_items WHERE source_ref_type='unified_risk' AND source_ref_id=$1",
+    [riskId]
+  );
+  if (user.role !== 'admin') {
+    const assigned = existing && await listWorkItems(pool, {
+      mine: true, username: user.username, q: existing.item_no,
+      bucket: CLOSED_STATUSES.has(existing.status) ? 'history' : 'daily',
+    });
+    if (!assigned?.items.some(item => item.item_no === existing.item_no)) {
+      throw Object.assign(new Error('当前账号没有对应的处置事项，请联系运营中心管理员'), { status: 403 });
+    }
+  }
+  const item = existing || await syncRiskItem(pool, risk);
+  return { number: item.item_no, archived: CLOSED_STATUSES.has(item.status) };
+}
+
 /**
  * Idempotently syncs real records from all 4 security domains into soc_work_items.
  */
@@ -199,39 +258,7 @@ export async function syncWorkItemsFromDomains(pool) {
        FROM unified_risks ORDER BY score DESC, updated_at DESC`
     );
     for (const r of rows) {
-      const sev = normalizeSeverity(r.risk_level);
-      const mappedStatus =
-        r.status === 'closed' || r.status === 'verified'
-          ? 'closed'
-          : r.status === 'in_progress'
-          ? 'remediating'
-          : r.status === 'accepted_exception'
-          ? 'accepted_risk'
-          : 'assessed';
-      await upsertWorkItem(pool, {
-        title: r.title,
-        summary: r.remediation_advice || `来源模块：${r.source_module} · 风险类型：${r.risk_type}`,
-        domain: 'risk_governance',
-        item_type: 'risk_item',
-        severity: sev,
-        risk_score: r.score,
-        risk_factors_json: r.scoring_explanation_json,
-        status: mappedStatus,
-        source_system: `风险引擎(${r.source_module})`,
-        source_ref_type: 'unified_risk',
-        source_ref_id: String(r.risk_id),
-        business_system: r.business_system || '核心业务系统',
-        department: '安全与基础设施组',
-        owner: r.owner_name || '',
-        asset_refs_json: r.asset_name ? [{ asset_uuid: r.asset_uuid || '', name: r.asset_name }] : [],
-        domain_payload_json: {
-          risk_type: r.risk_type,
-          cve_id: r.cve_id || '',
-          remediation_advice: r.remediation_advice || '',
-        },
-        sla_due_at: r.due_at || undefined,
-        discovered_at: r.created_at,
-      });
+      await syncRiskItem(pool, r);
       counts.risk_governance += 1;
     }
   } catch (error) {

@@ -89,10 +89,12 @@ import {
   ENVIRONMENT_META,
   resolveAssetBusinessProfile,
 } from '../utils/exposureScoring';
+import { AssetInventory } from './AssetInventory';
 import { TagTreePicker } from './TagTreePicker';
 import { UnifiedAssetFabricPanel } from './UnifiedAssetFabricPanel';
 
 interface AssetCenterViewProps {
+  onHandleRisk: (number: string, archived: boolean) => void;
   onLaunchSoar: (cveId: string, title: string, severity?: 'critical' | 'high') => Promise<void> | void;
   onJumpToExposure?: () => void;
   initialSearchQuery?: string;
@@ -258,10 +260,13 @@ function sourceBadgeMeta(src?: string): { label: string; cls: string } {
 
 export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   onLaunchSoar,
+  onHandleRisk,
   initialSearchQuery,
   initialSearchNonce,
 }) => {
   const [tab, setTab] = useState<AssetTab>('hosts');
+  const [inventory, setInventory] = useState(initialSearchNonce === undefined);
+  const ledgerKind = tab === 'hosts' || tab === 'databases' || tab === 'websites' ? tab : null;
   const [hosts, setHosts] = useState<Array<Record<string, any>>>([]);
   const [platformHosts, setPlatformHosts] = useState<PlatformHost[]>([]);
   const [platformDbs, setPlatformDbs] = useState<PlatformDatabase[]>([]);
@@ -1173,19 +1178,27 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
           [
             {
               id: 'hosts' as const,
-              label: '主机资产',
-              count: totalHostCount,
-              sub: `核心 ${coreHostCount} · 暴露 ${exposedHostIds.size}`,
+              label: '主机',
+              count: platformHosts.length,
+              sub: `EDR ${hosts.length} · 核心 ${coreHostCount} · 暴露 ${exposedHostIds.size}`,
               icon: <Server className="w-3.5 h-3.5" />,
               accent: 'text-indigo-600',
             },
             {
               id: 'databases' as const,
               label: '数据库',
-              count: platformDbs.length + databaseAssets.length,
+              count: platformDbs.length,
               sub: `在线 ${onlineDbCount} · 发现 ${databaseAssets.length}`,
               icon: <Database className="w-3.5 h-3.5" />,
               accent: 'text-sky-600',
+            },
+            {
+              id: 'websites' as const,
+              label: '应用',
+              count: platformWebs.length,
+              sub: `已探测 ${platformWebs.filter(w => w.last_scanned_at).length} · 指纹 ${websiteAssets.length}`,
+              icon: <Globe className="w-3.5 h-3.5" />,
+              accent: 'text-emerald-600',
             },
             {
               id: 'containers' as const,
@@ -1194,14 +1207,6 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
               sub: `节点 ${containerWorkloads.dockerHosts.length}`,
               icon: <Box className="w-3.5 h-3.5" />,
               accent: 'text-purple-600',
-            },
-            {
-              id: 'websites' as const,
-              label: '网站域名',
-              count: platformWebs.length + websiteAssets.length,
-              sub: `站点 ${platformWebs.length} · 指纹 ${websiteAssets.length}`,
-              icon: <Globe className="w-3.5 h-3.5" />,
-              accent: 'text-emerald-600',
             },
             {
               id: 'ingest' as const,
@@ -1226,7 +1231,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
             <button
               key={card.id}
               type="button"
-              onClick={() => setTab(card.id)}
+              onClick={() => { setTab(card.id); setInventory(true); setQuery(''); }}
               className={`text-left rounded-lg border px-2.5 py-2 transition-all cursor-pointer ${
                 active
                   ? 'border-indigo-500 bg-indigo-50/50 ring-1 ring-indigo-500/20'
@@ -1246,6 +1251,18 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
         })}
       </div>
 
+      {ledgerKind && <div className="flex flex-wrap items-center gap-3 text-xs">
+        <div className="flex rounded-lg bg-slate-100 p-1">
+          {['资产台账', '接入与发现'].map((label, i) => <button key={label} onClick={() => setInventory(i === 0)}
+            className={`rounded-md px-4 py-1.5 cursor-pointer ${inventory === (i === 0) ? 'bg-white text-indigo-700 font-semibold shadow-sm' : 'text-slate-600'}`}>{label}</button>)}
+        </div>
+        <span className="text-slate-500">自动发现的组件和 EDR 数据请查看「接入与发现」。</span>
+      </div>}
+      {ledgerKind && inventory ? (
+        <AssetInventory key={ledgerKind} kind={ledgerKind} reload={loadAll} open={onHandleRisk}
+          query={query} setQuery={setQuery} loading={loading}
+          assets={ledgerKind === 'hosts' ? platformHosts : ledgerKind === 'databases' ? platformDbs : platformWebs} />
+      ) : <>
       {/* Tier 2: Unified Single-Row Filter & Context Action Toolbar */}
       <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-2">
@@ -2580,6 +2597,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
       )}
 
       {/* TAB 5: STREAMLINED 4-CHANNEL INGESTION HUB (API / EDR Client & Agents / Scripts & Snapshots / Ansible) */}
+      </>}
       {tab === 'unified' && <UnifiedAssetFabricPanel />}
 
       {tab === 'ingest' && (

@@ -3,7 +3,8 @@ set -euo pipefail
 
 echo "[1/3] Pulling latest code from origin/main..."
 git fetch origin
-git reset --hard origin/main
+# Preserve local edits and stop on conflicting or divergent updates.
+git merge --ff-only origin/main
 git log -1 --oneline
 
 echo "[2/3] Rebuilding backend & frontend images (no cache)..."

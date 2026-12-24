@@ -20,7 +20,8 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
   const [hostsRes, dbsRes, websRes, profilesRes, dscRes, linRes, usersRes, respRes] = await Promise.all([
     pool.query('SELECT * FROM asset_platform_hosts').catch(() => ({ rows: [] })),
     pool.query('SELECT * FROM asset_platform_databases').catch(() => ({ rows: [] })),
-    pool.query('SELECT * FROM asset_platform_websites').catch(() => ({ rows: [] })),
+    pool.query(`SELECT w.*, d.fields->>'service_name' AS service_name
+                FROM asset_platform_websites w LEFT JOIN asset_inventory_details d ON d.website_id=w.id`).catch(() => ({ rows: [] })),
     pool.query('SELECT * FROM asset_business_profiles').catch(() => ({ rows: [] })),
     pool.query('SELECT * FROM dsc_data_assets').catch(() => ({ rows: [] })),
     pool.query('SELECT * FROM dsc_lineage_edges').catch(() => ({ rows: [] })),
@@ -79,11 +80,11 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
       profileByKey.get(String(h.hostname || '').toLowerCase()) ||
       profileByKey.get(String(h.ip_address || '').toLowerCase()) ||
       null;
-    const bizSys = String(prof?.business_system || h.business_unit || '').trim();
+    const bizSys = String(prof?.business_system || h.business_system || h.business_unit || '').trim();
     const owner = String(prof?.owner || h.owner || '').trim();
     const crit = normalizeCriticality(prof?.criticality || h.criticality || 'P2');
-    const env = String(prof?.env || h.env || 'prod').toLowerCase();
-    const exposed = Boolean(prof?.internet_exposed || h.internet_exposed);
+    const env = String(prof?.env || h.environment || h.env || 'prod').toLowerCase();
+    const exposed = Boolean(prof?.internet_exposed || h.internet_exposed || h.public_ip);
     const lastSeen = h.last_heartbeat_at || h.updated_at || h.created_at || new Date();
     const staleDays = (Date.now() - new Date(lastSeen).getTime()) / (1000 * 86400);
     const lifecycle = h.status === 'offline' ? 'offline' : staleDays > 14 ? 'stale' : 'active';
@@ -111,7 +112,7 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
         h.hostname || h.ip_address || h.id,
         h.ip_address || '',
         JSON.stringify([h.hostname].filter(Boolean)),
-        JSON.stringify({ os: h.os || '', cloud_instance_id: h.cloud_instance_id || '', collector: h.collector_type || '' }),
+        JSON.stringify({ os: h.os_name || h.os || '', cloud_instance_id: h.cloud_instance_id || '', collector: h.collector_type || '' }),
         bizSys,
         owner,
         crit,
@@ -134,7 +135,7 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
 
   // 2. Databases -> unified_assets
   for (const d of dbsRes.rows) {
-    const uuid = d.asset_uuid || deterministicUuid(`db:${d.host || d.name}:${d.port || 0}:${d.db_name || d.name}`);
+    const uuid = d.asset_uuid || deterministicUuid(`db:${d.host || d.name || d.id}:${d.port || 0}:${d.db_name || d.name}`);
     const bizSys = String(d.business_unit || '').trim();
     const owner = String(d.owner || '').trim();
     const crit = normalizeCriticality(d.criticality || 'P1');
@@ -150,7 +151,7 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
          criticality = EXCLUDED.criticality,
          last_seen_at = NOW(),
          updated_at = NOW()`,
-      [uuid, d.name || `${d.db_type}:${d.host}`, d.host || '', JSON.stringify({ db_type: d.db_type, port: d.port, version: d.version || '' }), bizSys, owner, crit, d.env || 'prod']
+      [uuid, d.name || d.host || d.id, d.host || '', JSON.stringify({ db_type: d.db_type, port: d.port, version: d.version || '' }), bizSys, owner, crit, d.environment || d.env || 'prod']
     );
     if (!d.asset_uuid) {
       await pool.query('UPDATE asset_platform_databases SET asset_uuid = $1 WHERE id = $2', [uuid, d.id]);
@@ -172,14 +173,15 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
       `INSERT INTO unified_assets
          (asset_uuid, asset_type, display_name, primary_ip, hostnames_json, fingerprints_json, business_system, owner_name,
           criticality, env, internet_exposed, lifecycle_status, source_systems_json, confidence_score, last_seen_at, updated_at)
-       VALUES ($1, 'app_api', $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, 'prod', TRUE, 'active', '["asset_platform_web"]'::jsonb, 85, NOW(), NOW())
+       VALUES ($1, 'app_api', $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, 'prod', $9, 'active', '["asset_platform_web"]'::jsonb, 85, NOW(), NOW())
        ON CONFLICT (asset_uuid) DO UPDATE SET
          display_name = EXCLUDED.display_name,
          primary_ip = COALESCE(NULLIF(EXCLUDED.primary_ip, ''), unified_assets.primary_ip),
-         internet_exposed = TRUE,
+         hostnames_json = EXCLUDED.hostnames_json,
+         internet_exposed = EXCLUDED.internet_exposed,
          last_seen_at = NOW(),
          updated_at = NOW()`,
-      [uuid, w.domain || w.url || w.id, w.resolved_ip || '', JSON.stringify([w.domain].filter(Boolean)), JSON.stringify({ url: w.url || '', tls: w.https_enabled }), bizSys, owner, crit]
+      [uuid, w.service_name || w.domain || w.url || w.target || w.title || w.id, w.resolved_ip || '', JSON.stringify([w.domain || w.target].filter(Boolean)), JSON.stringify({ url: w.url || '', tls: w.https_enabled }), bizSys, owner, crit, Boolean(w.target || w.domain || w.url || w.port)]
     );
     if (!w.asset_uuid) {
       await pool.query('UPDATE asset_platform_websites SET asset_uuid = $1 WHERE id = $2', [uuid, w.id]);

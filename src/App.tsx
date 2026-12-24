@@ -85,6 +85,10 @@ export default function App() {
   const [defenseRulesTabNonce, setDefenseRulesTabNonce] = useState(0);
   const [securityEventsSubView, setSecurityEventsSubView] = useState<SecurityEventsSubView>('workbench');
   const [securityEventsSubViewNonce, setSecurityEventsSubViewNonce] = useState(0);
+  const [assetItemNumber, setAssetItemNumber] = useState('');
+  useEffect(() => {
+    if (activeTab !== 'soar') setAssetItemNumber('');
+  }, [activeTab]);
   const [soarSection, setSoarSection] = useState<'workbench' | 'command' | 'work_orders' | 'playbooks' | 'automation' | 'responders' | 'metrics'>('workbench');
   const [exposureSection, setExposureSection] = useState<'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline'>('vulns');
   const [assetJump, setAssetJump] = useState<{ query: string; nonce: number } | null>(null);
@@ -325,6 +329,7 @@ export default function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSelectTab={(tab) => setActiveTab(tab)}
         onSelectSoar={(sec) => {
+          setAssetItemNumber('');
           setSoarSection(sec);
           setActiveTab('soar');
         }}
@@ -737,9 +742,10 @@ export default function App() {
 
           {activeTab === 'soar' && (
             <SoarCenterView
+              initialItemNumber={assetItemNumber}
               currentUser={currentUser}
               activeSection={soarSection}
-              onChangeSection={setSoarSection}
+              onChangeSection={section => { setAssetItemNumber(''); setSoarSection(section); }}
               initialIncidentId={activeSoarIncidentId}
               onOpenCveDetail={setSelectedCveId}
               onJumpToAiStudio={(cveId) => {
@@ -835,6 +841,11 @@ export default function App() {
 
           {activeTab === 'assets' && (
             <AssetCenterView
+              onHandleRisk={(number, archived) => {
+                setAssetItemNumber(number);
+                setSoarSection(archived ? 'work_orders' : 'workbench');
+                setActiveTab('soar');
+              }}
               initialSearchQuery={assetJump?.query}
               initialSearchNonce={assetJump?.nonce}
               onLaunchSoar={async (cveId, title, severity) => {

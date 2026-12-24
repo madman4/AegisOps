@@ -61,6 +61,7 @@ import {
 import type { AuthUser } from '../types';
 
 interface OrchestrationWorkbenchProps {
+  initialItemNumber?: string;
   bucket?: 'daily' | 'emergency' | 'history';
   currentUser?: AuthUser | null;
   onOpenSecDeptTicket: () => void;
@@ -125,6 +126,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
   setRoleView: (view: RoleView) => void;
 }> = ({
   roleView, setRoleView,
+  initialItemNumber,
   bucket = 'daily',
   currentUser = null,
   onOpenSecDeptTicket,
@@ -159,7 +161,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
   const [itemType, setItemType] = useState<string>('all');
   const [severity, setSeverity] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('active');
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialItemNumber || '');
 
   // Right workspace tab (simplified to 3 clear tabs; 'flow' is default)
   const [wsTab, setWsTab] = useState<'flow' | 'collab' | 'overview'>('flow');

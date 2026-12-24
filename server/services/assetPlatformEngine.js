@@ -113,7 +113,7 @@ async function mirrorAssetBusinessProfile(pool, row) {
   );
 }
 
-function assertNotMetadataTarget(host) {
+export function assertNotMetadataTarget(host) {
   const clean = String(host || '').trim().toLowerCase();
   if (!clean) throw badRequest('目标主机或域名不能为空');
   if (clean === '169.254.169.254' || clean.includes('metadata.google') || clean === '100.100.100.200') {
@@ -464,6 +464,7 @@ export async function scanPlatformDatabase(pool, id) {
   const { rows } = await pool.query('SELECT * FROM asset_platform_databases WHERE id = $1', [id]);
   if (!rows.length) return null;
   const db = rows[0];
+  if (!db.host || !db.port) throw badRequest('请先补全数据库地址和端口');
   assertNotMetadataTarget(db.host);
   const probe = await tcpProbeDatabase(db.host, Number(db.port), db.engine);
   const tlsEnabled = probe.banner.includes('SSL Supported') || probe.banner.includes('TLS');
@@ -486,7 +487,7 @@ export async function deletePlatformDatabase(pool, id) {
 // =========================================================================
 // 3. Websites (Domain / IP Manual + Root-Domain Subdomain Discovery + Probe)
 // =========================================================================
-function parseWebTargetInput(rawTarget, explicitProtocol, explicitPort) {
+export function parseWebTargetInput(rawTarget, explicitProtocol, explicitPort) {
   let raw = String(rawTarget || '').trim();
   if (!raw) throw badRequest('网站域名或 IP 不能为空');
   let protocol = explicitProtocol || 'https';
@@ -681,6 +682,7 @@ export async function scanPlatformWebsite(pool, id) {
   const { rows } = await pool.query('SELECT * FROM asset_platform_websites WHERE id = $1', [id]);
   if (!rows.length) return null;
   const site = rows[0];
+  if (!site.target || !site.port || !['http','https'].includes(site.protocol)) throw badRequest('请先补全应用地址、HTTP(S) 协议和端口');
   assertNotMetadataTarget(site.target);
 
   let probe = await probeHttpTarget(site.target, site.protocol || 'https', Number(site.port || 443));

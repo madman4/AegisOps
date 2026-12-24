@@ -99,6 +99,7 @@ export type SoarSection =
   | 'metrics';
 
 interface SoarCenterViewProps {
+  initialItemNumber?: string;
   currentUser: AuthUser | null;
   activeSection: SoarSection;
   onChangeSection: (section: SoarSection) => void;
@@ -479,6 +480,7 @@ function formatDateTime(iso: string | null | undefined): string {
 export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
   currentUser,
   activeSection,
+  initialItemNumber,
   onChangeSection,
   initialIncidentId,
   onOpenCveDetail,
@@ -1316,6 +1318,7 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
 
       {activeSection === 'workbench' || activeSection === 'command' || activeSection === 'work_orders' ? (
         <OrchestrationWorkbench
+          initialItemNumber={initialItemNumber}
           key={activeSection === 'command' ? 'emergency' : activeSection === 'work_orders' ? 'history' : 'daily'}
           bucket={activeSection === 'command' ? 'emergency' : activeSection === 'work_orders' ? 'history' : 'daily'}
           currentUser={currentUser}

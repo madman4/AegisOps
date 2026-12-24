@@ -2281,7 +2281,7 @@ export interface PlatformDatabase {
   engine: string;
   version: string;
   host: string;
-  port: number;
+  port: number | null;
   business_unit: string;
   business_system?: string;
   criticality?: AssetCriticality;
@@ -2304,7 +2304,7 @@ export interface PlatformWebsite {
   target_type: 'domain' | 'ip';
   root_domain: string;
   protocol: string;
-  port: number;
+  port: number | null;
   resolved_ip: string;
   http_status: number | null;
   title: string;
@@ -5225,4 +5225,36 @@ export function executeStandardConnectorActionApi(payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+export type InventoryKind = 'hosts' | 'databases' | 'websites';
+export type InventoryFields = Record<string, string>;
+export interface InventoryRisk {
+  asset_uuid: string;
+  asset_name: string;
+  risk_level: 'critical' | 'high' | 'medium' | 'low';
+  risk_id: string;
+  title: string;
+}
+
+export function fetchInventoryDetails(kind: InventoryKind) {
+  return fetchJson<{
+    canEdit: boolean;
+    details: { id: string; fields: InventoryFields }[];
+    risks: InventoryRisk[];
+  }>(`/api/asset-platform/inventory/${kind}`);
+}
+
+export function saveInventory(kind: InventoryKind, rows: InventoryFields[], id?: string, source = 'manual') {
+  const body = JSON.stringify({ rows, id, source });
+  if (new Blob([body]).size > 1024 * 1024) throw new Error('解析后数据超过 1 MB，请拆分后导入');
+  return fetchJson<{ count: number }>(`/api/asset-platform/inventory/${kind}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+  });
+}
+
+export function resolveRiskWorkItem(id: string) {
+  return fetchJson<{ number: string; archived: boolean }>(
+    `/api/orch/risks/${encodeURIComponent(id)}/work-item`, { method: 'POST' }
+  );
 }

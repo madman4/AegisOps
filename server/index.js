@@ -1,3 +1,4 @@
+import { inventoryDetails, saveInventory } from './services/assetInventory.js';
 import express from 'express';
 import cors from 'cors';
 import os from 'node:os';
@@ -23,6 +24,7 @@ import {
   splitWorkItem,
   submitWorkItemStageFeedback,
   syncWorkItemsFromDomains,
+  resolveRiskWorkItem,
   transitionWorkItemStatus,
   updateOrchTask,
 } from './services/orchestrationEngine.js';
@@ -2795,6 +2797,41 @@ app.patch('/api/data-security/risk-events/:id', requireAdminAuth, async (req, re
 // =========================================================================
 // 11. Independent Asset Governance Platform (Hosts / DB / Websites / Cloud-PAM / Open Agents)
 // =========================================================================
+async function inventoryUser(req) {
+  const user = (await getSessionUser(req))?.user;
+  if (!user) throw Object.assign(new Error('请登录后查看资产台账'), { status: 401 });
+  const modules = normalizeAllowedModules(user.allowed_modules, user.role);
+  if (!modules.includes('*') && !modules.includes('assets')) {
+    throw Object.assign(new Error('没有资产中心权限'), { status: 403 });
+  }
+  return user;
+}
+
+app.get('/api/asset-platform/inventory/:kind', async (req, res, next) => {
+  try {
+    const user = await inventoryUser(req);
+    res.json({ ...await inventoryDetails(pool, req.params.kind), canEdit: user.role === 'admin' });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/asset-platform/inventory/:kind', requireAdminAuth, async (req, res, next) => {
+  try {
+    const user = await inventoryUser(req);
+    if (user.role !== 'admin') return res.status(403).json({ error: '仅管理员可维护资产台账' });
+    const { kind } = req.params;
+    const payload = req.body || {};
+    const saved = await saveInventory(pool, kind, payload);
+    if (kind === 'hosts' && payload.id && ['ip_address','ports','business_system'].some(k => k in payload.rows[0])) {
+      const { rows: [host] } = await pool.query('SELECT hostname, ip_address, business_system FROM asset_platform_hosts WHERE id=$1', [payload.id]);
+      if (host) await triggerAssetChangeAclAudit(pool, {
+        trigger_type: 'asset_updated', asset_name: host.hostname, asset_ip: host.ip_address,
+        business_system: host.business_system, change_detail: '主机 IP/端口/业务归属发生变更',
+      }).catch(() => null);
+    }
+    res.json(saved);
+  } catch (err) { next(err); }
+});
+
 app.get('/api/asset-platform/hosts', async (_req, res, next) => {
   try {
     res.json({ items: await listPlatformHosts(pool) });
@@ -4332,6 +4369,14 @@ app.post('/api/orch/sla-check', requireAdminAuth, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+app.post('/api/orch/risks/:id/work-item', async (req, res, next) => {
+  try {
+    const user = await workbenchUser(req);
+    await inventoryUser(req);
+    res.json(await resolveRiskWorkItem(pool, req.params.id, user));
+  } catch (err) { next(err); }
 });
 
 app.post('/api/orch/sync', requireAdminAuth, async (_req, res, next) => {

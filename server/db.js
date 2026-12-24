@@ -634,6 +634,15 @@ export async function initSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
 
+    ALTER TABLE asset_platform_databases ALTER COLUMN port DROP NOT NULL;
+    CREATE TABLE IF NOT EXISTS asset_inventory_details (
+      host_id TEXT UNIQUE REFERENCES asset_platform_hosts(id) ON DELETE CASCADE,
+      database_id TEXT UNIQUE REFERENCES asset_platform_databases(id) ON DELETE CASCADE,
+      website_id TEXT UNIQUE REFERENCES asset_platform_websites(id) ON DELETE CASCADE,
+      fields JSONB NOT NULL DEFAULT '{}',
+      CHECK (num_nonnulls(host_id, database_id, website_id) = 1)
+    );
+
     CREATE TABLE IF NOT EXISTS asset_platform_integrations (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
