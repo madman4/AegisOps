@@ -111,16 +111,28 @@ const TASK_STATUS_LABEL: Record<OrchTask['status'], { label: string; cls: string
   rejected: { label: '已退回', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
 };
 
-export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
+type RoleView = 'admin' | 'executor';
+
+export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = (props) => {
+  const [view, setView] = useState<RoleView>('admin');
+  const roleView = props.currentUser?.role === 'admin' ? view : 'executor';
+  return <WorkbenchView key={`${props.currentUser?.id}-${roleView}`} {...props} roleView={roleView} setRoleView={setView} />;
+};
+
+const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
+  roleView: RoleView;
+  setRoleView: (view: RoleView) => void;
+}> = ({
+  roleView, setRoleView,
   bucket = 'daily',
   currentUser = null,
   onOpenSecDeptTicket,
   onOpenPlaybooks,
   onJumpToSoarIncident,
 }) => {
-  const isAdminUser = !currentUser || currentUser.role === 'admin' || currentUser.username === 'admin';
-  const [roleView, setRoleView] = useState<'admin' | 'executor'>(isAdminUser ? 'admin' : 'executor');
-  const [executorName, setExecutorName] = useState<string>(currentUser?.username && currentUser.username !== 'admin' ? currentUser.username : '');
+  const isAdminUser = currentUser?.role === 'admin';
+  const mine = roleView === 'executor';
+  const [unlinked, setUnlinked] = useState(false);
   const [connectorCatalog, setConnectorCatalog] = useState<StandardConnectorCategory[]>([]);
   const [selConnCat, setSelConnCat] = useState<string>('edr_waf');
   const [selConnAction, setSelConnAction] = useState<string>('edr_scan_verify');
@@ -149,8 +161,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
 
   // Right workspace tab (simplified to 3 clear tabs; 'flow' is default)
   const [wsTab, setWsTab] = useState<'flow' | 'collab' | 'overview'>('flow');
-  const [activeStageKey, setActiveStageKey] = useState<string>('');
-  const [stageAssignee, setStageAssignee] = useState<string>('');
+  const activeStageKey = detail?.assignment?.key;
   const [stageFeedback, setStageFeedback] = useState<string>('');
   const [changeSystem, setChangeSystem] = useState<string>('ITSM 变更系统');
   const [changeTicketNo, setChangeTicketNo] = useState<string>('');
@@ -211,11 +222,12 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
             item_type: itemType,
             severity,
             status: bucket === 'history' ? 'all' : statusFilter,
-            owner: roleView === 'executor' && executorName ? executorName : undefined,
+            mine,
             q: q.trim() || undefined,
           }),
         ]);
         if (request !== listRequest.current) return;
+        setUnlinked(Boolean(listRes.unlinked));
         setTotal(listRes.total);
         setOffset(start);
         setOverview(ov);
@@ -224,7 +236,8 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
         if (target && listRes.items.some((i) => i.id === target)) {
           setSelectedId(target);
         } else {
-          setSelectedId(listRes.items[0]?.id ?? null);
+          activeItem.current = listRes.items[0]?.id ?? null;
+          setSelectedId(activeItem.current);
         }
       } catch (e) {
         setToast(`加载失败：${e instanceof Error ? e.message : String(e)}`);
@@ -232,14 +245,14 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
         if (request === listRequest.current) setLoading(false);
       }
     },
-    [bucket, eventCategory, domain, itemType, severity, statusFilter, roleView, executorName, q, selectedId, offset]
+    [bucket, eventCategory, domain, itemType, severity, statusFilter, mine, q, selectedId, offset]
   );
 
   const activeItem = React.useRef(selectedId);
   activeItem.current = selectedId;
   const loadDetail = useCallback(async (id: string) => {
     try {
-      const d = await fetchOrchWorkItemDetail(id);
+      const d = await fetchOrchWorkItemDetail(id, mine);
       if (activeItem.current === id) {
         setDetail(d);
         const persistedCollision = d.item.domain_payload_json?.collision_result;
@@ -251,25 +264,23 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
       }
     } catch {
       if (activeItem.current !== id) return;
-      setToast('事项详情加载失败，请重试');
+      setToast(mine ? '待办可能已流转，请刷新列表' : '事项详情加载失败，请重试');
       setDetail(null);
     }
-  }, []);
+  }, [mine]);
 
   useEffect(() => {
     setCheckedIds([]);
     setCollisionResult(null);
     void loadAll(null, 0);
-  }, [bucket, eventCategory, domain, itemType, severity, statusFilter, roleView, executorName]);
+  }, [bucket, eventCategory, domain, itemType, severity, statusFilter, mine]);
 
   useEffect(() => {
+    if (mine && !isAdminUser) return;
     void fetchDispatchDirectory()
       .then((dir) => {
         setDirectory(dir);
         setImMembers((dir.staff || []).slice(0, 6).map((s) => s.display_name));
-        if (!executorName && dir.staff?.[0]?.display_name) {
-          setExecutorName(dir.staff[0].display_name);
-        }
       })
       .catch(() => {});
     void fetchOrchImConfig().then(setImConfig).catch(() => {});
@@ -348,29 +359,11 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
 
   useEffect(() => {
     if (!detail) return;
-    const stages = getFlowStages(detail.item);
-    const records = detail.item.domain_payload_json?.stage_records || {};
-    const stagePlan = detail.item.domain_payload_json?.stage_plan || {};
-    const firstPending = stages.find((s) => !records[s.key]?.completed) || stages[stages.length - 1];
-    setActiveStageKey(firstPending.key);
-    const rec = records[firstPending.key];
-    const planned = stagePlan[firstPending.key];
-    setStageAssignee(rec?.assignee || planned?.assignee || detail.item.owner || '');
+    const rec = activeStageKey && detail.item.domain_payload_json?.stage_records?.[activeStageKey];
     setStageFeedback(rec?.feedback || '');
     setChangeTicketNo(rec?.change_ticket_no || detail.item.domain_payload_json?.change_ticket_no || '');
     setChangeSystem(rec?.change_system || detail.item.domain_payload_json?.change_system || 'ITSM 变更系统');
-  }, [detail?.item.id, detail?.item.updated_at]);
-
-  const handleSelectStage = (stageKey: string) => {
-    if (!detail) return;
-    setActiveStageKey(stageKey);
-    const rec = detail.item.domain_payload_json?.stage_records?.[stageKey];
-    const planned = detail.item.domain_payload_json?.stage_plan?.[stageKey];
-    setStageAssignee(rec?.assignee || planned?.assignee || detail.item.owner || '');
-    setStageFeedback(rec?.feedback || '');
-    setChangeTicketNo(rec?.change_ticket_no || detail.item.domain_payload_json?.change_ticket_no || '');
-    setChangeSystem(rec?.change_system || detail.item.domain_payload_json?.change_system || 'ITSM 变更系统');
-  };
+  }, [detail?.item.id, detail?.item.updated_at, activeStageKey]);
 
   const handleSubmitStageFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -378,10 +371,6 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
     const stages = getFlowStages(detail.item);
     const curStage = stages.find((s) => s.key === activeStageKey);
     if (!curStage) return;
-    if (!stageAssignee.trim()) {
-      setToast('请先从人员调度花名册中选择本环节处理人');
-      return;
-    }
     if ((curStage as any).requireChange && !changeTicketNo.trim()) {
       setToast('「修复灰度发布」环节必须填写或关联流程系统变更单号');
       return;
@@ -391,14 +380,14 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
       await submitOrchStageFeedbackApi(detail.item.id, {
         stage_key: curStage.key,
         stage_label: curStage.label,
-        assignee: stageAssignee.trim(),
         feedback: stageFeedback.trim(),
         change_ticket_no: changeTicketNo.trim() || undefined,
         change_system: changeTicketNo.trim() ? changeSystem : undefined,
         mark_closed: Boolean((curStage as any).isClose),
       });
-      setToast(`已提交「${curStage.label}」反馈记录（处理人：${stageAssignee.trim()}）`);
-      await Promise.all([loadDetail(detail.item.id), loadAll(detail.item.id)]);
+      setToast(`已提交「${curStage.label}」反馈记录（处理人：${detail.assignment?.name}）`);
+      await loadAll(detail.item.id);
+      if (activeItem.current === detail.item.id) await loadDetail(detail.item.id);
     } catch (err) {
       setToast(`提交失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -554,7 +543,8 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
       await createOrchTaskApi(detail.item.id, taskDraft);
       setTaskDraft({ title: '', assignee: '', department: detail.item.department || '安全运营中心', role_code: 'L2_RESPONDER', note: '' });
       setToast('已派发人工处置任务');
-      await Promise.all([loadDetail(detail.item.id), loadAll(detail.item.id)]);
+      await loadAll(detail.item.id);
+      if (activeItem.current === detail.item.id) await loadDetail(detail.item.id);
     } catch (err) {
       setToast(`派发任务失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -564,7 +554,8 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
     if (!detail) return;
     try {
       await updateOrchTaskApi(taskId, { status });
-      await Promise.all([loadDetail(detail.item.id), loadAll(detail.item.id)]);
+      await loadAll(detail.item.id);
+      if (activeItem.current === detail.item.id) await loadDetail(detail.item.id);
     } catch (err) {
       setToast(`更新任务失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -583,7 +574,8 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
       });
       setEvDraft({ title: '', summary: '', verified_passed: 'note' });
       setToast('已留存执行证据与验证结果');
-      await Promise.all([loadDetail(detail.item.id), loadAll(detail.item.id)]);
+      await loadAll(detail.item.id);
+      if (activeItem.current === detail.item.id) await loadDetail(detail.item.id);
     } catch (err) {
       setToast(`记录证据失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setStageSubmitting(false); }
@@ -612,14 +604,14 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                 : 'bg-blue-50 text-blue-700 border border-blue-200'
             }`}
           >
-            {bucket === 'emergency'
+            {mine ? `${bucket === 'history' ? '我的办理记录' : '我的待办'} (${total})` : bucket === 'emergency'
               ? `应急响应事件 (${overview?.bucket_counts?.emergency ?? items.length})`
               : bucket === 'history'
               ? `历史处理事件 (${overview?.bucket_counts?.history ?? items.length})`
               : `日常安全问题 (${overview?.bucket_counts?.daily ?? items.length})`}
           </span>
           <span className="text-[11px] text-slate-500">
-            {bucket === 'emergency'
+            {mine ? (bucket === 'history' ? '查看本人办理过的已结束事项' : '仅显示当前指派给本人或所属角色的事项') : bucket === 'emergency'
               ? '汇聚高危情报、高危安全事件与安全部紧急工单 · 支持漏洞版本×资产指纹碰撞与标准化连接器调度'
               : bucket === 'history'
               ? '已验收关单的日常安全问题与应急响应事件归档记录'
@@ -628,21 +620,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {roleView === 'executor' && (
-            <select
-              value={executorName}
-              onChange={(e) => setExecutorName(e.target.value)}
-              className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50/50 text-xs font-semibold text-blue-900"
-              title="切换当前执行人身份"
-            >
-              <option value="">全部待办（不限执行人）</option>
-              {(directory?.staff || []).map((st) => (
-                <option key={st.id} value={st.display_name}>
-                  执行人：{st.display_name}
-                </option>
-              ))}
-            </select>
-          )}
+          {isAdminUser ? (
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
             <button
               type="button"
@@ -660,9 +638,10 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                 roleView === 'executor' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              执行人视角
+              {bucket === 'history' ? '我的办理记录' : '我的待办'}
             </button>
           </div>
+          ) : <span className="text-xs font-semibold text-blue-700">{currentUser?.username} · {bucket === 'history' ? '我的办理记录' : '我的待办'}</span>}
           {roleView === 'admin' && onOpenPlaybooks && (
             <button
               type="button"
@@ -767,15 +746,15 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                   }`}
                 >
                   {t.label}
-                  <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full ${active ? 'bg-white/20 text-white' : 'bg-white text-slate-500'}`}>
+                  {!mine && <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full ${active ? 'bg-white/20 text-white' : 'bg-white text-slate-500'}`}>
                     {count}
-                  </span>
+                  </span>}
                 </button>
               );
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          {!mine && (<div className="flex flex-wrap items-center gap-2 text-xs">
             {checkedIds.length >= 2 && (
               <button
                 type="button"
@@ -808,7 +787,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
             >
               <Plus className="w-3.5 h-3.5" /> 登记事项
             </button>
-          </div>
+          </div>)}
         </div>
 
         {/* Multi-facet Filter Row */}
@@ -883,7 +862,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
           <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between text-xs">
             <span className="font-bold text-slate-800 flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-blue-700" />
-              统一安全运营事项 ({total})
+              {mine ? (bucket === 'history' ? '我的办理记录' : '我的待办') : '统一安全运营事项'} ({total})
             </span>
             {(total > 100 || offset > 0) && <div className="flex gap-2">
               <button disabled={!offset || loading} onClick={() => void loadAll(null,offset-100)}>上一页</button>
@@ -896,14 +875,14 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
               <div className="p-8 text-center text-xs text-slate-400">正在加载统一安全运营事项...</div>
             ) : items.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400 space-y-2">
-                <div>当前筛选条件下暂无安全运营事项</div>
-                <button
+                <div>{unlinked ? '登录账号未关联在岗人员，请联系管理员在「人员调度」中绑定账号。' : '当前筛选条件下暂无安全运营事项'}</div>
+                {!mine && (<button
                   type="button"
                   onClick={handleSyncDomains}
                   className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100 cursor-pointer"
                 >
                   从四大安全域同步事项
-                </button>
+                </button>)}
               </div>
             ) : (
               items.map((it) => {
@@ -920,7 +899,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                     }`}
                   >
                     <div className="flex items-start gap-2">
-                      <input
+                      {!mine && (<input
                         type="checkbox"
                         checked={checked}
                         onClick={(e) => e.stopPropagation()}
@@ -931,7 +910,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                         }}
                         className="mt-1 rounded border-slate-300 cursor-pointer"
                         title="勾选用于同源事项归并"
-                      />
+                      />)}
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1019,7 +998,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+                  {!mine && (<div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
                     {detail.item.linked_soar_incident_id && onJumpToSoarIncident && (
                       <button type="button" className="text-blue-700 font-semibold" onClick={() => onJumpToSoarIncident(detail.item.linked_soar_incident_id!)}>打开关联事件</button>
                     )}
@@ -1039,13 +1018,13 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                     >
                       <Split className="w-3.5 h-3.5" /> 拆分
                     </button>
-                  </div>
+                  </div>)}
                 </div>
 
                 {/* Simplified 3-Tab Switcher */}
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   {[
-                    { key: 'flow', label: '处置流转与反馈', icon: <ListChecks className="w-3.5 h-3.5" /> },
+                    { key: 'flow', label: mine ? (bucket === 'history' ? '办理记录' : '处置流转与反馈') : '编排进度与结论', icon: <ListChecks className="w-3.5 h-3.5" /> },
                     { key: 'collab', label: `协同·时间线与IM (${detail.evidences.length})`, icon: <Activity className="w-3.5 h-3.5" /> },
                     { key: 'overview', label: '概览与风险', icon: <ShieldAlert className="w-3.5 h-3.5" /> },
                   ].map((tb) => (
@@ -1072,13 +1051,14 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                   const stages = getFlowStages(detail.item);
                   const records = detail.item.domain_payload_json?.stage_records || {};
                   const curStage = stages.find((s) => s.key === activeStageKey) || stages[0];
+                  if (!curStage) return <p>尚未配置处置环节</p>;
                   const terminal = ['closed','accepted_risk','escalated','false_positive','merged','verified'].includes(detail.item.status);
                   const next = stages.find(st => !records[st.key]?.completed);
                   const verify = curStage.key === 'verifying' && detail.item.status === 'verifying' && records.verifying;
                   const showChangeBox = Boolean((curStage as any).requireChange || (curStage as any).allowChange);
                   return (
                     <div className="space-y-4">
-                      {detail.tasks.some(t => t.status !== 'completed') && (
+                      {!mine && detail.tasks.some(t => t.status !== 'completed') && (
                         <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
                           {detail.tasks.filter(t => t.status !== 'completed').map(t => (
                             <div className="flex items-center gap-2 p-2" key={t.id}>
@@ -1091,7 +1071,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                         </div>
                       )}
                       {/* Emergency Response Exclusive: Automatic Full-Fleet CVE Version x Asset Fingerprint Collision Scope */}
-                      {bucket === 'emergency' && (
+                      {!mine && bucket === 'emergency' && (
                         <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/40 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
@@ -1206,36 +1186,23 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                         </div>
                       )}
 
-                      {/* Horizontal Stepper Bar */}
-                      <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 p-2.5 rounded-xl border border-slate-200/80">
-                        {stages.map((st) => {
-                          const done = Boolean(records[st.key]?.completed);
-                          const isSel = st.key === curStage.key;
-                          return (
-                            <button
-                              key={st.key}
-                              type="button"
-                              onClick={() => handleSelectStage(st.key)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                                isSel
-                                  ? 'bg-blue-700 text-white shadow-2xs'
-                                  : done
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                  : 'bg-white text-slate-600 border border-slate-200 hover:border-blue-400'
-                              }`}
-                            >
-                              {done && <CheckCircle2 className="w-3 h-3" />}
-                              {st.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {/* Active Stage Feedback & Person Assignment Form */}
-                      {terminal || next?.key !== curStage.key ? (
-                        <div className="p-3 rounded-lg bg-slate-50">{terminal ? '该事项已结束，可在下方查看历史记录。' :
-                          `请先办理：${next?.label || '查看反馈记录'}`}</div>
-                      ) : verify ? (
+                      {mine && (terminal ? (
+                        <div className="space-y-3">
+                          {stages.filter(st => records[st.key]?.updated_by === currentUser?.username).map(st => (
+                            <div key={st.key} className="rounded-lg border border-slate-200 p-3">
+                              <strong>{st.label}</strong>
+                              <p className="mt-1 whitespace-pre-wrap">{records[st.key].feedback}</p>
+                            </div>
+                          ))}
+                        </div>
+                      ) : !detail.assignment || next?.key !== activeStageKey ? (
+                        <div className="rounded-lg bg-slate-50 p-3">当前环节已转交，请刷新待办。</div>
+                      ) : <>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                          <strong className="text-blue-700">当前办理人 · {detail.assignment.name}</strong>
+                          <span>{detail.assignment.role ? `角色指派 · ${detail.assignment.role}` : '个人指派'}</span>
+                        </div>
+                        {verify ? (
                         <form onSubmit={handleAddEvidence} className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/30 p-4">
                           <strong>{detail.item.verification_status === 'failed' ? '复测未通过，请整改后重新提交证据' : '登记复测结果'}</strong>
                           <input required value={evDraft.title} placeholder="复测目标或报告编号"
@@ -1262,24 +1229,6 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                          <div className="sm:col-span-5">
-                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                              指定本环节处理人（来自人员调度） *
-                            </label>
-                            <select
-                              value={stageAssignee}
-                              onChange={(e) => setStageAssignee(e.target.value)}
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-                            >
-                              <option value="">请选择处理人...</option>
-                              {(directory?.staff || []).filter(st => st.status === 'active').map((st) => (
-                                <option key={st.id} value={st.display_name}>
-                                  {st.display_name}（{st.org_unit_code} · {st.role_codes_json?.[0] || '成员'}）
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
                           {showChangeBox && (
                             <>
                               <div className="sm:col-span-3">
@@ -1337,6 +1286,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                             toolSet.add('edr_verify');
                           }
                           if (toolSet.size === 0) return null;
+                          if (!isAdminUser) return <p className="text-xs text-slate-500">本环节工具由管理员执行，请在反馈中记录执行结果。</p>;
                           return (
                             <div className="p-2.5 rounded-lg bg-white border border-blue-200 flex flex-wrap items-center justify-between gap-2">
                               <span className="text-[11px] font-semibold text-slate-700 flex items-center gap-1">
@@ -1481,7 +1431,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                         <div className="flex items-center justify-end gap-2">
                           <button
                             type="submit"
-                            disabled={stageSubmitting || !directory?.staff.some(st => st.status === 'active' && st.display_name === stageAssignee)}
+                            disabled={stageSubmitting || !stageFeedback.trim()}
                             className="px-4 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer disabled:opacity-50"
                           >
                             {stageSubmitting
@@ -1493,11 +1443,13 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                         </div>
                       </form>}
 
-                      {/* All Recorded Stages Summary — Rich Progress & Conclusions Ledger (especially prominent for Admin view) */}
+                      </>)}
+
+                      {!mine && (
                       <div className="space-y-2">
                         <div className="flex items-center justify-between">
                           <div className="font-bold text-slate-800">
-                            {roleView === 'admin' ? '管理员视角 · 编排处理进展与各环节结论总览' : '各环节流转与反馈台账'}
+                            管理员视角 · 编排处理进展与各环节结论总览
                           </div>
                           {roleView === 'admin' && onOpenPlaybooks && (
                             <button
@@ -1517,9 +1469,8 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                             return (
                               <div
                                 key={st.key}
-                                onClick={() => handleSelectStage(st.key)}
-                                className={`px-3.5 py-2.5 cursor-pointer flex flex-wrap items-start justify-between gap-2 ${
-                                  isCurrent ? 'bg-blue-50/40' : 'bg-white hover:bg-slate-50'
+                                className={`px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-2 ${
+                                  isCurrent ? 'bg-blue-50/40' : 'bg-white'
                                 }`}
                               >
                                 <div className="space-y-1 min-w-0 flex-1">
@@ -1538,6 +1489,9 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">
                                         待流转 · 预设处理人：{planEntry?.assignee || '按编排角色分配'}
                                       </span>
+                                    )}
+                                    {planEntry?.dispatch_mode === 'oncall_role' && planEntry.role_code && (
+                                      <span className="text-[11px] text-slate-500">责任角色 · {planEntry.role_code}</span>
                                     )}
                                     {planEntry?.tool_code && planEntry.tool_code !== 'none' && (
                                       <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-medium">
@@ -1568,7 +1522,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                             );
                           })}
                         </div>
-                      </div>
+                      </div>)}
                     </div>
                   );
                 })()}
@@ -1664,7 +1618,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                 {wsTab === 'collab' && (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                     {/* Left: Real-time War Room Timeline */}
-                    <div className="lg:col-span-7 border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-3">
+                    <div className={`${mine ? "lg:col-span-12" : "lg:col-span-7"} border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-3`}>
                       <div className="space-y-3">
                         <div className="flex items-center justify-between">
                           <div className="font-bold text-slate-900 flex items-center gap-1.5">
@@ -1707,7 +1661,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                           )}
                         </div>
                       </div>
-                      <form onSubmit={handlePostTimelineNote} className="flex gap-2 pt-2 border-t border-slate-100">
+                      {(!mine || detail.assignment) && (<form onSubmit={handlePostTimelineNote} className="flex gap-2 pt-2 border-t border-slate-100">
                         <input
                           value={timelineInput}
                           onChange={(e) => setTimelineInput(e.target.value)}
@@ -1720,11 +1674,11 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                         >
                           提交进展
                         </button>
-                      </form>
+                      </form>)}
                     </div>
 
                     {/* Right: One-Click IM War Group + Robot Webhook Config */}
-                    <div className="lg:col-span-5 border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-3">
+                    {!mine && (<div className="lg:col-span-5 border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-3">
                       <div className="space-y-3">
                         <div className="flex items-center justify-between">
                           <div className="font-bold text-slate-900 flex items-center gap-1.5">
@@ -1863,7 +1817,7 @@ export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = ({
                           ? '推送中...'
                           : `向 ${imPlatform === 'feishu' ? '飞书' : imPlatform === 'dingtalk' ? '钉钉' : '企业微信'} 机器人推送战报`}
                       </button>
-                    </div>
+                    </div>)}
                   </div>
                 )}
 

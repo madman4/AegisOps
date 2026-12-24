@@ -25,6 +25,37 @@ export { WORK_ITEM_LIFECYCLES };
 
 export const CLOSED_STATUSES = new Set(['closed', 'accepted_risk', 'escalated', 'false_positive', 'merged', 'verified']);
 
+async function dispatchMember(pool, username) {
+  if (!username) return null;
+  const { rows } = await pool.query(
+    `SELECT s.username, s.display_name, s.role_codes_json,
+      NOT EXISTS (SELECT 1 FROM orch_staff other WHERE other.display_name=s.display_name
+        AND other.id<>s.id) AS unique_name
+     FROM orch_staff s WHERE s.username=$1 AND s.status='active'`, [username]);
+  return rows[0] || null;
+}
+
+export function assignedStage(item, member) {
+  if (!member || CLOSED_STATUSES.has(item.status)) return null;
+  const payload = item.domain_payload_json || {};
+  const stage = stagesFor(item).find(s => s.key !== 'false_positive' && !payload.stage_records?.[s.key]?.completed);
+  if (!stage) return null;
+  const plan = payload.stage_plan?.[stage.key];
+  const role = plan?.dispatch_mode === 'oncall_role' && plan.role_code;
+  const assigned = role
+    ? member.role_codes_json?.includes(role)
+    : member.unique_name && member.display_name === (plan?.assignee || item.owner);
+  return assigned ? { key: stage.key, name: member.display_name, role: role || null } : null;
+}
+
+async function requireAssignedStage(pool, item, actor, key) {
+  const assignment = assignedStage(item, await dispatchMember(pool, actor));
+  if (!assignment || (key && assignment.key !== key)) {
+    throw Object.assign(new Error('当前环节未指派给你或你的角色，请刷新待办'), { status: 403 });
+  }
+  return assignment;
+}
+
 function normalizeSeverity(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (/crit|严重|超危|p0|紧急/.test(s)) return 'critical';
@@ -844,6 +875,28 @@ export async function listWorkItems(pool, filters = {}) {
     params.push(`%${business_system}%`);
     where.push(`business_system ILIKE $${params.length}`);
   }
+  if (filters.mine && bucket === 'history') {
+    params.push(filters.username);
+    where.push(`EXISTS (SELECT 1 FROM jsonb_each(w.domain_payload_json->'stage_records') AS record
+      WHERE record.value->>'updated_by' = $${params.length})`);
+  } else if (filters.mine) {
+    if (bucket === 'all') where.push("status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified')");
+    const member = await dispatchMember(pool, filters.username);
+    if (!member) return { items: [], total: 0, unlinked: true };
+    params.push(member.unique_name ? member.display_name : null, member.role_codes_json);
+    const name = '$' + (params.length - 1);
+    const roles = '$' + params.length;
+    // Resolve the first unfinished stage before pagination, including shared role queues.
+    where.push(`(SELECT CASE
+      WHEN plan->>'dispatch_mode'='oncall_role' AND COALESCE(plan->>'role_code','')<>''
+        THEN plan->>'role_code' = ANY(${roles}::text[])
+      ELSE COALESCE(NULLIF(plan->>'assignee',''),w.owner) = ${name} END
+      FROM (SELECT w.domain_payload_json->'stage_plan'->(
+        SELECT st->>'key' FROM jsonb_array_elements(w.domain_payload_json->'ordered_stages') WITH ORDINALITY AS stages(st,pos)
+        WHERE st->>'key'<>'false_positive' AND COALESCE(w.domain_payload_json->'stage_records'->(st->>'key')->>'completed','false') <> 'true'
+        ORDER BY pos LIMIT 1
+      ) AS plan) current_stage)`);
+  }
   if (owner) {
     params.push(`%${owner}%`);
     where.push(`owner ILIKE $${params.length}`);
@@ -888,10 +941,21 @@ export async function listWorkItems(pool, filters = {}) {
   };
 }
 
-export async function getWorkItemDetail(pool, id) {
+export async function getWorkItemDetail(pool, id, username = null) {
   let { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1', [id]);
   let item = rows[0];
   if (!item) return null;
+
+  const member = username ? await dispatchMember(pool, username) : null;
+  function checkAccess() {
+    if (!username) return null;
+    const assignment = assignedStage(item, member);
+    const history = CLOSED_STATUSES.has(item.status) && Object.values(item.domain_payload_json?.stage_records || {})
+      .some(record => record?.updated_by === username);
+    if (!assignment && !history) throw Object.assign(new Error('该事项未指派给你'), { status: 403 });
+    return assignment;
+  }
+  checkAccess();
 
   // 1. Auto-bind to matching scenario orchestration rule if active and not yet orchestrated
   if (!CLOSED_STATUSES.has(item.status) && !item.domain_payload_json?.stage_plan) {
@@ -902,6 +966,8 @@ export async function getWorkItemDetail(pool, id) {
       console.error('[自动编排绑定]', id, e.message);
     }
   }
+
+  checkAccess();
 
   // 2. Auto-run full-fleet CVE version x asset fingerprint collision for emergency items if not yet collided
   const isEmergency =
@@ -969,6 +1035,7 @@ export async function getWorkItemDetail(pool, id) {
 
   return {
     item,
+    assignment: checkAccess(),
     lifecycle: stagesFor(item),
     links: linksRes.rows,
     evidences: evidencesRes.rows,
@@ -1293,12 +1360,15 @@ export function addWorkItemEvidence(pool, ...args) {
   return inTransaction(pool, client => addWorkItemEvidenceLocked(client, ...args));
 }
 
-async function addWorkItemEvidenceLocked(pool, id, payload = {}, actor = 'admin') {
+async function addWorkItemEvidenceLocked(pool, id, payload = {}, actor, adminNote = false) {
   const evId = `ev_${crypto.randomUUID().slice(0, 12)}`;
   const verifiedPassed =
     typeof payload.verified_passed === 'boolean' ? payload.verified_passed : null;
   const { rows: [item] } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [id]);
   if (!item) throw Object.assign(new Error('未找到事项'), { status: 404 });
+  if (verifiedPassed !== null || !adminNote) {
+    await requireAssignedStage(pool, item, actor, verifiedPassed !== null ? 'verifying' : null);
+  }
   if (verifiedPassed !== null && (item.status !== 'verifying' || item.verification_status === 'passed' || !item.domain_payload_json?.stage_records?.verifying ||
       payload.evidence_type !== 'verification' || !String(payload.summary || '').trim())) {
     throw Object.assign(new Error('请先进入验证环节，并提交复测依据'), { status: 409 });
@@ -1496,13 +1566,12 @@ async function submitWorkItemStageFeedbackLocked(
   {
     stage_key,
     stage_label,
-    assignee = '',
     feedback = '',
     change_ticket_no = '',
     change_system = 'ITSM 变更系统',
 
   } = {},
-  actor = 'admin'
+  actor
 ) {
   const { rows } = await pool.query('SELECT * FROM soc_work_items WHERE id = $1 FOR UPDATE', [workItemId]);
   const item = rows[0];
@@ -1517,7 +1586,10 @@ async function submitWorkItemStageFeedbackLocked(
   if (CLOSED_STATUSES.has(item.status) || !expected || expected.key !== stage_key) {
     reject('事项已结束或环节已变更，请刷新并按顺序办理');
   }
-  if (!String(feedback).trim() || !String(assignee).trim()) reject('请填写处理人和反馈');
+  const assignment = await requireAssignedStage(pool, item, actor, stage_key);
+  const assignee = assignment.name;
+  if (!String(feedback).trim()) reject('请填写反馈');
+  if (stage_key === 'verifying' && stageRecords.verifying) reject('已发起复测，请登记复测结果');
   if ((stage_key === 'canary_release' || curPayload.stage_plan?.[stage_key]?.require_change) &&
       !String(change_ticket_no).trim()) reject('必须关联实际变更单号');
   if (stage_key === 'closed' && (item.verification_status !== 'passed' || !stageRecords.verifying?.completed)) {
@@ -1617,7 +1689,7 @@ async function submitWorkItemStageFeedbackLocked(
     targetId: workItemId,
     actor,
     result: 'success',
-    detail: { stage_key, assignee: nextOwner, change_ticket_no, is_closed: isClosed },
+    detail: { stage_key, assignee, next_owner: nextOwner, change_ticket_no, is_closed: isClosed },
   });
 
   return { ok: true, item: updated[0], record: stageRecords[stage_key] };

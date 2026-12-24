@@ -4332,10 +4332,23 @@ app.post('/api/orch/sync', requireAdminAuth, async (_req, res, next) => {
   }
 });
 
+async function workbenchUser(req) {
+  const user = (await getSessionUser(req))?.user;
+  if (!user) throw Object.assign(new Error('请登录后办理事项'), { status: 401 });
+  const modules = normalizeAllowedModules(user.allowed_modules, user.role);
+  if (!modules.includes('*') && !modules.includes('soar')) {
+    throw Object.assign(new Error('没有运营中心权限'), { status: 403 });
+  }
+  return user;
+}
+
 app.get('/api/orch/work-items', async (req, res, next) => {
   try {
+    const user = await workbenchUser(req);
+    const mine = user.role !== 'admin' || req.query.mine === '1';
     res.json(
       await listWorkItems(pool, {
+        mine, username: user.username,
         bucket: req.query.bucket,
         event_category: req.query.event_category,
         offset: req.query.offset,
@@ -4366,7 +4379,9 @@ app.post('/api/orch/work-items', requireAdminAuth, async (req, res, next) => {
 
 app.get('/api/orch/work-items/:id', async (req, res, next) => {
   try {
-    const data = await getWorkItemDetail(pool, req.params.id);
+    const user = await workbenchUser(req);
+    const mine = user.role !== 'admin' || req.query.mine === '1';
+    const data = await getWorkItemDetail(pool, req.params.id, mine ? user.username : null);
     if (!data) return res.status(404).json({ error: '未找到指定安全运营事项' });
     res.json(data);
   } catch (err) {
@@ -4410,9 +4425,15 @@ app.post('/api/orch/work-items/:id/split', requireAdminAuth, async (req, res, ne
   }
 });
 
-app.post('/api/orch/work-items/:id/evidences', requireAdminAuth, async (req, res, next) => {
+app.post('/api/orch/work-items/:id/evidences', async (req, res, next) => {
   try {
-    const evidence = await addWorkItemEvidence(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin');
+    const user = await workbenchUser(req);
+    const payload = req.body || {};
+    const adminNote = user.role === 'admin' && payload.evidence_type === 'timeline_note';
+    if (payload.evidence_type !== 'timeline_note' && typeof payload.verified_passed !== 'boolean') {
+      return res.status(400).json({ error: '请提交时间线进展或复测结果' });
+    }
+    const evidence = await addWorkItemEvidence(pool, req.params.id, payload, user.username, adminNote);
     res.status(201).json({ ok: true, evidence });
   } catch (err) {
     next(err);
@@ -4436,9 +4457,10 @@ app.post('/api/orch/work-items/:id/auto-dispatch', requireAdminAuth, async (req,
   }
 });
 
-app.post('/api/orch/work-items/:id/stage-feedback', requireAdminAuth, async (req, res, next) => {
+app.post('/api/orch/work-items/:id/stage-feedback', async (req, res, next) => {
   try {
-    res.json(await submitWorkItemStageFeedback(pool, req.params.id, req.body || {}, req.authUser?.username || 'admin'));
+    const user = await workbenchUser(req);
+    res.json(await submitWorkItemStageFeedback(pool, req.params.id, req.body || {}, user.username));
   } catch (err) {
     next(err);
   }
@@ -4507,7 +4529,9 @@ app.get('/api/orch/dispatch/directory', async (_req, res, next) => {
 
 app.post('/api/orch/dispatch/staff', requireAdminAuth, async (req, res, next) => {
   try {
-    res.status(201).json({ ok: true, staff: await saveOrchStaffMember(pool, req.body || {}, req.authUser?.username || 'admin') });
+    const user = await workbenchUser(req);
+    if (user.role !== 'admin') return res.status(403).json({ error: '仅管理员可维护人员指派' });
+    res.status(201).json({ ok: true, staff: await saveOrchStaffMember(pool, req.body || {}, user.username) });
   } catch (err) {
     next(err);
   }

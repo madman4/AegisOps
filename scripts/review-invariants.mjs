@@ -9,7 +9,7 @@ registerHooks({
   }
 });
 const { executeWorkflowRun, resumeWorkflowRun } = await import('../server/services/workflowDispatchEngine.js');
-const { submitWorkItemStageFeedback } = await import('../server/services/orchestrationEngine.js');
+const { submitWorkItemStageFeedback, assignedStage, addWorkItemEvidence, listWorkItems, getWorkItemDetail } = await import('../server/services/orchestrationEngine.js');
 
 const calls = [];
 const first = {id:'a', category:'action', node_type:'notify', label:'通知', risk_level:'R1'};
@@ -25,8 +25,11 @@ const pool = {async connect() {return this;}, release() {}, async query(sql, par
   if (sql.includes('SELECT * FROM approval_records')) return {rows:[{
     id:'approval', action_risk_level:'R3', params_snapshot_json:{node_id:'a'},
   }]};
+  if (sql.includes('FROM orch_staff')) return { rows: params[0] === 'tester' ? [{
+    display_name:'验收人员', unique_name:true, role_codes_json:['VERIFY']
+  }] : [] };
   if (sql.includes('SELECT * FROM soc_work_items')) return {rows:[{
-    id:'wi', item_type:'risk_item', status:'canary_release', verification_status:'pending',
+    id:'wi', owner:'验收人员', item_type:'risk_item', status:'canary_release', verification_status:'pending',
     domain_payload_json:{stage_records:Object.fromEntries(['confirm_scope','design_fix','test_fix','canary_release'].map(key=>[key,{completed:true}]))},
   }]};
   return {rows:[]};
@@ -46,6 +49,38 @@ await resumeWorkflowRun(pool,'run');
 const resume = calls.find(c=>c.sql.includes('UPDATE orch_workflow_runs'));
 check('恢复后不能跳过第二个 R4 审批', !!resume && resume.params[2] === 'blocked' && !JSON.parse(resume.params[1]).some(n=>n.node_id==='b' && n.status==='succeeded'));
 calls.length=0;
-await submitWorkItemStageFeedback(pool,'wi',{stage_key:'verifying',assignee:'验收人员',feedback:'准备复测'});
+await submitWorkItemStageFeedback(pool,'wi',{stage_key:'verifying',assignee:'其他人员',feedback:'准备复测'},'tester');
 const update = calls.find(c=>c.sql.includes('UPDATE soc_work_items'));
 check('仅进入复测环节不能算验证通过', !!update && update.params[4]!=='passed');
+
+const record = JSON.parse(update.params[3]).stage_records.verifying;
+check('按登录账号记录真实处理人', record.assignee === '验收人员' && record.updated_by === 'tester');
+const member = { display_name:'甲', unique_name:true, role_codes_json:['VERIFY'] };
+const plan = { dispatch_mode:'fixed', assignee:'乙', role_code:'VERIFY' };
+const item = { status:'open', owner:'甲', domain_payload_json:{
+  ordered_stages:[{key:'review'}, {key:'next'}], stage_plan:{review:plan, next:{assignee:'乙'}}
+}};
+check('固定指派不允许同角色代办', !assignedStage(item,member));
+plan.assignee = '甲';
+check('固定指派只匹配唯一姓名', assignedStage(item,member)?.key === 'review' && !assignedStage(item,{...member,unique_name:false}));
+plan.dispatch_mode = 'oncall_role';
+plan.assignee = '乙';
+check('角色指派允许同角色成员办理', assignedStage(item,member)?.role === 'VERIFY');
+check('其他角色和未关联账号不可办理', !assignedStage(item,{...member,role_codes_json:[]}) && !assignedStage(item,null));
+item.domain_payload_json.stage_records = { review:{completed:true} };
+check('流转后上一环节处理人失去办理权', !assignedStage(item,member));
+item.status = 'closed';
+check('归档事项不可再办理', !assignedStage(item,{...member,display_name:'乙'}));
+check('未绑定账号无待办', (await listWorkItems(pool,{mine:true,username:'unknown'})).unlinked);
+for (const [label, action] of [
+  ['反馈', () => submitWorkItemStageFeedback(pool,'wi',{stage_key:'verifying',feedback:'准备复测'},'admin')],
+  ['复测', () => addWorkItemEvidence(pool,'wi',{verified_passed:true,evidence_type:'verification'},'admin')],
+]) {
+  calls.length = 0;
+  const status = await action().then(() => 200, error => error.status);
+  check('未指派管理员不能代交' + label, status === 403 && calls.at(-1).sql === 'ROLLBACK');
+}
+
+calls.length = 0;
+const denied = await getWorkItemDetail(pool,'wi','unknown').then(() => false, e => e.status === 403);
+check('未指派账号在自动编排前被拒绝', denied && calls.length === 2);

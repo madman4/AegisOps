@@ -2534,7 +2534,7 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
       ) : activeSection === 'metrics' ? (
         <OrchestrationMetricsView />
       ) : (
-        <DispatchScheduleView />
+        <DispatchScheduleView isAdmin={currentUser?.role === 'admin'} />
       )}
 
       {/* Launch Emergency Incident Modal (Dual-Mode: CVE Vulnerability + SOC Security Incident) */}

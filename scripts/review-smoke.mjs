@@ -13,6 +13,11 @@ for (const path of routes) {
     const res = await fetch((process.argv.includes('--compose') ? 'http://frontend' : 'http://localhost:8080') + path, {
       redirect: 'error', signal: AbortSignal.timeout(15000),
     });
+    if (path === '/api/orch/work-items') {
+      if (res.status !== 401) throw Error('Expected login requirement, got ' + res.status);
+      console.log(path, '401 (requires login)');
+      continue;
+    }
     if (!res.ok) throw Error("HTTP " + res.status);
     const body = await res.json();
     if (!body || typeof body !== 'object' || body.error || body.ok === false) {

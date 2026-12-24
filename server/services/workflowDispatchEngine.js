@@ -188,7 +188,7 @@ export async function ensureDefaultDispatchDirectory(pool) {
   for (const s of staff) {
     await pool.query(
       `INSERT INTO orch_staff (id, username, display_name, org_unit_code, role_codes_json, skills_json, contact)
-       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7) ON CONFLICT (username) DO NOTHING`,
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7) ON CONFLICT DO NOTHING`,
       [s.id, s.username, s.display_name, s.org_unit_code, JSON.stringify(s.roles), JSON.stringify(s.skills), s.contact]
     );
   }
@@ -331,13 +331,14 @@ export async function saveOrchStaffMember(pool, payload = {}, actor = 'admin') {
     `INSERT INTO orch_staff (id, username, display_name, org_unit_code, role_codes_json, skills_json, contact, status)
      VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,'active')
      ON CONFLICT (id) DO UPDATE SET
+       username = CASE WHEN $9 THEN EXCLUDED.username ELSE orch_staff.username END,
        display_name = EXCLUDED.display_name,
        org_unit_code = EXCLUDED.org_unit_code,
        role_codes_json = EXCLUDED.role_codes_json,
        skills_json = EXCLUDED.skills_json,
        contact = EXCLUDED.contact
      RETURNING *`,
-    [id, username, displayName, orgCode, JSON.stringify(roleCodes), JSON.stringify(skills), contact]
+    [id, username, displayName, orgCode, JSON.stringify(roleCodes), JSON.stringify(skills), contact, payload.username !== undefined]
   );
 
   // Sync on-call schedule according to is_oncall flag

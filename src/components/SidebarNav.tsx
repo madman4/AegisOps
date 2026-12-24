@@ -84,8 +84,8 @@ export interface SidebarNavProps {
 
 const RAIL_META: Array<{ id: RailId; label: string; title: string; icon: React.ReactNode; hasDrawer: boolean }> = [
   { id: 'overview', label: '总览', title: '态势大盘', icon: <LayoutDashboard className="w-[18px] h-[18px]" />, hasDrawer: false },
-  { id: 'intel', label: '情报监测', title: '01 · 情报监测与预警', icon: <Flame className="w-[18px] h-[18px]" />, hasDrawer: true },
-  { id: 'soar', label: '运营中心', title: '02 · 安全运营中心', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'soar', label: '运营中心', title: '01 · 安全运营中心', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'intel', label: '情报监测', title: '02 · 情报监测与预警', icon: <Flame className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'assets', label: '资产中心', title: '03 · 资产治理与中心', icon: <Server className="w-[18px] h-[18px]" />, hasDrawer: false },
   { id: 'detect', label: '风险治理', title: '04 · 风险治理', icon: <Radar className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'events', label: '安全事件', title: '05 · 安全事件中心 (MITRE ATT&CK)', icon: <ShieldAlert className="w-[18px] h-[18px]" />, hasDrawer: true },

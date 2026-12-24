@@ -4613,6 +4613,7 @@ export interface OrchOverviewResponse {
 }
 
 export interface OrchWorkItemDetailResponse {
+  assignment?: { key: string; name: string; role: string | null } | null;
   item: OrchWorkItem;
   lifecycle: OrchLifecycleStage[];
   links: OrchWorkItemLink[];
@@ -4651,6 +4652,7 @@ export function syncOrchWorkItemsApi(): Promise<{ ok: boolean; synced: Record<st
 }
 
 export function fetchOrchWorkItems(params?: {
+  mine?: boolean;
   bucket?: 'all' | 'daily' | 'emergency' | 'history';
   event_category?: 'all' | 'intel' | 'netsec' | 'datasec';
   offset?: number;
@@ -4661,8 +4663,9 @@ export function fetchOrchWorkItems(params?: {
   business_system?: string;
   owner?: string;
   q?: string;
-}): Promise<{ items: OrchWorkItem[]; total: number }> {
+}): Promise<{ items: OrchWorkItem[]; total: number; unlinked?: boolean }> {
   const qs = new URLSearchParams();
+  if (params?.mine) qs.set('mine', '1');
   if (params?.bucket && params.bucket !== 'all') qs.set('bucket', params.bucket);
   if (params?.event_category && params.event_category !== 'all') qs.set('event_category', params.event_category);
   if (params?.offset) qs.set('offset', String(params.offset));
@@ -4696,8 +4699,8 @@ export function createOrchWorkItemApi(payload: {
   });
 }
 
-export function fetchOrchWorkItemDetail(id: string): Promise<OrchWorkItemDetailResponse> {
-  return fetchJson(`/api/orch/work-items/${encodeURIComponent(id)}`);
+export function fetchOrchWorkItemDetail(id: string, mine = false): Promise<OrchWorkItemDetailResponse> {
+  return fetchJson(`/api/orch/work-items/${encodeURIComponent(id)}${mine ? '?mine=1' : ''}`);
 }
 
 export function transitionOrchWorkItemApi(
@@ -4780,7 +4783,6 @@ export function submitOrchStageFeedbackApi(
   payload: {
     stage_key: string;
     stage_label: string;
-    assignee: string;
     feedback: string;
     change_ticket_no?: string;
     change_system?: string;
@@ -4980,6 +4982,7 @@ export function fetchDispatchDirectory(): Promise<DispatchDirectoryResponse> {
 }
 
 export function saveDispatchStaffApi(payload: {
+  username?: string;
   id?: string;
   display_name: string;
   org_unit_code: string;

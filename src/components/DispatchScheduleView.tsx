@@ -15,6 +15,7 @@ import {
   bindDispatchStaffApi,
   deleteDispatchStaffApi,
   fetchDispatchDirectory,
+  fetchAuthUsers,
   resolveAutoDispatchApi,
   saveDispatchOrgApi,
   saveDispatchRoleApi,
@@ -23,7 +24,14 @@ import {
   type DispatchDirectoryResponse,
 } from '../api';
 
-export const DispatchScheduleView: React.FC = () => {
+export const DispatchScheduleView: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
+  const [accounts, setAccounts] = useState<string[]>([]);
+  useEffect(() => {
+    if (!isAdmin) return;
+    void fetchAuthUsers().then(({ users }) => setAccounts(users.filter(user =>
+      user.status === 'ACTIVE' && (user.role === 'admin' || user.allowed_modules?.some(key => key === '*' || key === 'soar'))
+    ).map(user => user.username))).catch(() => setToast('登录账号加载失败'));
+  }, [isAdmin]);
   const [dir, setDir] = useState<DispatchDirectoryResponse | null>(null);
   const [tab, setTab] = useState<'people' | 'orgs' | 'router'>('people');
   const [toast, setToast] = useState<string | null>(null);
@@ -33,6 +41,7 @@ export const DispatchScheduleView: React.FC = () => {
   const [staffModalOpen, setStaffModalOpen] = useState(false);
   const [staffForm, setStaffForm] = useState({
     id: '',
+    username: '',
     display_name: '',
     org_unit_code: 'ORG_SOC',
     role_codes: ['L2_RESPONDER'] as string[],
@@ -95,6 +104,7 @@ export const DispatchScheduleView: React.FC = () => {
   const openNewStaff = () => {
     setStaffForm({
       id: '',
+      username: '',
       display_name: '',
       org_unit_code: dir?.org_units?.[0]?.code || 'ORG_SOC',
       role_codes: [dir?.roles?.[0]?.code || 'L2_RESPONDER'],
@@ -112,6 +122,7 @@ export const DispatchScheduleView: React.FC = () => {
     const sch = dir?.schedules.find((s) => s.staff_name === st.display_name);
     setStaffForm({
       id: st.id,
+      username: st.username,
       display_name: st.display_name,
       org_unit_code: st.org_unit_code || 'ORG_SOC',
       role_codes: st.role_codes_json?.length ? [...st.role_codes_json] : ['L2_RESPONDER'],
@@ -132,6 +143,7 @@ export const DispatchScheduleView: React.FC = () => {
     try {
       await saveDispatchStaffApi({
         id: staffForm.id || undefined,
+        username: staffForm.username,
         display_name: staffForm.display_name,
         org_unit_code: staffForm.org_unit_code,
         role_codes: staffForm.role_codes.length ? staffForm.role_codes : ['L2_RESPONDER'],
@@ -380,7 +392,12 @@ export const DispatchScheduleView: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {(dir?.staff || []).map((st) => (
                     <tr key={st.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-4 font-bold text-slate-900">{st.display_name}</td>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">
+                        {st.display_name}
+                        {isAdmin && <div className="text-[11px] font-normal text-slate-500">
+                          {accounts.includes(st.username) ? st.username : '未关联可用账号'}
+                        </div>}
+                      </td>
                       <td className="py-2.5 px-3 text-slate-700 font-medium">{orgNameMap.get(st.org_unit_code) || st.org_unit_code}</td>
                       <td className="py-2.5 px-3">
                         <div className="flex flex-wrap gap-1">
@@ -633,6 +650,19 @@ export const DispatchScheduleView: React.FC = () => {
               </button>
             </div>
             <form onSubmit={handleSaveStaff} className="p-4 space-y-3">
+              {isAdmin && <label className="block text-[11px] font-semibold text-slate-700">
+                登录账号（用于接收个人和角色待办）
+                <select className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
+                  value={staffForm.username} onChange={e => setStaffForm({ ...staffForm, username: e.target.value })}>
+                  <option value="">暂不绑定</option>
+                  {staffForm.username && !accounts.includes(staffForm.username) &&
+                    <option value={staffForm.username}>{staffForm.username}（无可用运营账号）</option>}
+                  {accounts.map(name => <option key={name} value={name}
+                    disabled={dir?.staff.some(person => person.id !== staffForm.id && person.username === name)}>
+                    {name}
+                  </option>)}
+                </select>
+              </label>}
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">姓名 *</label>
