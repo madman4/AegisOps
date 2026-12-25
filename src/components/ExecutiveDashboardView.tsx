@@ -563,7 +563,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <Activity className="w-4 h-4 text-blue-700" />
-                技术维度 · 风险治理 & 数安
+                技术维度 · 弱点管理 & 数安
               </h2>
               <button
                 type="button"
@@ -588,7 +588,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
               return (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-slate-800">网络安全 · 风险治理</span>
+                    <span className="font-bold text-slate-800">网络安全 · 弱点管理</span>
                     <span className="font-mono text-slate-600">
                       未处理 <b className="text-rose-600">{ns.open}</b> / {ns.total}
                       <span className="ml-2 text-emerald-700 font-semibold">修复率 {nsRate == null ? '—' : `${nsRate}%`}</span>

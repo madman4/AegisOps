@@ -85,12 +85,12 @@ export interface SidebarNavProps {
 const RAIL_META: Array<{ id: RailId; label: string; title: string; icon: React.ReactNode; hasDrawer: boolean }> = [
   { id: 'overview', label: '总览', title: '态势大盘', icon: <LayoutDashboard className="w-[18px] h-[18px]" />, hasDrawer: false },
   { id: 'soar', label: '运营中心', title: '运营中心', icon: <Siren className="w-[18px] h-[18px]" />, hasDrawer: true },
-  { id: 'intel', label: '情报监测', title: '情报监测', icon: <Flame className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'assets', label: '资产中心', title: '资产中心', icon: <Server className="w-[18px] h-[18px]" />, hasDrawer: false },
-  { id: 'detect', label: '风险治理', title: '风险治理', icon: <Radar className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'detect', label: '弱点管理', title: '弱点管理', icon: <Radar className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'events', label: '安全事件', title: '安全事件', icon: <ShieldAlert className="w-[18px] h-[18px]" />, hasDrawer: true },
-  { id: 'defense', label: '规则防护', title: '规则防护', icon: <Shield className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'data_sec', label: '数据安全', title: '数据安全', icon: <Lock className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'defense', label: '规则防护', title: '规则防护', icon: <Shield className="w-[18px] h-[18px]" />, hasDrawer: true },
+  { id: 'intel', label: '情报监测', title: '情报监测', icon: <Flame className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'system', label: '系统管理', title: '系统管理', icon: <Database className="w-[18px] h-[18px]" />, hasDrawer: true },
   { id: 'other', label: '其他', title: '其他', icon: <Activity className="w-[18px] h-[18px]" />, hasDrawer: true },
 ];
