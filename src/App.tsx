@@ -313,6 +313,34 @@ export default function App() {
     return <LoginPage onAuthenticated={(user) => setCurrentUser(user)} />;
   }
 
+  const currentPageTitle =
+    activeTab === 'dashboard' ? '态势大盘'
+    : activeTab === 'security_events' ? '安全事件'
+    : activeTab === 'defense_rules' ? '防护规则'
+    : activeTab === 'agentic_soc' ? (agenticSocSection === 'command' ? 'AgenticSOC' : AGENTIC_SOC_LABELS[agenticSocSection])
+    : activeTab === 'trends' ? '漏洞趋势'
+    : activeTab === 'hot_intel' ? '热点情报'
+    : activeTab === 'vulnerabilities' ? '漏洞情报库'
+    : activeTab === 'exploits' ? 'PoC利用'
+    : activeTab === 'vendors' ? '厂商与生态'
+    : activeTab === 'soar' && (soarSection === 'workbench' || soarSection === 'command' || soarSection === 'work_orders') ? '运营工作台'
+    : activeTab === 'soar' && soarSection === 'responders' ? '人员调度'
+    : activeTab === 'soar' && soarSection === 'playbooks' ? '统一编排'
+    : activeTab === 'soar' && (soarSection === 'automation' || soarSection === 'metrics') ? '执行监控'
+    : activeTab === 'assets' ? '资产中心'
+    : activeTab === 'edr' ? (exposureSection === 'config_baseline' ? '配置基线' : ATTACK_SURFACE_LABELS[exposureSection])
+    : activeTab === 'data_security' && dataSecSection === 'assets' ? '数据资产'
+    : activeTab === 'data_security' && dataSecSection === 'lineage' ? '数据血缘'
+    : activeTab === 'data_security' && dataSecSection === 'catalog' ? '数据目录'
+    : activeTab === 'data_security' && dataSecSection === 'classification' ? '分类分级'
+    : activeTab === 'data_security' && dataSecSection === 'masking' ? '加密脱敏'
+    : activeTab === 'data_security' && dataSecSection === 'baselines' ? '安全基线'
+    : activeTab === 'alerts' ? '高危预警'
+    : activeTab === 'ai' ? 'AI规则工坊'
+    : activeTab === 'sync' ? '数据源配置'
+    : activeTab === 'audit' ? '账号与审计'
+    : '';
+
   return (
     <div className="min-h-screen flex bg-[#F4F6FA] text-slate-900">
       {/* Alibaba Cloud-style Narrow Primary Icon Rail + 2nd/3rd-Level Drawer */}
@@ -548,72 +576,51 @@ export default function App() {
 
         {/* Main Workspace Container — Full-Width Edge-to-Edge */}
         <AiCopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
-        <main className="flex-1 px-4 py-3.5 w-full space-y-3.5">
-          {/* Page Title Bar (dashboard uses its own compact single-row command header) */}
-          {activeTab !== 'dashboard' && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-lg font-bold text-slate-900 tracking-tight">
-                {activeTab === 'security_events' && '安全事件'}
-                {activeTab === 'defense_rules' && '防护规则'}
-                {activeTab === 'agentic_soc' &&
-                  (agenticSocSection === 'command' ? 'AgenticSOC' : AGENTIC_SOC_LABELS[agenticSocSection])}
-                {activeTab === 'trends' && '漏洞趋势'}
-                {activeTab === 'hot_intel' && '热点情报'}
-                {activeTab === 'vulnerabilities' && '漏洞情报库'}
-                {activeTab === 'exploits' && 'PoC利用'}
-                {activeTab === 'vendors' && '厂商与生态'}
-                {activeTab === 'soar' && (soarSection === 'workbench' || soarSection === 'command' || soarSection === 'work_orders') && '运营工作台'}
-                {activeTab === 'soar' && soarSection === 'responders' && '人员调度'}
-                {activeTab === 'soar' && soarSection === 'playbooks' && '统一编排'}
-                {activeTab === 'soar' && (soarSection === 'automation' || soarSection === 'metrics') && '执行监控'}
-                {activeTab === 'assets' && '资产中心'}
-                {activeTab === 'edr' &&
-                  (exposureSection === 'config_baseline' ? '配置基线' : ATTACK_SURFACE_LABELS[exposureSection])}
-                {activeTab === 'data_security' && dataSecSection === 'assets' && '数据资产'}
-                {activeTab === 'data_security' && dataSecSection === 'lineage' && '数据血缘'}
-                {activeTab === 'data_security' && dataSecSection === 'catalog' && '数据目录'}
-                {activeTab === 'data_security' && dataSecSection === 'classification' && '分类分级'}
-                {activeTab === 'data_security' && dataSecSection === 'masking' && '加密脱敏'}
-                {activeTab === 'data_security' && dataSecSection === 'baselines' && '安全基线'}
-                {activeTab === 'alerts' && '高危预警'}
-                {activeTab === 'ai' && 'AI规则工坊'}
-                {activeTab === 'sync' && '数据源配置'}
-                {activeTab === 'audit' && '账号与审计'}
-              </h1>
-              {activeTab === 'trends' && dashboardData && (
-                <p className="text-xs text-slate-500 mt-0.5">
-                  统计周期：<b className="text-indigo-600 font-mono">{dashboardData.meta.calendarYear}（{dashboardData.meta.startDate} ~ {dashboardData.meta.endDate}）</b> · {dashboardData.meta.label}
-                </p>
-              )}
-            </div>
-
-            {(activeTab === 'vulnerabilities' || activeTab === 'exploits') && dashboardData && (
-              <div
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50/90 border border-indigo-200/70 text-[11px] text-indigo-700 font-medium shrink-0"
-                title="当前全库漏洞披露时间跨度"
-              >
-                <Database className="w-3.5 h-3.5 text-indigo-500" />
-                <span>漏洞范围:</span>
-                <b className="font-mono">
-                  {dashboardData.meta.dataMinDate} ~ {dashboardData.meta.dataMaxDate}
-                </b>
+        <main className="flex-1 px-4 py-2.5 w-full space-y-2.5">
+          {/* Compact inline title bar only for modules without their own built-in top toolbar title */}
+          {(() => {
+            const hasInlineTitle =
+              activeTab === 'dashboard' ||
+              activeTab === 'security_events' ||
+              activeTab === 'soar' ||
+              (activeTab === 'edr' && (exposureSection === 'vulns' || exposureSection === 'ports' || exposureSection === 'weak_pass'));
+            if (hasInlineTitle) return null;
+            return (
+              <div className="bg-white rounded-lg border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-sm font-bold text-slate-900">{currentPageTitle}</span>
+                  {activeTab === 'trends' && dashboardData && (
+                    <span className="text-[11px] text-slate-500">
+                      统计周期：<b className="text-indigo-600 font-mono">{dashboardData.meta.calendarYear}（{dashboardData.meta.startDate} ~ {dashboardData.meta.endDate}）</b>
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {(activeTab === 'vulnerabilities' || activeTab === 'exploits') && dashboardData && (
+                    <div
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-indigo-50/90 border border-indigo-200/70 text-[11px] text-indigo-700 font-medium"
+                      title="当前全库漏洞披露时间跨度"
+                    >
+                      <Database className="w-3 h-3 text-indigo-500" />
+                      <span>漏洞范围:</span>
+                      <b className="font-mono">
+                        {dashboardData.meta.dataMinDate} ~ {dashboardData.meta.dataMaxDate}
+                      </b>
+                    </div>
+                  )}
+                  {activeTab === 'trends' && (
+                    <button
+                      onClick={() => setActiveTab('sync')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white hover:border-indigo-300 text-[11px] font-medium text-slate-700 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3 text-indigo-600" />
+                      数据源同步状态
+                    </button>
+                  )}
+                </div>
               </div>
-            )}
-
-            {activeTab === 'trends' && (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setActiveTab('sync')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 text-xs font-medium text-slate-700 shadow-2xs transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-indigo-600" />
-                  数据源同步状态
-                </button>
-              </div>
-            )}
-          </div>
-          )}
+            );
+          })()}
 
           {/* Active View */}
           <Suspense

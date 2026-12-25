@@ -64,6 +64,8 @@ interface OrchestrationWorkbenchProps {
   initialItemNumber?: string;
   bucket?: 'daily' | 'emergency' | 'history';
   currentUser?: AuthUser | null;
+  roleView?: 'admin' | 'executor';
+  onChangeRoleView?: (view: 'admin' | 'executor') => void;
   onOpenSecDeptTicket: () => void;
   onOpenPlaybooks?: () => void;
   onJumpToSoarIncident?: (incidentId: string) => void;
@@ -116,7 +118,9 @@ const TASK_STATUS_LABEL: Record<OrchTask['status'], { label: string; cls: string
 type RoleView = 'admin' | 'executor';
 
 export const OrchestrationWorkbench: React.FC<OrchestrationWorkbenchProps> = (props) => {
-  const [view, setView] = useState<RoleView>('admin');
+  const [innerView, setInnerView] = useState<RoleView>('admin');
+  const view = props.roleView ?? innerView;
+  const setView = props.onChangeRoleView ?? setInnerView;
   const roleView = props.currentUser?.role === 'admin' ? view : 'executor';
   return <WorkbenchView key={`${props.currentUser?.id}-${roleView}`} {...props} roleView={roleView} setRoleView={setView} />;
 };
@@ -615,69 +619,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
   };
 
   return (
-    <div className="space-y-4">
-      {/* Role View Switcher & Bucket Context Bar */}
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`px-2.5 py-1 rounded-lg font-bold ${
-              bucket === 'emergency'
-                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                : bucket === 'history'
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                : 'bg-blue-50 text-blue-700 border border-blue-200'
-            }`}
-          >
-            {mine ? `${bucket === 'history' ? '我的办理记录' : '我的待办'} (${total})` : bucket === 'emergency'
-              ? `应急响应事件 (${overview?.bucket_counts?.emergency ?? items.length})`
-              : bucket === 'history'
-              ? `历史处理事件 (${overview?.bucket_counts?.history ?? items.length})`
-              : `日常安全问题 (${overview?.bucket_counts?.daily ?? items.length})`}
-          </span>
-          <span className="text-[11px] text-slate-500">
-            {mine ? (bucket === 'history' ? '查看本人办理过的已结束事项' : '仅显示当前指派给本人或所属角色的事项') : bucket === 'emergency'
-              ? '汇聚高危情报、高危安全事件与安全部紧急工单 · 支持漏洞版本×资产指纹碰撞与标准化连接器调度'
-              : bucket === 'history'
-              ? '已验收关单的日常安全问题与应急响应事件归档记录'
-              : '汇聚风险治理（漏洞/高危端口/弱口令/基线/ACL/数据安全）日常整改事项'}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {isAdminUser ? (
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setRoleView('admin')}
-              className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                roleView === 'admin' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              管理员视角
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoleView('executor')}
-              className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                roleView === 'executor' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {bucket === 'history' ? '我的办理记录' : '我的待办'}
-            </button>
-          </div>
-          ) : <span className="text-xs font-semibold text-blue-700">{currentUser?.username} · {bucket === 'history' ? '我的办理记录' : '我的待办'}</span>}
-          {roleView === 'admin' && onOpenPlaybooks && (
-            <button
-              type="button"
-              onClick={onOpenPlaybooks}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold cursor-pointer"
-            >
-              <GitBranch className="w-3.5 h-3.5" /> 配置编排流程
-            </button>
-          )}
-        </div>
-      </div>
-
+    <div className="space-y-3">
       {/* Top 6 Core KPI Cards (shown for Admin View only; Executor View stays focused on personal tasks) */}
       {roleView === 'admin' && (
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -798,13 +740,6 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
               {syncing ? '同步中...' : '同步全域事项'}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSecDeptTicket}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> 引入安全部工单
             </button>
             <button
               type="button"

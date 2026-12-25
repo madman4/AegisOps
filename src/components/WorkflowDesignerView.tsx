@@ -410,12 +410,9 @@ export const WorkflowDesignerView: React.FC = () => {
   return (
     <div className="space-y-3 text-xs">
       {/* Top Scenario Switcher (Network Security & Data Security) */}
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+      <div className="bg-white rounded-lg border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 font-bold text-slate-900 mr-1">
-            <GitBranch className="w-4 h-4 text-blue-700" />
-            <span>编排流程场景：</span>
-          </div>
+          <span className="font-bold text-slate-900 text-sm pr-1.5 border-r border-slate-200">统一编排</span>
           {workflows.map((wf) => {
             const active = wf.id === activeWf?.id;
             const isData = wf.code === 'WF-DATASEC-6STEP' || wf.category === 'datasec_6step';

@@ -519,6 +519,7 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
   });
   const [socContainmentTarget, setSocContainmentTarget] = useState('');
   const [socImportOpen, setSocImportOpen] = useState(false);
+  const [orchRoleView, setOrchRoleView] = useState<'admin' | 'executor'>('admin');
   const [secTicketOpen, setSecTicketOpen] = useState(false);
   const [delegateWo, setDelegateWo] = useState<SoarWorkOrder | null>(null);
   const [delegateOwner, setDelegateOwner] = useState('');
@@ -1233,8 +1234,9 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
 
       {/* Streamlined In-Page View Switcher: 日常安全问题 / 应急响应事件 / 历史处理事件 */}
       {(activeSection === 'workbench' || activeSection === 'command' || activeSection === 'work_orders') && (
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="bg-white rounded-lg border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-slate-900 text-sm pr-1.5 border-r border-slate-200">运营工作台</span>
           {(
             [
               ['workbench', '日常安全问题'],
@@ -1259,25 +1261,60 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {currentUser?.role === 'admin' ? (
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setOrchRoleView('admin')}
+                className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
+                  orchRoleView === 'admin' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                管理员视角
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrchRoleView('executor')}
+                className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
+                  orchRoleView === 'executor' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {activeSection === 'work_orders' ? '我的办理' : '我的待办'}
+              </button>
+            </div>
+          ) : (
+            <span className="text-[11px] font-semibold text-blue-700 px-1.5">
+              {currentUser?.username} · {activeSection === 'work_orders' ? '我的办理' : '我的待办'}
+            </span>
+          )}
+          {currentUser?.role === 'admin' && orchRoleView === 'admin' && (
+            <button
+              type="button"
+              onClick={() => onChangeSection('playbooks')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold cursor-pointer"
+            >
+              配置编排
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSecTicketOpen(true)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold cursor-pointer"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" /> 引入安全部工单
+            <FileSpreadsheet className="w-3.5 h-3.5" /> 安全部工单
           </button>
           <button
             type="button"
             onClick={handleOpenSocImport}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
           >
-            <Inbox className="w-3.5 h-3.5" /> 引入 SOC 事件
+            <Inbox className="w-3.5 h-3.5" /> SOC事件
           </button>
           <button
             type="button"
             onClick={handleSlaCheck}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" /> SLA巡检
           </button>
@@ -1286,7 +1323,8 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
       )}
 
       {(activeSection === 'automation' || activeSection === 'metrics') && (
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center gap-1.5 text-xs">
+      <div className="bg-white rounded-lg border border-slate-200 px-3.5 py-2 flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-bold text-slate-900 text-sm pr-1.5 border-r border-slate-200">执行监控</span>
         {(
           [
             ['automation', '自动化执行与审批监控'],
@@ -1322,6 +1360,8 @@ export const SoarCenterView: React.FC<SoarCenterViewProps> = ({
           key={activeSection === 'command' ? 'emergency' : activeSection === 'work_orders' ? 'history' : 'daily'}
           bucket={activeSection === 'command' ? 'emergency' : activeSection === 'work_orders' ? 'history' : 'daily'}
           currentUser={currentUser}
+          roleView={orchRoleView}
+          onChangeRoleView={setOrchRoleView}
           onOpenSecDeptTicket={() => setSecTicketOpen(true)}
           onOpenPlaybooks={() => onChangeSection('playbooks')}
         />

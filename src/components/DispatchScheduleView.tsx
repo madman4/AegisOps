@@ -269,8 +269,9 @@ export const DispatchScheduleView: React.FC<{ isAdmin: boolean }> = ({ isAdmin }
   return (
     <div className="space-y-4 text-xs">
       {/* Unified Header Bar */}
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="bg-white rounded-lg border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-slate-900 text-sm pr-1.5 border-r border-slate-200">人员调度</span>
           {[
             { key: 'people', label: `人员与值班 (${dir?.staff.length || 0})`, icon: <Users className="w-3.5 h-3.5" /> },
             { key: 'orgs', label: `组织·业务·角色绑定 (${dir?.org_units.length || 0})`, icon: <Building2 className="w-3.5 h-3.5" /> },

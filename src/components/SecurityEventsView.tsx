@@ -336,8 +336,9 @@ export const SecurityEventsView: React.FC<SecurityEventsViewProps> = ({
       )}
 
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white border border-slate-200/80 rounded-xl px-3.5 py-2.5">
-        <div className="flex items-center gap-1.5 flex-wrap">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white border border-slate-200 rounded-lg px-3.5 py-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="font-bold text-slate-900 text-sm pr-1.5 border-r border-slate-200">安全事件</span>
           <button
             onClick={() => setSubView('duty')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${

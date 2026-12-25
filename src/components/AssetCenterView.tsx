@@ -55,6 +55,7 @@ import {
   fetchEdrHosts,
   fetchEdrOverview,
   fetchEdrSoftware,
+  fetchOrgAssetTree,
   fetchPlatformDatabases,
   fetchPlatformHosts,
   fetchPlatformWebsites,
@@ -276,6 +277,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   const [platformHosts, setPlatformHosts] = useState<PlatformHost[]>([]);
   const [platformDbs, setPlatformDbs] = useState<PlatformDatabase[]>([]);
   const [platformWebs, setPlatformWebs] = useState<PlatformWebsite[]>([]);
+  const [orgCounts, setOrgCounts] = useState<{ deptCount: number; sysCount: number }>({ deptCount: 0, sysCount: 0 });
   const [integrations, setIntegrations] = useState<AssetIntegration[]>([]);
   const [businessProfiles, setBusinessProfiles] = useState<AssetBusinessProfile[]>([]);
   const [criticalityFilter, setCriticalityFilter] = useState<'all' | AssetCriticality>('all');
@@ -483,7 +485,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, hs, sw, ex, cn, pHosts, pDbs, pWebs, ints, profs] = await Promise.all([
+      const [ov, hs, sw, ex, cn, pHosts, pDbs, pWebs, ints, profs, orgTree] = await Promise.all([
         fetchEdrOverview().catch(() => null),
         fetchEdrHosts().catch(() => ({ items: [] } as Record<string, any>)),
         fetchEdrSoftware().catch(() => ({ items: [] } as Record<string, any>)),
@@ -494,6 +496,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
         fetchPlatformWebsites().catch(() => ({ items: [] as PlatformWebsite[] })),
         fetchAssetIntegrations().catch(() => ({ items: [] as AssetIntegration[] })),
         fetchAssetBusinessProfiles().catch(() => ({ items: [] as AssetBusinessProfile[] })),
+        fetchOrgAssetTree().catch(() => null),
       ]);
       const hostList = hs?.items || hs?.hosts || (Array.isArray(hs) ? hs : []);
       setOverview(ov);
@@ -506,6 +509,11 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
       setPlatformWebs(pWebs?.items || []);
       setIntegrations(ints?.items || []);
       setBusinessProfiles(profs?.items || []);
+      if (orgTree) {
+        const deptCount = (orgTree.organizations || []).reduce((acc, o) => acc + (o.departments?.length || 0), 0);
+        const sysCount = orgTree.systems?.length || orgTree.compliance_summary?.total_systems || 0;
+        setOrgCounts({ deptCount, sysCount });
+      }
 
       const detailEntries = await Promise.all(
         hostList.slice(0, 40).map(async (h: Record<string, any>) => {
@@ -1178,16 +1186,16 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
       )}
 
       {/* Tier 1: Compact Single-Row Asset Category KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
         {(
           [
             {
               id: 'org_tree' as const,
-              label: '组织架构树',
-              count: platformHosts.length + platformDbs.length,
-              sub: '组织·部门·系统',
-              icon: <Layers className="w-3.5 h-3.5" />,
-              accent: 'text-blue-700',
+              label: '应用',
+              count: orgCounts.sysCount,
+              sub: `部门 ${orgCounts.deptCount} / 系统 ${orgCounts.sysCount}`,
+              icon: <Globe className="w-3.5 h-3.5" />,
+              accent: 'text-emerald-600',
             },
             {
               id: 'hosts' as const,
@@ -1204,14 +1212,6 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
               sub: `在线 ${onlineDbCount} · 发现 ${databaseAssets.length}`,
               icon: <Database className="w-3.5 h-3.5" />,
               accent: 'text-sky-600',
-            },
-            {
-              id: 'websites' as const,
-              label: '应用',
-              count: platformWebs.length,
-              sub: `已探测 ${platformWebs.filter(w => w.last_scanned_at).length} · 指纹 ${websiteAssets.length}`,
-              icon: <Globe className="w-3.5 h-3.5" />,
-              accent: 'text-emerald-600',
             },
             {
               id: 'containers' as const,

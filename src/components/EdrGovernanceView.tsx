@@ -561,8 +561,11 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
 
       {/* Active Submenu Summary & Source Filter Bar (strictly scoped to vulns / ports / weak_pass) */}
       {activeSection !== 'acl_audit' && activeSection !== 'config_baseline' && (
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="bg-white rounded-lg border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-slate-900 text-sm pr-1.5 border-r border-slate-200">
+            {activeSection === 'vulns' ? '漏洞管理' : activeSection === 'ports' ? '高危端口' : '弱口令'}
+          </span>
           <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-700 font-semibold">
             {activeSection === 'vulns' && (
               <>
