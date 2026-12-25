@@ -723,89 +723,94 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
 
       {/* Vulnerability Management Core KPI Cards */}
       {activeSection === 'vulns' && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
           <button
             type="button"
             onClick={() => { setSourceFilter('all'); setVulnAssetType('all'); }}
-            className="text-left rounded-lg border border-slate-200 bg-white hover:border-blue-400 px-3 py-2.5 cursor-pointer transition-colors"
+            className="text-left rounded-lg border border-slate-200/80 bg-white hover:border-blue-400 px-2.5 py-2 cursor-pointer transition-colors"
           >
-            <div className="text-[11px] font-semibold text-slate-500">未修复 / 漏洞总数</div>
-            <div className="mt-1 flex items-baseline gap-1.5 font-mono">
-              <span className="text-lg font-extrabold text-slate-900">{vulnKpis.open}</span>
-              <span className="text-xs text-slate-400">/ {vulnKpis.total}</span>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-slate-500 truncate">未修复 / 总数</span>
+              <span className="text-[10px] font-semibold text-emerald-700 font-mono shrink-0">
+                {vulnKpis.fixRate == null ? '—' : `${vulnKpis.fixRate}%`}
+              </span>
             </div>
-            <div className="mt-1.5 flex items-center justify-between text-[10px]">
-              <span className="text-emerald-700 font-semibold">修复率 {vulnKpis.fixRate == null ? '—' : `${vulnKpis.fixRate}%`}</span>
-              <span className="text-slate-400">已修复 {vulnKpis.fixed}</span>
+            <div className="mt-1 flex items-baseline gap-1 font-mono">
+              <span className="text-base font-extrabold text-slate-900">{vulnKpis.open}</span>
+              <span className="text-[11px] text-slate-400">/ {vulnKpis.total}</span>
             </div>
             <div className="mt-1 h-1 rounded-full bg-slate-100 overflow-hidden">
               <div className="h-full rounded-full bg-emerald-500" style={{ width: `${vulnKpis.fixRate ?? 0}%` }} />
             </div>
           </button>
 
-          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-            <div className="text-[11px] font-semibold text-slate-500">严重 / 高危未闭环</div>
-            <div className="mt-1 flex items-baseline gap-2 font-mono">
-              <span className={`text-lg font-extrabold ${vulnKpis.critOpen + vulnKpis.highOpen > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
-                {vulnKpis.critOpen + vulnKpis.highOpen}
-              </span>
+          <div className="rounded-lg border border-slate-200/80 bg-white px-2.5 py-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-slate-500 truncate">严重 / 高危</span>
               {vulnKpis.critOpen > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                <span className="px-1 py-0.2 rounded bg-rose-50 text-rose-700 text-[10px] font-bold shrink-0">
                   严重 {vulnKpis.critOpen}
                 </span>
               )}
             </div>
-            <div className="mt-1.5 text-[10px] text-slate-500">
-              高危 {vulnKpis.highOpen} · 中低危 {vulnKpis.medLowOpen}
+            <div className="mt-1 font-mono">
+              <span className={`text-base font-extrabold ${vulnKpis.critOpen + vulnKpis.highOpen > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                {vulnKpis.critOpen + vulnKpis.highOpen}
+              </span>
+            </div>
+            <div className="mt-0.5 text-[10px] text-slate-400 truncate">
+              高危 {vulnKpis.highOpen} · 中低 {vulnKpis.medLowOpen}
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-            <div className="text-[11px] font-semibold text-slate-500">互联网暴露漏洞</div>
-            <div className="mt-1 flex items-baseline gap-2 font-mono">
-              <span className={`text-lg font-extrabold ${vulnKpis.exposedOpen > 0 ? 'text-orange-600' : 'text-slate-900'}`}>
+          <div className="rounded-lg border border-slate-200/80 bg-white px-2.5 py-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-slate-500 truncate">互联网暴露</span>
+              <span className={`px-1 py-0.2 rounded text-[10px] font-semibold shrink-0 ${vulnKpis.exposedOpen > 0 ? 'bg-orange-50 text-orange-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                {vulnKpis.exposedOpen > 0 ? '优先' : '安全'}
+              </span>
+            </div>
+            <div className="mt-1 font-mono">
+              <span className={`text-base font-extrabold ${vulnKpis.exposedOpen > 0 ? 'text-orange-600' : 'text-slate-900'}`}>
                 {vulnKpis.exposedOpen}
               </span>
-              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${vulnKpis.exposedOpen > 0 ? 'bg-orange-50 text-orange-700' : 'bg-emerald-50 text-emerald-700'}`}>
-                {vulnKpis.exposedOpen > 0 ? '优先处置' : '无外网暴露'}
-              </span>
             </div>
-            <div className="mt-1.5 text-[10px] text-slate-500">公网可达未闭环风险</div>
+            <div className="mt-0.5 text-[10px] text-slate-400 truncate">公网可达未闭环</div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-            <div className="text-[11px] font-semibold text-slate-500">受影响资产数</div>
+          <div className="rounded-lg border border-slate-200/80 bg-white px-2.5 py-2">
+            <div className="text-[11px] font-semibold text-slate-500 truncate">受影响资产</div>
             <div className="mt-1 flex items-baseline gap-1 font-mono">
-              <span className="text-lg font-extrabold text-indigo-700">{vulnKpis.affectedAssets}</span>
-              <span className="text-[11px] text-slate-400">项</span>
+              <span className="text-base font-extrabold text-indigo-700">{vulnKpis.affectedAssets}</span>
+              <span className="text-[10px] text-slate-400">项</span>
             </div>
-            <div className="mt-1.5 text-[10px] text-slate-500">涉及主机 / 应用 / 代码库去重</div>
+            <div className="mt-0.5 text-[10px] text-slate-400 truncate">主机 / 应用 / 代码库</div>
           </div>
 
           <button
             type="button"
             onClick={() => setSourceFilter(sourceFilter === 'code_audit_api' ? 'all' : 'code_audit_api')}
-            className="text-left rounded-lg border border-slate-200 bg-white hover:border-blue-400 px-3 py-2.5 cursor-pointer transition-colors"
+            className="text-left rounded-lg border border-slate-200/80 bg-white hover:border-blue-400 px-2.5 py-2 cursor-pointer transition-colors"
           >
-            <div className="text-[11px] font-semibold text-slate-500">来源分布</div>
-            <div className="mt-1 flex items-baseline gap-1.5 font-mono text-xs font-bold text-slate-900">
+            <div className="text-[11px] font-semibold text-slate-500 truncate">来源分布</div>
+            <div className="mt-1 flex items-baseline gap-1 font-mono text-xs font-bold text-slate-900">
               <span>EDR {vulnKpis.edrCnt}</span>
               <span className="text-slate-300">/</span>
               <span>扫描 {vulnKpis.scannerCnt}</span>
             </div>
-            <div className="mt-1.5 text-[10px] text-slate-500">
-              代码审计 {vulnKpis.codeCnt} · 手工上传 {vulnKpis.manualCnt}
+            <div className="mt-0.5 text-[10px] text-slate-400 truncate">
+              审计 {vulnKpis.codeCnt} · 上传 {vulnKpis.manualCnt}
             </div>
           </button>
 
-          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-            <div className="text-[11px] font-semibold text-slate-500">已处置闭环</div>
-            <div className="mt-1 flex items-baseline gap-1.5 font-mono">
-              <span className="text-lg font-extrabold text-emerald-700">{vulnKpis.fixed}</span>
-              <span className="text-[11px] text-slate-400">已修复</span>
+          <div className="rounded-lg border border-slate-200/80 bg-white px-2.5 py-2">
+            <div className="text-[11px] font-semibold text-slate-500 truncate">已处置闭环</div>
+            <div className="mt-1 flex items-baseline gap-1 font-mono">
+              <span className="text-base font-extrabold text-emerald-700">{vulnKpis.fixed}</span>
+              <span className="text-[10px] text-slate-400">已修复</span>
             </div>
-            <div className="mt-1.5 text-[10px] text-slate-500">
-              已忽略 / 例外 {vulnKpis.ignored} 项
+            <div className="mt-0.5 text-[10px] text-slate-400 truncate">
+              忽略 / 例外 {vulnKpis.ignored}
             </div>
           </div>
         </div>

@@ -385,7 +385,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       </div>
 
       {/* ==================== 第一层：7 项核心运营指标卡片 ==================== */}
-      <section aria-label="核心运营指标" className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2.5">
+      <section aria-label="核心运营指标" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
         {(data?.summary_kpis || Array.from({ length: 7 })).map((card: any, idx) => {
           if (!card) {
             return <div key={idx} className="h-24 rounded-lg border border-slate-200 bg-white animate-pulse" />;

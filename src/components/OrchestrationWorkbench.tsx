@@ -622,7 +622,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
     <div className="space-y-3">
       {/* Top 6 Core KPI Cards (shown for Admin View only; Executor View stays focused on personal tasks) */}
       {roleView === 'admin' && (
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {[
           {
             label: '活跃安全事项',
