@@ -92,6 +92,7 @@ export default function App() {
   const [soarSection, setSoarSection] = useState<'workbench' | 'command' | 'work_orders' | 'playbooks' | 'automation' | 'responders' | 'metrics'>('workbench');
   const [exposureSection, setExposureSection] = useState<'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline'>('vulns');
   const [assetJump, setAssetJump] = useState<{ query: string; nonce: number } | null>(null);
+  const [assetSystemJump, setAssetSystemJump] = useState<string>('');
   const [dataSecSection, setDataSecSection] = useState<DataSecuritySection>('assets');
   const [agenticSocSection, setAgenticSocSection] = useState<AgenticSocSection>('command');
   const [agenticSocSubTab, setAgenticSocSubTab] = useState<AgenticSocSubTab | undefined>(undefined);
@@ -656,6 +657,11 @@ export default function App() {
                 setActiveTab('sync');
               }}
               onOpenCveDetail={setSelectedCveId}
+              onDrillToSystem={(systemName) => {
+                setAssetSystemJump(systemName);
+                setAssetJump(null);
+                setActiveTab('assets');
+              }}
               onOpenSoarIncident={(incId) => {
                 setActiveSoarIncidentId(incId);
                 setSoarSection('command');
@@ -846,8 +852,13 @@ export default function App() {
                 setSoarSection(archived ? 'work_orders' : 'workbench');
                 setActiveTab('soar');
               }}
+              onJumpToOpsCenter={() => {
+                setSoarSection('workbench');
+                setActiveTab('soar');
+              }}
               initialSearchQuery={assetJump?.query}
               initialSearchNonce={assetJump?.nonce}
+              initialSystemName={assetSystemJump}
               onLaunchSoar={async (cveId, title, severity) => {
                 const res = await createSoarIncident({
                   cve_id: cveId || undefined,

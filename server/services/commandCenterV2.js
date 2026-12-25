@@ -1,3 +1,5 @@
+import { dashboardMetrics, hasEdr } from './dashboardMetrics.js';
+import { getOrgAssetTree } from './orgAssetTreeEngine.js';
 // =========================================================================
 // AegisOps Security Operations Command Center V2.0 Aggregation Engine
 // Principle: Asset-based, Risk-centered, Capability-supported, Loop-closed.
@@ -52,8 +54,7 @@ function isCoreAsset(asset) {
   return c === 'P0' || c === 'P1' || c === 'CORE';
 }
 
-function buildTrendBuckets(risks, granularity = 'day') {
-  const now = new Date();
+function buildTrendBuckets(now, granularity) {
   const buckets = [];
 
   if (granularity === 'week') {
@@ -93,6 +94,11 @@ function buildTrendBuckets(risks, granularity = 'day') {
     }
   }
 
+  buckets[buckets.length - 1].end = now;
+  return buckets;
+}
+
+function buildTrend(risks, buckets) {
   return buckets.map((b) => {
     let newCount = 0;
     let closedCount = 0;
@@ -123,14 +129,19 @@ function buildTrendBuckets(risks, granularity = 'day') {
 
 export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {}) {
   const now = new Date();
-  const sevenDaysAgo = new Date(now.getTime() - 7 * 86400_000);
+  const buckets = buildTrendBuckets(now, granularity);
+  const start = buckets[0].start;
+  const previous = new Date(start.getTime() - (now - start) - 1);
+  const inPeriod = date => new Date(date) >= start && new Date(date) <= now;
+  const inPrevious = date => new Date(date) >= previous && new Date(date) < start;
 
   const [
     assetsRes,
     risksRes,
     alertsRes,
     approvalsRes,
-    runsRes,
+    eventsRes,
+    aclRes,
     findingsRes,
     defenseRes,
     dscAssetsRes,
@@ -143,10 +154,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
   ] = await Promise.all([
     pool.query(`SELECT * FROM unified_assets WHERE lifecycle_status <> 'decommissioned'`).catch(() => ({ rows: [] })),
     pool.query(`SELECT * FROM unified_risks ORDER BY score DESC, created_at DESC`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT * FROM unified_alerts ORDER BY last_seen_at DESC LIMIT 200`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT * FROM approval_records ORDER BY created_at DESC LIMIT 100`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT * FROM workflow_action_runs ORDER BY created_at DESC LIMIT 200`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT id, category, severity, status, asset_name, cve_id FROM attack_surface_findings`).catch(() => ({ rows: [] })),
+    pool.query(`SELECT * FROM unified_alerts WHERE last_seen_at BETWEEN $1 AND $2 ORDER BY last_seen_at DESC LIMIT 200`, [start, now]).catch(() => ({ rows: [] })),
+    pool.query(`SELECT * FROM approval_records WHERE created_at BETWEEN $1 AND $2 ORDER BY created_at DESC LIMIT 100`, [start, now]).catch(() => ({ rows: [] })),
+    pool.query(`SELECT occurred_at, status FROM security_events WHERE occurred_at BETWEEN $1 AND $2`, [previous, now]),
+    pool.query(`SELECT 'acl_audit' AS category, status, created_at FROM acl_audit_alerts WHERE created_at BETWEEN $1 AND $2`, [previous, now]),
+    pool.query(`SELECT category, severity, status, created_at FROM attack_surface_findings WHERE created_at BETWEEN $1 AND $2`, [previous, now]),
     pool.query(`SELECT id, product_type, rule_class, status, risk_level, expires_at FROM defense_rules WHERE NOT starts_with(id,'dr_seed_')`).catch(() => ({ rows: [] })),
     pool.query(`SELECT id, asset_type, sensitivity_level, category, encryption_status FROM dsc_data_assets`).catch(() => ({ rows: [] })),
     pool.query(`SELECT id, status, risk_level AS severity, title, category FROM dsc_baselines`).catch(() => ({ rows: [], unavailable: true })),
@@ -154,15 +166,15 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
     pool.query(`SELECT status FROM dsc_risk_events`).catch(() => ({ rows: [], unavailable: true })),
     pool.query(`SELECT * FROM unified_identities`).catch(() => ({ rows: [] })),
     pool.query(`SELECT id, username, role, status, mfa_sms_enabled FROM users`).catch(() => ({ rows: [] })),
-    pool.query(`SELECT id, hostname, status, source_type FROM asset_platform_hosts`).catch(() => ({ rows: [] })),
+    pool.query(`SELECT status, source_type, created_at FROM asset_platform_hosts WHERE created_at <= $1`, [now]),
   ]);
 
   const assets = assetsRes.rows || [];
-  const risks = risksRes.rows || [];
+  const risks = risksRes.rows.filter(r => inPeriod(r.created_at));
   const alerts = alertsRes.rows || [];
   const approvals = approvalsRes.rows || [];
-  const runs = runsRes.rows || [];
-  const findings = findingsRes.rows || [];
+  const records = [...findingsRes.rows, ...aclRes.rows];
+  const findings = findingsRes.rows.filter(f => inPeriod(f.created_at));
   const defenseRules = defenseRes.rows || [];
   const dscAssets = dscAssetsRes.rows || [];
   const dscBaselines = dscBaselinesRes.rows || [];
@@ -176,151 +188,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
   for (const a of assets) assetMap.set(a.asset_uuid, a);
 
   const openRisks = risks.filter((r) => r.status !== 'closed' && r.status !== 'accepted_exception');
-  const closedRisks = risks.filter((r) => r.status === 'closed');
-
-  // ==================== LAYER 1: 6 Core Security Operations KPIs ====================
-  // 1. 严重/高危风险
-  const critHighOpen = openRisks.filter((r) => r.risk_level === 'critical' || r.risk_level === 'high');
-  const critOpenCount = openRisks.filter((r) => r.risk_level === 'critical').length;
-  const highOpenCount = openRisks.filter((r) => r.risk_level === 'high').length;
-  const newCritHigh7d = risks.filter(
-    (r) => (r.risk_level === 'critical' || r.risk_level === 'high') && r.created_at && new Date(r.created_at) >= sevenDaysAgo
-  ).length;
-  const closedCritHigh7d = closedRisks.filter(
-    (r) => (r.risk_level === 'critical' || r.risk_level === 'high') && r.closed_at && new Date(r.closed_at) >= sevenDaysAgo
-  ).length;
-  const critHighNet7d = newCritHigh7d - closedCritHigh7d;
-
-  // 2. 核心资产风险率
-  const coreAssets = assets.filter(isCoreAsset);
-  const coreScope = coreAssets.length > 0 ? coreAssets : assets;
-  const coreUuids = new Set(coreScope.map((a) => a.asset_uuid));
-  const riskyCoreUuids = new Set(
-    openRisks.filter((r) => r.asset_uuid && coreUuids.has(r.asset_uuid)).map((r) => r.asset_uuid)
+  const { kpis, governance } = dashboardMetrics(
+    [records.filter(r => inPeriod(r.created_at)), eventsRes.rows.filter(e => inPeriod(e.occurred_at)), platformHosts],
+    [records.filter(r => inPrevious(r.created_at)), eventsRes.rows.filter(e => inPrevious(e.occurred_at)),
+      platformHosts.filter(h => new Date(h.created_at) < start)],
   );
-  const coreRiskRate = coreScope.length > 0 ? Math.round((riskyCoreUuids.size / coreScope.length) * 1000) / 10 : 0;
-
-  // 3. 超期未整改风险
-  const overdueOpenRisks = openRisks.filter((r) => r.due_at && new Date(r.due_at) < now);
-  const overdueCritHigh = overdueOpenRisks.filter((r) => r.risk_level === 'critical' || r.risk_level === 'high').length;
-
-  // 4. 核心资产监测覆盖率
-  const monitoredCoreCount = coreScope.filter((a) => {
-    const srcs = Array.isArray(a.source_systems_json) ? a.source_systems_json : [];
-    return srcs.length > 0 || Number(a.confidence_score || 0) >= 60;
-  }).length;
-  const coreMonitorRate = coreScope.length > 0 ? Math.round((monitoredCoreCount / coreScope.length) * 1000) / 10 : 0;
-
-  // 5. 风险按期整改率
-  const dueOrClosedRisks = risks.filter((r) => r.status === 'closed' || (r.due_at && new Date(r.due_at) <= now));
-  const onTimeClosedCount = closedRisks.filter((r) => !r.due_at || (r.closed_at && new Date(r.closed_at) <= new Date(r.due_at))).length;
-  const onTimeRate = dueOrClosedRisks.length > 0 ? Math.round((onTimeClosedCount / dueOrClosedRisks.length) * 1000) / 10 : null;
-
-  // 6. 平均事件遏制时间 (MTTC)
-  const containmentDurationsHours = [];
-  for (const run of runs) {
-    if (run.status === 'succeeded' && run.created_at && run.finished_at) {
-      const h = (new Date(run.finished_at).getTime() - new Date(run.created_at).getTime()) / 3600_000;
-      if (h >= 0 && h < 720) containmentDurationsHours.push(h);
-    }
-  }
-  const avgContainHours =
-    containmentDurationsHours.length > 0
-      ? Math.round((containmentDurationsHours.reduce((a, b) => a + b, 0) / containmentDurationsHours.length) * 10) / 10
-      : null;
-
-  const kpis = [
-    {
-      key: 'critical_high_risks',
-      label: '严重/高危风险',
-      value: critHighOpen.length,
-      display: String(critHighOpen.length),
-      unit: '项',
-      subText: `严重 ${critOpenCount} · 高危 ${highOpenCount}`,
-      deltaText: critHighNet7d === 0 ? '近7天持平' : critHighNet7d > 0 ? `近7天 +${critHighNet7d}` : `近7天 ${critHighNet7d}`,
-      deltaType: critHighNet7d > 0 ? 'up_bad' : critHighNet7d < 0 ? 'down_good' : 'flat',
-      targetLabel: '目标: P0 严重风险 24h 清零',
-      formula: '统计口径：unified_risks 中 status 非 closed/accepted_exception 且 risk_level ∈ {critical, high} 的未关闭风险总数。',
-      dataSource: 'unified_risks',
-      drillAction: 'filter_crit_high',
-      severityTone: critOpenCount > 0 ? 'danger' : critHighOpen.length > 0 ? 'warn' : 'ok',
-    },
-    {
-      key: 'core_asset_risk_rate',
-      label: '核心资产风险率',
-      value: coreRiskRate,
-      display: `${coreRiskRate}%`,
-      unit: '',
-      subText: `受影响 ${riskyCoreUuids.size} / ${coreScope.length} 台`,
-      deltaText: coreAssets.length > 0 ? '口径: P0/P1 核心资产' : '口径: 全部纳管资产',
-      deltaType: coreRiskRate > 30 ? 'up_bad' : 'flat',
-      targetLabel: '目标: < 15%',
-      formula: '统计口径：存在至少 1 条未关闭有效风险的核心资产数 ÷ 在役核心资产总数（unified_assets.criticality ∈ {P0, P1}）。',
-      dataSource: 'unified_assets × unified_risks',
-      drillAction: 'filter_core_assets',
-      severityTone: coreRiskRate >= 50 ? 'danger' : coreRiskRate >= 20 ? 'warn' : 'ok',
-    },
-    {
-      key: 'overdue_risks',
-      label: '超期未整改风险',
-      value: overdueOpenRisks.length,
-      display: String(overdueOpenRisks.length),
-      unit: '项',
-      subText: `其中严重/高危 ${overdueCritHigh} 项`,
-      deltaText: overdueOpenRisks.length === 0 ? 'SLA 全部达标' : `需立即升级督办`,
-      deltaType: overdueOpenRisks.length > 0 ? 'up_bad' : 'down_good',
-      targetLabel: '目标: 0 项超期',
-      formula: '统计口径：unified_risks 中未验证关闭且当前时间已超过整改截止时间 (due_at < NOW()) 的风险数量。',
-      dataSource: 'unified_risks (SLA)',
-      drillAction: 'filter_overdue',
-      severityTone: overdueOpenRisks.length > 0 ? 'danger' : 'ok',
-    },
-    {
-      key: 'core_asset_monitor_coverage',
-      label: '核心资产监测覆盖率',
-      value: coreMonitorRate,
-      display: `${coreMonitorRate}%`,
-      unit: '',
-      subText: `已监测 ${monitoredCoreCount} / ${coreScope.length} 项`,
-      deltaText: coreMonitorRate >= 95 ? '已达基线目标' : `缺口 ${coreScope.length - monitoredCoreCount} 项`,
-      deltaType: coreMonitorRate >= 95 ? 'down_good' : 'up_bad',
-      targetLabel: '目标: ≥ 95%',
-      formula: '统计口径：已接入 EDR/扫描器/数据安全等有效监测来源的核心资产数 ÷ 核心资产总数。',
-      dataSource: 'unified_assets',
-      drillAction: 'nav_assets',
-      severityTone: coreMonitorRate >= 90 ? 'ok' : coreMonitorRate >= 70 ? 'warn' : 'danger',
-    },
-    {
-      key: 'ontime_remediation_rate',
-      label: '风险按期整改率',
-      value: onTimeRate,
-      display: onTimeRate !== null ? `${onTimeRate}%` : '暂无样本',
-      unit: '',
-      subText: dueOrClosedRisks.length > 0 ? `按期验证 ${onTimeClosedCount} / ${dueOrClosedRisks.length}` : '当前无到期或已闭环风险',
-      deltaText: dueOrClosedRisks.length > 0 ? '含验证闭环凭证校验' : '待积累闭环数据',
-      deltaType: onTimeRate !== null && onTimeRate >= 85 ? 'down_good' : 'flat',
-      targetLabel: '目标: ≥ 90%',
-      formula: '统计口径：在整改截止时间前完成复测验证关闭的风险数 ÷（已到期风险数 + 已闭环风险数）。',
-      dataSource: 'unified_risks',
-      drillAction: 'nav_edr',
-      severityTone: onTimeRate === null ? 'neutral' : onTimeRate >= 85 ? 'ok' : onTimeRate >= 60 ? 'warn' : 'danger',
-    },
-    {
-      key: 'avg_containment_time',
-      label: '平均事件遏制时间',
-      value: avgContainHours,
-      display: avgContainHours !== null ? `${avgContainHours}h` : '暂无样本',
-      unit: '',
-      subText: containmentDurationsHours.length > 0 ? `基于 ${containmentDurationsHours.length} 次受控遏制` : '尚未完成受控自动化遏制',
-      deltaText: avgContainHours !== null ? (avgContainHours <= 2 ? '响应敏捷' : '建议优化审批流') : '无真实遏制样本',
-      deltaType: avgContainHours !== null && avgContainHours <= 2 ? 'down_good' : 'flat',
-      targetLabel: '目标: ≤ 2.0h',
-      formula: '统计口径：受控自动化处置记录 (workflow_action_runs, status=succeeded) 从发起确认到完成遏制执行 (finished_at - created_at) 的平均时长。',
-      dataSource: 'workflow_action_runs',
-      drillAction: 'nav_security_events',
-      severityTone: avgContainHours === null ? 'neutral' : avgContainHours <= 2 ? 'ok' : avgContainHours <= 6 ? 'warn' : 'danger',
-    },
-  ];
 
   // ==================== LAYER 2: Global Risk Posture ====================
   const distByDomain = {
@@ -338,7 +210,7 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
     distByDomain[dom].total += 1;
   }
 
-  const trendSeries = buildTrendBuckets(risks, granularity);
+  const trendSeries = buildTrend(risksRes.rows, buckets);
 
   // ==================== LAYER 3: Risk Priority Remediation Center ====================
   // Count affected assets per CVE or title group
@@ -400,8 +272,8 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
     + openRisks.filter((r) => r.risk_type === 'cve_vuln' && r.source_module !== 'attack_surface' && ['critical', 'high'].includes(r.risk_level)).length;
   const exposureRiskCount = findings.filter((f) => (f.category === 'port_acl' || f.category === 'weak_pass') && f.status === 'open').length
     + defenseRules.filter((r) => r.product_type === 'firewall' && r.risk_level && r.risk_level !== 'none').length;
-  const onlineEdrHosts = platformHosts.filter((h) => h.status === 'online').length;
-  const totalEdrHosts = Math.max(platformHosts.length, hostAssets.length);
+  const onlineEdrHosts = platformHosts.filter((h) => hasEdr(h) && h.status === 'online').length;
+  const totalEdrHosts = platformHosts.length;
 
   // B. Data Security
   const totalDscAssets = dscAssets.length;
@@ -590,10 +462,189 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
     incident_response: 0, // enriched on frontend from live SOAR active incidents
   };
 
+  const [orgTreeData, emStatsRes, faultStatsRes, dbCountRes] = await Promise.all([
+    getOrgAssetTree(pool).catch(() => null),
+    pool.query(`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified'))::int AS open_cnt
+      FROM soc_work_items
+      WHERE source_ref_type = 'hot_intel' OR domain = 'security_incident'
+    `).catch(() => ({ rows: [{ total: 0, open_cnt: 0 }] })),
+    pool.query(`
+      SELECT
+        COUNT(*) FILTER (WHERE occurred_at >= $1 AND occurred_at <= $2 AND (severity IN ('critical','high') OR title ~* '故障|中断|宕机|逃逸|勒索|入侵'))::int AS cur_cnt,
+        COUNT(*) FILTER (WHERE occurred_at >= $3 AND occurred_at < $1 AND (severity IN ('critical','high') OR title ~* '故障|中断|宕机|逃逸|勒索|入侵'))::int AS prev_cnt,
+        COUNT(*) FILTER (WHERE occurred_at >= ($1 - INTERVAL '1 year') AND occurred_at <= ($2 - INTERVAL '1 year') AND (severity IN ('critical','high') OR title ~* '故障|中断|宕机|逃逸|勒索|入侵'))::int AS yoy_cnt
+      FROM security_events
+    `, [start, now, previous]).catch(() => ({ rows: [{ cur_cnt: 0, prev_cnt: 0, yoy_cnt: 0 }] })),
+    pool.query(`SELECT COUNT(*)::int AS c FROM asset_platform_databases`).catch(() => ({ rows: [{ c: 0 }] })),
+  ]);
+
+  const totalSystems = orgTreeData?.compliance_summary?.total_systems || 0;
+  const totalHostsCount = platformHosts.length;
+  const totalDbsCount = dbCountRes.rows[0]?.c || 0;
+  const djbhPassed = orgTreeData?.compliance_summary?.djbh_passed || 0;
+  const djbhPending = Math.max(0, totalSystems - djbhPassed);
+
+  const allOrgIssues = orgTreeData?._allIssues || [];
+  const netsecOpen = orgTreeData?.tech_summary?.netsec?.open || 0;
+  const netsecTotal = orgTreeData?.tech_summary?.netsec?.total || 0;
+  const netsecOverdue = allOrgIssues.filter((i) => i.pillar === 'netsec' && !i.is_closed && i.is_overdue).length;
+
+  const datasecOpen = orgTreeData?.tech_summary?.datasec?.open || 0;
+  const datasecTotal = orgTreeData?.tech_summary?.datasec?.total || 0;
+  const datasecHigh = allOrgIssues.filter((i) => i.pillar === 'datasec' && !i.is_closed && i.is_high).length;
+
+  const emOpen = emStatsRes.rows[0]?.open_cnt || 0;
+  const emTotal = emStatsRes.rows[0]?.total || 0;
+
+  const edrInstalled = platformHosts.filter((h) => hasEdr(h)).length;
+  const edrUninstalled = Math.max(0, totalHostsCount - edrInstalled);
+  const edrRateDisplay = totalHostsCount > 0 ? `${((edrInstalled / totalHostsCount) * 100).toFixed(1)}%` : '—';
+
+  const fRow = faultStatsRes.rows[0] || { cur_cnt: 0, prev_cnt: 0, yoy_cnt: 0 };
+  const fmtPct = (cur, base) => {
+    if (!base) return cur === 0 ? '0%' : `+${cur}`;
+    const p = Math.round(((cur - base) / base) * 100);
+    return `${p >= 0 ? '+' : ''}${p}%`;
+  };
+  const faultBadge = `同比 ${fmtPct(fRow.cur_cnt, fRow.yoy_cnt)} · 环比 ${fmtPct(fRow.cur_cnt, fRow.prev_cnt)}`;
+
+  const summaryKpis = [
+    {
+      key: 'assets_managed',
+      label: '资产纳管',
+      display: `系统 ${totalSystems} / 主机 ${totalHostsCount} / 库 ${totalDbsCount}`,
+      badge: '—',
+      badgeAlert: false,
+      formula: '盘清家底（多对多映射自动去重）',
+      navTab: 'assets',
+    },
+    {
+      key: 'compliance_systems',
+      label: '合规系统数',
+      display: `${djbhPassed} / ${totalSystems}`,
+      badge: `整改中 ${djbhPending}`,
+      badgeAlert: djbhPending > 0,
+      formula: '已过等保系统数 / 应过等保总数',
+      navTab: 'assets',
+    },
+    {
+      key: 'netsec_risks',
+      label: '网安风险',
+      display: `${netsecOpen} / ${netsecTotal}`,
+      badge: `超期 ${netsecOverdue}`,
+      badgeAlert: netsecOverdue > 0,
+      formula: '当前未闭环 / 周期总数（漏洞·基线·弱口令·高危端口）',
+      navTab: 'edr',
+    },
+    {
+      key: 'data_risks',
+      label: '数据风险',
+      display: `${datasecOpen} / ${datasecTotal}`,
+      badge: `高危 ${datasecHigh}`,
+      badgeAlert: datasecHigh > 0,
+      formula: '当前未闭环 / 周期总数（数据风险·审计事件）',
+      navTab: 'data_security',
+    },
+    {
+      key: 'emergency_incidents',
+      label: '应急事件',
+      display: `${emOpen} / ${emTotal}`,
+      badge: emOpen > 0 ? '处置中' : '已清零',
+      badgeAlert: emOpen > 0,
+      formula: '未闭环 / 周期总应急事件数',
+      navTab: 'soar',
+    },
+    {
+      key: 'edr_coverage',
+      label: 'EDR 覆盖率',
+      display: edrRateDisplay,
+      badge: `未装 ${edrUninstalled} 台`,
+      badgeAlert: edrUninstalled > 0,
+      formula: '已安装 EDR 主机 / 纳管主机总数，点击直达未安装主机清单',
+      navTab: 'assets',
+    },
+    {
+      key: 'fault_events',
+      label: '故障事件',
+      display: `${fRow.cur_cnt} 起`,
+      badge: faultBadge,
+      badgeAlert: fRow.cur_cnt > 0,
+      formula: '周期故障/安全中断事件数及同环比',
+      navTab: 'security_events',
+    },
+  ];
+
+  // Department & Business System Risk Top Rankings
+  const deptRankings = (orgTreeData?.organizations || [])
+    .flatMap((o) => o.departments)
+    .map((d) => ({
+      dept_name: d.dept_name,
+      org_name: d.org_name,
+      open_issues: d.open_issues,
+      resolved_issues: d.resolved_issues,
+      total_issues: d.total_issues,
+      overdue_count: d.overdue_count || 0,
+      system_count: d.system_count,
+    }))
+    .sort((a, b) => b.open_issues - a.open_issues || b.total_issues - a.total_issues)
+    .slice(0, 8);
+
+  const systemRankings = (orgTreeData?.systems || [])
+    .map((s) => ({
+      system_name: s.system_name,
+      dept_name: s.dept_name,
+      open_issues: s.open_issues,
+      resolved_issues: s.resolved_issues,
+      total_issues: s.total_issues,
+      overdue_count: s.overdue_count || 0,
+      djbh_status: s.djbh_status,
+    }))
+    .sort((a, b) => b.open_issues - a.open_issues || b.total_issues - a.total_issues)
+    .slice(0, 8);
+
+  // Total Risk Trend (Total, Handled, Unhandled) across current granularity buckets
+  const totalRiskTrend = buckets.map((b) => {
+    const endMs = b.end.getTime();
+    let handled = 0;
+    let unhandled = 0;
+    for (const iss of allOrgIssues) {
+      const createdMs = iss.created_at ? new Date(iss.created_at).getTime() : 0;
+      const updatedMs = iss.updated_at ? new Date(iss.updated_at).getTime() : createdMs;
+      if (createdMs <= endMs) {
+        if (iss.is_closed && updatedMs <= endMs) handled += 1;
+        else unhandled += 1;
+      }
+    }
+    return {
+      label: b.label,
+      total: handled + unhandled,
+      handled,
+      unhandled,
+    };
+  });
+
   return {
     generatedAt: now.toISOString(),
     granularity,
+    periodStart: start.toISOString(),
+    governance,
     kpis,
+    summary_kpis: summaryKpis,
+    rankings: {
+      departments_top: deptRankings,
+      systems_top: systemRankings,
+    },
+    total_risk_trend: totalRiskTrend,
+    governance_dimensions: orgTreeData
+      ? {
+          compliance: orgTreeData.compliance_summary,
+          technical: orgTreeData.tech_summary,
+          systems_matrix: orgTreeData.systems,
+        }
+      : null,
     riskPosture: {
       distribution: distByDomain,
       trend: trendSeries,

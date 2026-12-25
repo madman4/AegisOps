@@ -90,6 +90,7 @@ import {
   resolveAssetBusinessProfile,
 } from '../utils/exposureScoring';
 import { AssetInventory } from './AssetInventory';
+import { OrgAssetTreeView } from './OrgAssetTreeView';
 import { TagTreePicker } from './TagTreePicker';
 import { UnifiedAssetFabricPanel } from './UnifiedAssetFabricPanel';
 
@@ -97,11 +98,13 @@ interface AssetCenterViewProps {
   onHandleRisk: (number: string, archived: boolean) => void;
   onLaunchSoar: (cveId: string, title: string, severity?: 'critical' | 'high') => Promise<void> | void;
   onJumpToExposure?: () => void;
+  onJumpToOpsCenter?: () => void;
   initialSearchQuery?: string;
   initialSearchNonce?: number;
+  initialSystemName?: string;
 }
 
-type AssetTab = 'hosts' | 'databases' | 'containers' | 'websites' | 'ingest' | 'unified';
+type AssetTab = 'org_tree' | 'hosts' | 'databases' | 'containers' | 'websites' | 'ingest' | 'unified';
 type HostChannel = 'all' | 'api' | 'edr' | 'script' | 'ansible' | 'manual';
 type HostOnboardMode = 'api' | 'edr' | 'script' | 'ansible' | 'manual';
 type IngestSubTab = 'api' | 'edr' | 'script' | 'ansible';
@@ -261,10 +264,12 @@ function sourceBadgeMeta(src?: string): { label: string; cls: string } {
 export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
   onLaunchSoar,
   onHandleRisk,
+  onJumpToOpsCenter,
   initialSearchQuery,
   initialSearchNonce,
+  initialSystemName,
 }) => {
-  const [tab, setTab] = useState<AssetTab>('hosts');
+  const [tab, setTab] = useState<AssetTab>(initialSearchQuery && !initialSystemName ? 'hosts' : 'org_tree');
   const [inventory, setInventory] = useState(initialSearchNonce === undefined);
   const ledgerKind = tab === 'hosts' || tab === 'databases' || tab === 'websites' ? tab : null;
   const [hosts, setHosts] = useState<Array<Record<string, any>>>([]);
@@ -1173,9 +1178,17 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
       )}
 
       {/* Tier 1: Compact Single-Row Asset Category KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
         {(
           [
+            {
+              id: 'org_tree' as const,
+              label: '组织架构树',
+              count: platformHosts.length + platformDbs.length,
+              sub: '组织·部门·系统',
+              icon: <Layers className="w-3.5 h-3.5" />,
+              accent: 'text-blue-700',
+            },
             {
               id: 'hosts' as const,
               label: '主机',
@@ -1258,7 +1271,9 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
         </div>
         <span className="text-slate-500">自动发现的组件和 EDR 数据请查看「接入与发现」。</span>
       </div>}
-      {ledgerKind && inventory ? (
+      {tab === 'org_tree' ? (
+        <OrgAssetTreeView initialSystemName={initialSystemName} onJumpToOpsCenter={onJumpToOpsCenter} />
+      ) : ledgerKind && inventory ? (
         <AssetInventory key={ledgerKind} kind={ledgerKind} reload={loadAll} open={onHandleRisk}
           query={query} setQuery={setQuery} loading={loading}
           assets={ledgerKind === 'hosts' ? platformHosts : ledgerKind === 'databases' ? platformDbs : platformWebs} />

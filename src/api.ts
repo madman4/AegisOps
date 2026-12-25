@@ -4387,9 +4387,30 @@ export interface CommandCenterWorkbenchTask {
 }
 
 export interface CommandCenterV2Response {
+  periodStart: string;
+  governance: { key: string; label: string; total: number; handled: number; fixed: number }[];
   generatedAt: string;
   granularity: 'day' | 'week' | 'month' | 'quarter';
   kpis: CommandCenterKpiItem[];
+  summary_kpis?: Array<{
+    key: string;
+    label: string;
+    display: string;
+    badge: string;
+    badgeAlert: boolean;
+    formula: string;
+    navTab: string;
+  }>;
+  rankings?: {
+    departments_top: Array<{ dept_name: string; org_name: string; open_issues: number; resolved_issues: number; total_issues: number; overdue_count: number; system_count: number }>;
+    systems_top: Array<{ system_name: string; dept_name: string; open_issues: number; resolved_issues: number; total_issues: number; overdue_count: number; djbh_status: string }>;
+  };
+  total_risk_trend?: Array<{ label: string; total: number; handled: number; unhandled: number }>;
+  governance_dimensions?: {
+    compliance: OrgAssetTreeResponse['compliance_summary'];
+    technical: OrgAssetTreeResponse['tech_summary'];
+    systems_matrix: OrgBusinessSystemNode[];
+  } | null;
   riskPosture: {
     distribution: Record<'all' | 'network' | 'data' | 'identity', CommandCenterRiskDist>;
     trend: CommandCenterTrendPoint[];
@@ -5179,6 +5200,169 @@ export function runOrchSlaCheckApi(): Promise<{
   reminders: Array<{ work_item_id: string; item_no: string; title: string; owner: string; is_overdue: boolean; remain_hours: number; action_note: string }>;
 }> {
   return fetchJson('/api/orch/sla-check', { method: 'POST' });
+}
+
+export interface OrgBusinessSystemNode {
+  id: string;
+  org_name: string;
+  dept_name: string;
+  system_name: string;
+  system_code: string;
+  owner: string;
+  djbh_level: '一级' | '二级' | '三级' | '四级' | '未定级';
+  djbh_status: 'passed' | 'testing' | 'not_started' | 'expired';
+  djbh_cert_date: string;
+  djbh_expire_date: string;
+  criticality: string;
+  description: string;
+  host_count: number;
+  db_count: number;
+  middleware_count: number;
+  package_count: number;
+  port_count: number;
+  high_risk_port_count: number;
+  account_count: number;
+  djbh_issues?: { total: number; resolved: number; open: number };
+  netsec: { total: number; open: number; resolved: number; vulns: number; baselines: number; weak_passwords: number; high_risk_ports: number; acl: number };
+  datasec: { total: number; open: number; resolved: number; data_risks: number; audit_events: number };
+  high_risk_open?: number;
+  high_risk_total?: number;
+  overdue_count?: number;
+  on_time_fix_rate?: number;
+  total_issues: number;
+  resolved_issues: number;
+  open_issues: number;
+  resolve_rate: number;
+}
+
+export interface OrgAssetTreeResponse {
+  organizations: Array<{
+    org_name: string;
+    dept_count: number;
+    system_count: number;
+    djbh_passed: number;
+    host_count: number;
+    db_count: number;
+    high_risk_open?: number;
+    overdue_count?: number;
+    open_issues: number;
+    total_issues: number;
+    resolved_issues: number;
+    departments: Array<{
+      org_name: string;
+      dept_name: string;
+      system_count: number;
+      djbh_passed: number;
+      host_count: number;
+      db_count: number;
+      high_risk_open?: number;
+      overdue_count?: number;
+      open_issues: number;
+      total_issues: number;
+      resolved_issues: number;
+      systems: OrgBusinessSystemNode[];
+    }>;
+  }>;
+  systems: OrgBusinessSystemNode[];
+  compliance_summary: {
+    total_systems: number;
+    djbh_passed: number;
+    djbh_testing: number;
+    djbh_not_started: number;
+    djbh_pass_rate: number;
+    total_issues: number;
+    resolved_issues: number;
+    open_issues: number;
+    resolve_rate: number;
+  };
+  tech_summary: {
+    netsec: { total: number; open: number; resolved: number; vulns: number; baselines: number; weak_passwords: number; high_risk_ports: number; acl: number };
+    datasec: { total: number; open: number; resolved: number; data_risks: number; audit_events: number };
+  };
+}
+
+export interface OrgAssetNodeDetailResponse {
+  perspective: 'management' | 'system';
+  scope: { org_name: string; dept_name: string; system_name: string };
+  management_summary: {
+    kpis: {
+      systems: { unhandled: number; total: number; rate: number; delta: string };
+      djbh: { unhandled: number; passed: number; total: number; rate: number; delta: string };
+      open_risks: { unhandled: number; total: number; overdue: number; rate: number; delta: string };
+      high_ontime: { unhandled: number; total: number; rate: number; delta: string };
+    };
+    trend: Array<{ date: string; new_risks: number; closed_risks: number; open_backlog: number }>;
+    open_distribution: { djbh: number; netsec: number; datasec: number; total_open: number };
+  };
+  systems: OrgBusinessSystemNode[];
+  hosts: Array<Record<string, any>>;
+  databases: Array<Record<string, any>>;
+  middlewares: Array<{ name: string; version: string; host: string; ip: string; system: string }>;
+  packages: Array<{ name: string; version: string; host: string; ip: string; system: string }>;
+  ports: Array<{ port: string; protocol: string; host: string; ip: string; high_risk: boolean; service: string }>;
+  accounts: Array<{ account: string; type: string; privilege: string; target: string; status: string }>;
+  risks_djbh: Array<{ id: string; item_no: string; title: string; severity: string; status: string; is_closed: boolean; owner: string; source: string; pillar: string; subtype: string; updated_at: string; work_item_id: string | null; verification_status?: string }>;
+  risks_netsec: Array<{ id: string; item_no: string; title: string; severity: string; status: string; is_closed: boolean; owner: string; source: string; pillar?: string; subtype: string; updated_at: string; work_item_id: string | null; verification_status?: string }>;
+  risks_datasec: Array<{ id: string; item_no: string; title: string; severity: string; status: string; is_closed: boolean; owner: string; source: string; pillar?: string; subtype: string; updated_at: string; work_item_id: string | null; verification_status?: string }>;
+  work_items: OrchWorkItem[];
+}
+
+export function dispatchSystemRiskToOpsApi(payload: {
+  title: string;
+  pillar: string;
+  subtype?: string;
+  severity?: string;
+  system_name?: string;
+  dept_name?: string;
+  owner?: string;
+}): Promise<{ ok: boolean; item: OrchWorkItem }> {
+  return fetchJson('/api/assets/org-tree/dispatch-risk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchOrgAssetTree(): Promise<OrgAssetTreeResponse> {
+  return fetchJson('/api/assets/org-tree');
+}
+
+export function fetchOrgAssetNodeDetail(params?: {
+  org_name?: string;
+  dept_name?: string;
+  system_name?: string;
+}): Promise<OrgAssetNodeDetailResponse> {
+  const qs = new URLSearchParams();
+  if (params?.org_name) qs.set('org_name', params.org_name);
+  if (params?.dept_name) qs.set('dept_name', params.dept_name);
+  if (params?.system_name) qs.set('system_name', params.system_name);
+  const s = qs.toString();
+  return fetchJson(`/api/assets/org-tree/detail${s ? `?${s}` : ''}`);
+}
+
+export function upsertOrgBusinessSystemApi(payload: {
+  id?: string;
+  org_name: string;
+  dept_name: string;
+  system_name: string;
+  system_code?: string;
+  owner?: string;
+  djbh_level?: string;
+  djbh_status?: string;
+  djbh_cert_date?: string;
+  djbh_expire_date?: string;
+  criticality?: string;
+  description?: string;
+}): Promise<{ ok: boolean; system: OrgBusinessSystemNode }> {
+  return fetchJson('/api/assets/org-tree/systems', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteOrgBusinessSystemApi(id: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/assets/org-tree/systems/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function fetchStandardConnectorCatalog(): Promise<{ categories: StandardConnectorCategory[] }> {

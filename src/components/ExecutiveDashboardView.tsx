@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   Search,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Siren,
 } from 'lucide-react';
 import {
@@ -37,6 +39,7 @@ interface ExecutiveDashboardViewProps {
   onOpenAgenticSoc?: (tab: 'command' | 'audit') => void;
   onOpenMediaConfig?: () => void;
   onOpenCveDetail: (cveId: string) => void;
+  onDrillToSystem?: (systemName: string) => void;
   onOpenSoarIncident: (incidentId: string) => void;
   onOpenSoarWorkOrders?: () => void;
   onOpenSecurityEvents?: (subView: 'duty' | 'audit') => void;
@@ -90,6 +93,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   onNavigate,
   onOpenDataSecurity,
   onOpenCveDetail,
+  onDrillToSystem,
   onOpenSoarIncident,
 }) => {
   const [granularity, setGranularity] = useState<'day' | 'week' | 'month' | 'quarter'>('day');
@@ -108,12 +112,18 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   const riskCenterRef = useRef<HTMLDivElement | null>(null);
   const distChartRef = useRef<HTMLDivElement | null>(null);
   const trendChartRef = useRef<HTMLDivElement | null>(null);
+  const totalRiskTrendRef = useRef<HTMLDivElement | null>(null);
+  const deptTopRef = useRef<HTMLDivElement | null>(null);
+  const sysTopRef = useRef<HTMLDivElement | null>(null);
 
   const requestId = useRef(0);
   const [errors,setErrors] = useState<string[]>([]);
   const loadAll = useCallback(async (g: 'day' | 'week' | 'month' | 'quarter') => {
     const id = ++requestId.current;
     setErrors([]);
+    setData(prev => prev?.granularity === g ? prev : null);
+    setOpenTooltipKey(null);
+    setHotIntel(null);
     setLoading(true);
     const failed = (module: string) => {
       if (id === requestId.current) setErrors(prev => [...prev,module]);
@@ -121,12 +131,14 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
     void fetchSoarIncidents({}).then(res => {
       if (id === requestId.current) setSoarIncidents(res.items.filter(i => i.status !== 'closed'));
     }).catch(() => failed('应急事件'));
-    void fetchHotIntelRankings({days:30}).then(res => {
-      if (id === requestId.current) setHotIntel(res);
-    }).catch(() => failed('热点情报'));
     try {
-      const res = await fetchCommandCenterV2(g);
-      if (id === requestId.current) setData(res);
+      const result = await fetchCommandCenterV2(g);
+      if (id !== requestId.current) return;
+      setData(result);
+      const days = Math.ceil((Date.parse(result.generatedAt) - Date.parse(result.periodStart) + 1) / 86400000);
+      void fetchHotIntelRankings({days}).then(res => {
+        if (id === requestId.current) setHotIntel(res);
+      }).catch(() => failed('热点情报'));
     } catch { failed('驾驶舱'); }
     finally { if (id === requestId.current) setLoading(false); }
   }, []);
@@ -136,6 +148,128 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   }, [granularity, loadAll]);
 
   // ECharts A: Risk Level Distribution Donut
+  // Render Total Risk Trend (Total, Handled, Unhandled) + Department & System Top Rankings
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+
+    if (totalRiskTrendRef.current && data?.total_risk_trend?.length) {
+      const pts = data.total_risk_trend;
+      const chart = echarts.init(totalRiskTrendRef.current);
+      chart.setOption({
+        tooltip: { trigger: 'axis' },
+        legend: { top: 0, right: 6, itemWidth: 10, itemHeight: 8, textStyle: { fontSize: 11, color: '#475569' } },
+        grid: { top: 30, left: 36, right: 16, bottom: 22 },
+        xAxis: {
+          type: 'category',
+          data: pts.map((p) => p.label),
+          axisLine: { lineStyle: { color: '#e2e8f0' } },
+          axisLabel: { color: '#64748b', fontSize: 10 },
+        },
+        yAxis: {
+          type: 'value',
+          minInterval: 1,
+          splitLine: { lineStyle: { color: '#f1f5f9' } },
+          axisLabel: { color: '#64748b', fontSize: 10 },
+        },
+        series: [
+          {
+            name: '总数',
+            type: 'line',
+            smooth: true,
+            symbolSize: 4,
+            lineStyle: { width: 2, color: '#2563eb' },
+            itemStyle: { color: '#2563eb' },
+            data: pts.map((p) => p.total),
+          },
+          {
+            name: '已处理',
+            type: 'bar',
+            stack: 'risk',
+            barMaxWidth: 14,
+            itemStyle: { color: '#10b981' },
+            data: pts.map((p) => p.handled),
+          },
+          {
+            name: '未处理',
+            type: 'bar',
+            stack: 'risk',
+            barMaxWidth: 14,
+            itemStyle: { color: '#f43f5e', borderRadius: [3, 3, 0, 0] },
+            data: pts.map((p) => p.unhandled),
+          },
+        ],
+      });
+      const onR = () => chart.resize();
+      window.addEventListener('resize', onR);
+      cleanups.push(() => {
+        window.removeEventListener('resize', onR);
+        chart.dispose();
+      });
+    }
+
+    if (deptTopRef.current && data?.rankings?.departments_top?.length) {
+      const rows = [...data.rankings.departments_top].reverse();
+      const chart = echarts.init(deptTopRef.current);
+      chart.setOption({
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        legend: { top: 0, right: 4, itemWidth: 10, itemHeight: 8, textStyle: { fontSize: 10, color: '#64748b' } },
+        grid: { top: 26, left: 108, right: 20, bottom: 16 },
+        xAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: '#f1f5f9' } }, axisLabel: { fontSize: 10, color: '#64748b' } },
+        yAxis: {
+          type: 'category',
+          data: rows.map((r) => r.dept_name),
+          axisLine: { lineStyle: { color: '#e2e8f0' } },
+          axisLabel: { fontSize: 10, color: '#334155', width: 98, overflow: 'truncate' },
+        },
+        series: [
+          { name: '未处理', type: 'bar', stack: 'd', barMaxWidth: 14, itemStyle: { color: '#f43f5e' }, data: rows.map((r) => r.open_issues) },
+          { name: '已处理', type: 'bar', stack: 'd', barMaxWidth: 14, itemStyle: { color: '#10b981', borderRadius: [0, 3, 3, 0] }, data: rows.map((r) => r.resolved_issues) },
+        ],
+      });
+      chart.on('click', () => onNavigate('assets'));
+      const onR = () => chart.resize();
+      window.addEventListener('resize', onR);
+      cleanups.push(() => {
+        window.removeEventListener('resize', onR);
+        chart.dispose();
+      });
+    }
+
+    if (sysTopRef.current && data?.rankings?.systems_top?.length) {
+      const rows = [...data.rankings.systems_top].reverse();
+      const chart = echarts.init(sysTopRef.current);
+      chart.setOption({
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        legend: { top: 0, right: 4, itemWidth: 10, itemHeight: 8, textStyle: { fontSize: 10, color: '#64748b' } },
+        grid: { top: 26, left: 118, right: 20, bottom: 16 },
+        xAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: '#f1f5f9' } }, axisLabel: { fontSize: 10, color: '#64748b' } },
+        yAxis: {
+          type: 'category',
+          data: rows.map((r) => r.system_name),
+          axisLine: { lineStyle: { color: '#e2e8f0' } },
+          axisLabel: { fontSize: 10, color: '#334155', width: 108, overflow: 'truncate' },
+        },
+        series: [
+          { name: '未处理', type: 'bar', stack: 's', barMaxWidth: 14, itemStyle: { color: '#f97316' }, data: rows.map((r) => r.open_issues) },
+          { name: '已处理', type: 'bar', stack: 's', barMaxWidth: 14, itemStyle: { color: '#10b981', borderRadius: [0, 3, 3, 0] }, data: rows.map((r) => r.resolved_issues) },
+        ],
+      });
+      chart.on('click', (params: any) => {
+        const sysName = String(params?.name || '');
+        if (sysName && onDrillToSystem) onDrillToSystem(sysName);
+        else onNavigate('assets');
+      });
+      const onR = () => chart.resize();
+      window.addEventListener('resize', onR);
+      cleanups.push(() => {
+        window.removeEventListener('resize', onR);
+        chart.dispose();
+      });
+    }
+
+    return () => cleanups.forEach((fn) => fn());
+  }, [data, onNavigate, onDrillToSystem]);
+
   const activeDist = data?.riskPosture.distribution[domainFilter] || {
     critical: 0,
     high: 0,
@@ -308,9 +442,14 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   }, [data?.priorityRisks, domainFilter, riskQuickFilter, riskSearch]);
 
   // Layer 5 merged workbench tasks (Backend tasks + Live Active SOAR Incidents)
+  const periodIncidents = useMemo(() => data ? soarIncidents.filter(incident =>
+    incident.created_at && Date.parse(incident.created_at) >= Date.parse(data.periodStart)
+    && Date.parse(incident.created_at) <= Date.parse(data.generatedAt)
+  ) : [], [soarIncidents, data]);
+
   const workbenchTasks = useMemo(() => {
     const base = data?.workbench.tasks || [];
-    const soarTasks: CommandCenterWorkbenchTask[] = soarIncidents.map((inc) => {
+    const soarTasks: CommandCenterWorkbenchTask[] = periodIncidents.map((inc) => {
       const due = inc.sla_deadline_at ? new Date(inc.sla_deadline_at) : null;
       const remH = due ? Math.round(((due.getTime() - Date.now()) / 3600_000) * 10) / 10 : null;
       return {
@@ -332,11 +471,11 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
     const merged = [...soarTasks, ...base];
     if (workbenchTab === 'all') return merged;
     return merged.filter((t) => t.category === workbenchTab);
-  }, [data?.workbench.tasks, soarIncidents, workbenchTab]);
+  }, [data?.workbench.tasks, periodIncidents, workbenchTab]);
 
   const workbenchCounts = useMemo(() => {
     const c = data?.workbench.counts || {};
-    const incCnt = soarIncidents.length;
+    const incCnt = periodIncidents.length;
     return {
       all: (c.all || 0) + incCnt,
       alert_triage: c.alert_triage || 0,
@@ -347,7 +486,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       data_security: c.data_security || 0,
       incident_response: incCnt,
     };
-  }, [data?.workbench.counts, soarIncidents.length]);
+  }, [data?.workbench.counts, periodIncidents.length]);
 
   const handleKpiClick = (kpi: CommandCenterKpiItem) => {
     if (kpi.drillAction === 'filter_crit_high') {
@@ -395,7 +534,31 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       <div className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="font-bold text-slate-900 text-sm">安全运营指挥中心</span>
-          <span className="text-[11px] text-slate-400">以资产为基础 · 以风险为核心 · 以能力为支撑 · 以闭环为结果</span>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ['day', '近30天(日)'],
+                  ['week', '近12周'],
+                  ['month', '近12月'],
+                  ['quarter', '近4季度'],
+                ] as const
+              ).map(([g, label]) => (
+                <button
+                  key={g}
+                  type="button"
+                  aria-pressed={granularity === g}
+                  onClick={() => setGranularity(g)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                    granularity === g ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          {data && <span className="text-slate-500 text-[11px]">
+            {new Date(data.periodStart).toLocaleDateString('zh-CN')} – {new Date(data.generatedAt).toLocaleDateString('zh-CN')} · 对比前一等长时段
+          </span>}
           {topHotVuln && (
             <button
               type="button"
@@ -425,49 +588,35 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         </div>
       </div>
 
-      {/* ==================== 第一层：全局安全运营核心指标 (6 KPI Cards) ==================== */}
-      <section aria-label="全局安全运营核心指标" className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
-        {(data?.kpis || Array.from({ length: 6 })).map((kpi: CommandCenterKpiItem | undefined, idx) => {
-          if (!kpi) {
-            return <div key={idx} className="h-28 rounded-lg border border-slate-200 bg-white animate-pulse" />;
+      {/* ==================== 第一层：7 项核心运营指标卡片 ==================== */}
+      <section aria-label="核心运营指标" className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2.5">
+        {(data?.summary_kpis || Array.from({ length: 7 })).map((card: any, idx) => {
+          if (!card) {
+            return <div key={idx} className="h-24 rounded-lg border border-slate-200 bg-white animate-pulse" />;
           }
-          const numColor =
-            kpi.severityTone === 'danger'
-              ? 'text-rose-600'
-              : kpi.severityTone === 'warn'
-              ? 'text-amber-600'
-              : kpi.severityTone === 'ok'
-              ? 'text-emerald-700'
-              : 'text-slate-700';
-          const deltaCls =
-            kpi.deltaType === 'up_bad'
-              ? 'text-rose-700 bg-rose-50'
-              : kpi.deltaType === 'down_good'
-              ? 'text-emerald-700 bg-emerald-50'
-              : 'text-slate-600 bg-slate-100';
-          const showTip = openTooltipKey === kpi.key;
-
+          const showTip = openTooltipKey === card.key;
+          const isMultiAsset = card.key === 'assets_managed';
           return (
             <div
-              key={kpi.key}
-              className="relative rounded-lg border border-slate-200 bg-white hover:border-indigo-300 transition-colors p-3.5 flex flex-col justify-between"
+              key={card.key}
+              className="relative rounded-lg border border-slate-200 bg-white hover:border-blue-400 transition-colors p-3 flex flex-col justify-between"
             >
-              <div className="flex items-start justify-between gap-1">
+              <div className="flex items-center justify-between gap-1">
                 <button
                   type="button"
-                  onClick={() => handleKpiClick(kpi)}
-                  className="text-left text-[11px] font-semibold text-slate-600 hover:text-indigo-700 cursor-pointer"
+                  onClick={() => onNavigate(card.navTab as NavTab)}
+                  className="text-left text-[11px] font-semibold text-slate-600 hover:text-blue-700 cursor-pointer truncate"
                 >
-                  {kpi.label}
+                  {card.label}
                 </button>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setOpenTooltipKey(showTip ? null : kpi.key);
+                    setOpenTooltipKey(showTip ? null : card.key);
                   }}
-                  title="查看指标计算口径与数据来源"
-                  className="text-slate-400 hover:text-indigo-600 p-0.5 cursor-pointer"
+                  title={card.formula}
+                  className="text-slate-400 hover:text-blue-600 p-0.5 cursor-pointer shrink-0"
                 >
                   <Info className="w-3.5 h-3.5" />
                 </button>
@@ -475,29 +624,36 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => handleKpiClick(kpi)}
+                onClick={() => onNavigate(card.navTab as NavTab)}
                 className="text-left mt-1.5 cursor-pointer"
               >
-                <div className="flex items-baseline gap-1">
-                  <span className={`text-2xl font-bold font-mono tabular-nums ${numColor}`}>{kpi.display}</span>
-                  {kpi.unit && <span className="text-[11px] text-slate-400">{kpi.unit}</span>}
+                <div
+                  className={`font-bold font-mono tabular-nums leading-snug ${
+                    isMultiAsset ? 'text-xs text-slate-900' : 'text-lg text-slate-900'
+                  }`}
+                >
+                  {card.display}
                 </div>
-                <div className="mt-1 text-[11px] text-slate-500 truncate">{kpi.subText}</div>
               </button>
 
-              <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between gap-1 text-[10px]">
-                <span className={`px-1.5 py-0.5 rounded font-semibold truncate ${deltaCls}`}>{kpi.deltaText}</span>
-                <span className="text-slate-400 truncate" title={kpi.targetLabel}>
-                  {kpi.targetLabel}
+              <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1 text-[10px]">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-semibold truncate ${
+                    card.badge === '—'
+                      ? 'text-slate-400 bg-transparent px-0'
+                      : card.badgeAlert
+                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {card.badge}
                 </span>
               </div>
 
               {showTip && (
-                <div className="absolute left-0 right-0 top-full mt-1 z-30 p-3 rounded-lg bg-slate-900 text-slate-100 shadow-xl text-[11px] space-y-1.5">
-                  <div className="font-bold text-white">{kpi.label} · 指标口径</div>
-                  <div className="text-slate-300 leading-relaxed">{kpi.formula}</div>
-                  <div className="text-[10px] text-slate-400 font-mono">数据来源：{kpi.dataSource}</div>
-                  <div className="text-[10px] text-emerald-300">{kpi.targetLabel}</div>
+                <div className="absolute left-0 right-0 top-full mt-1 z-30 p-2.5 rounded-lg bg-slate-900 text-slate-100 shadow-xl text-[11px] space-y-1">
+                  <div className="font-bold text-white">{card.label}</div>
+                  <div className="text-slate-300 leading-relaxed">{card.formula}</div>
                 </div>
               )}
             </div>
@@ -505,12 +661,190 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         })}
       </section>
 
+      {/* ==================== 部门风险排行 TOP / 业务系统排行 TOP / 总风险趋势图 ==================== */}
+      {data && (
+        <section aria-label="排行与总风险趋势" className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+          <div className="xl:col-span-4 bg-white rounded-lg border border-slate-200 p-3.5">
+            <h2 className="text-sm font-bold text-slate-900 mb-1">部门风险排行 TOP</h2>
+            <div ref={deptTopRef} className="w-full h-52" />
+          </div>
+          <div className="xl:col-span-4 bg-white rounded-lg border border-slate-200 p-3.5">
+            <h2 className="text-sm font-bold text-slate-900 mb-1">业务系统风险排行 TOP</h2>
+            <div ref={sysTopRef} className="w-full h-52" />
+          </div>
+          <div className="xl:col-span-4 bg-white rounded-lg border border-slate-200 p-3.5">
+            <h2 className="text-sm font-bold text-slate-900 mb-1">总风险趋势（总数 / 已处理 / 未处理）</h2>
+            <div ref={totalRiskTrendRef} className="w-full h-52" />
+          </div>
+        </section>
+      )}
+
+      {/* ==================== 双维运营指标：合规（等保）+ 技术（网安 / 数安） ==================== */}
+      {data?.governance_dimensions && (
+        <section aria-label="合规与技术运营指标" className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          {/* 合规维度：等保合规与系统问题闭环 */}
+          <div className="xl:col-span-7 bg-white rounded-lg border border-slate-200 p-4 flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <h2 className="text-sm font-bold text-slate-900">合规维度 · 等保合规</h2>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-mono text-[11px] font-bold">
+                  已过等保 {data.governance_dimensions.compliance.djbh_passed}/{data.governance_dimensions.compliance.total_systems}（{data.governance_dimensions.compliance.djbh_pass_rate}%）
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500 font-mono">
+                闭环 {data.governance_dimensions.compliance.resolved_issues}/{data.governance_dimensions.compliance.total_issues}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto max-h-52 overflow-y-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50 text-[11px] text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th className="py-1.5 px-2.5">组织 / 部门</th>
+                    <th className="py-1.5 px-2.5">应用系统</th>
+                    <th className="py-1.5 px-2.5">等保状态</th>
+                    <th className="py-1.5 px-2.5 text-right">已处理 / 问题数</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.governance_dimensions.systems_matrix.map((sys) => {
+                    const djbhCls =
+                      sys.djbh_status === 'passed'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : sys.djbh_status === 'testing'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200';
+                    const djbhTxt =
+                      sys.djbh_status === 'passed' ? '已通过' : sys.djbh_status === 'testing' ? '测评中' : '未测评';
+                    return (
+                      <tr
+                        key={sys.id}
+                        onClick={() => (onDrillToSystem ? onDrillToSystem(sys.system_name) : onNavigate('assets'))}
+                        className="hover:bg-blue-50/40 cursor-pointer"
+                      >
+                        <td className="py-1.5 px-2.5 text-slate-500 truncate max-w-[140px]">
+                          {sys.org_name} · {sys.dept_name}
+                        </td>
+                        <td className="py-1.5 px-2.5 font-semibold text-blue-700 hover:underline">{sys.system_name}</td>
+                        <td className="py-1.5 px-2.5">
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${djbhCls}`}>
+                            {sys.djbh_level}·{djbhTxt}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2.5 font-mono text-right">
+                          <span className="text-emerald-700 font-bold">{sys.resolved_issues}</span>
+                          <span className="text-slate-400"> / </span>
+                          <span className="text-slate-800 font-bold">{sys.total_issues}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 技术维度：网络安全（风险治理） + 数据安全（数据风险与审计） */}
+          <div className="xl:col-span-5 bg-white rounded-lg border border-slate-200 p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-blue-700" />
+                技术维度 · 网安 & 数安
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('soar')}
+                className="text-[11px] text-blue-700 hover:underline font-semibold cursor-pointer"
+              >
+                运营中心处置 →
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-slate-800">网络安全（风险治理）</span>
+                <span className="font-mono text-rose-600 font-bold">待处置 {data.governance_dimensions.technical.netsec.open}</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[
+                  ['漏洞', data.governance_dimensions.technical.netsec.vulns],
+                  ['基线', data.governance_dimensions.technical.netsec.baselines],
+                  ['弱口令', data.governance_dimensions.technical.netsec.weak_passwords],
+                  ['高危端口', data.governance_dimensions.technical.netsec.high_risk_ports],
+                  ['ACL审计', data.governance_dimensions.technical.netsec.acl],
+                ].map(([label, val]) => (
+                  <button
+                    key={String(label)}
+                    type="button"
+                    onClick={() => onNavigate('edr')}
+                    className="p-2 rounded-lg bg-slate-50 hover:bg-blue-50 border border-slate-200/70 text-center cursor-pointer transition-colors"
+                  >
+                    <div className="text-[10px] text-slate-500">{label}</div>
+                    <div className="text-sm font-bold font-mono text-slate-900 mt-0.5">{val}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-slate-800">数据安全（风险与审计）</span>
+                <span className="font-mono text-amber-700 font-bold">待处置 {data.governance_dimensions.technical.datasec.open}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  ['数据风险', data.governance_dimensions.technical.datasec.data_risks],
+                  ['数安审计', data.governance_dimensions.technical.datasec.audit_events],
+                  ['已闭环', data.governance_dimensions.technical.datasec.resolved],
+                ].map(([label, val]) => (
+                  <button
+                    key={String(label)}
+                    type="button"
+                    onClick={() => onNavigate('data_security')}
+                    className="p-2 rounded-lg bg-slate-50 hover:bg-emerald-50 border border-slate-200/70 text-center cursor-pointer transition-colors"
+                  >
+                    <div className="text-[10px] text-slate-500">{label}</div>
+                    <div className="text-sm font-bold font-mono text-slate-900 mt-0.5">{val}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {data && (
+        <section className="rounded-lg border border-slate-200 bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center gap-3 mb-3">
+            <h2 className="text-sm font-bold text-slate-900">风险治理</h2>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+            {data.governance.map(group => {
+              const rate = group.total ? group.fixed / group.total * 100 : null;
+              return (
+                <div key={group.key}>
+                  <div className="flex justify-between font-semibold text-slate-700">
+                    <span>{group.label}</span>
+                    <span>修复率 {rate == null ? '—' : rate.toFixed(1) + '%'}</span>
+                  </div>
+                  <div className="my-2 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="h-full rounded-full bg-indigo-500" style={{ width: (rate ?? 0) + '%' }} />
+                  </div>
+                  <div className="text-[11px] text-slate-500">共 {group.total} 件 · 已处理 {group.handled} · 已修复 {group.fixed}</div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* ==================== 第二层：全局风险态势 (分布 + 趋势) ==================== */}
       <section aria-label="全局风险态势" className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* A. 风险等级分布 */}
         <div className="xl:col-span-4 bg-white rounded-lg border border-slate-200 p-4 flex flex-col justify-between">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <h2 className="text-sm font-bold text-slate-900">风险等级分布</h2>
+            <h2 className="text-sm font-bold text-slate-900">统一风险库 · 期内新增未关闭风险</h2>
             <div className="flex items-center gap-1">
               {(
                 [
@@ -574,27 +908,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         <div className="xl:col-span-8 bg-white rounded-lg border border-slate-200 p-4 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
             <h2 className="text-sm font-bold text-slate-900">风险变化趋势</h2>
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  ['day', '近30天(日)'],
-                  ['week', '周'],
-                  ['month', '月'],
-                  ['quarter', '季度'],
-                ] as const
-              ).map(([g, label]) => (
-                <button
-                  key={g}
-                  type="button"
-                  onClick={() => setGranularity(g)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                    granularity === g ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <span className="text-slate-500">统一风险库 · 存量含期前未关闭风险</span>
           </div>
           <div className="w-full h-56 mt-2" ref={trendChartRef} />
         </div>

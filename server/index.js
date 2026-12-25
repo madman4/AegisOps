@@ -51,6 +51,13 @@ import {
   executeStandardConnectorAction,
   getStandardConnectorCatalog,
 } from './services/standardConnectorAdapter.js';
+import {
+  deleteBusinessSystem,
+  dispatchSystemRiskToOps,
+  getOrgAssetNodeDetail,
+  getOrgAssetTree,
+  upsertBusinessSystem,
+} from './services/orgAssetTreeEngine.js';
 import { ensureDefaultSyncSources, triggerSync } from './sync/runSync.js';
 import {
   dispatchToChannel,
@@ -4358,6 +4365,53 @@ app.post('/api/soar/work-orders/:id/delegate', requireAdminAuth, async (req, res
 app.get('/api/orch/overview', async (_req, res, next) => {
   try {
     res.json(await getOrchestrationOverview(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ================= Org -> Dept -> System -> Asset Tree & DJBH Compliance =================
+app.get('/api/assets/org-tree', async (_req, res, next) => {
+  try {
+    res.json(await getOrgAssetTree(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/assets/org-tree/detail', async (req, res, next) => {
+  try {
+    res.json(
+      await getOrgAssetNodeDetail(pool, {
+        org_name: String(req.query.org_name || ''),
+        dept_name: String(req.query.dept_name || ''),
+        system_name: String(req.query.system_name || ''),
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/assets/org-tree/systems', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.status(201).json({ ok: true, system: await upsertBusinessSystem(pool, req.body || {}, req.authUser?.username || 'admin') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/assets/org-tree/systems/:id', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.json(await deleteBusinessSystem(pool, req.params.id, req.authUser?.username || 'admin'));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/assets/org-tree/dispatch-risk', requireAdminAuth, async (req, res, next) => {
+  try {
+    res.status(201).json(await dispatchSystemRiskToOps(pool, req.body || {}, req.authUser?.username || 'admin'));
   } catch (err) {
     next(err);
   }
