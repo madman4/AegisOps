@@ -239,6 +239,68 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
     [vulns, profileLookup]
   );
 
+  const vulnKpis = useMemo(() => {
+    const allItems: Array<{
+      severity: string;
+      status: string;
+      exposed: boolean;
+      assetKey: string;
+      source: string;
+    }> = [];
+
+    for (const { v } of scoredVulns) {
+      allItems.push({
+        severity: String(v.severity || 'high').toLowerCase(),
+        status: String(v.status || 'open').toLowerCase(),
+        exposed: Boolean(v.public_ip || String(v.exposure_scope || v.scope || '').toLowerCase() === 'internet'),
+        assetKey: String(v.hostname || v.host_id || v.ip || 'edr-host'),
+        source: 'edr',
+      });
+    }
+    for (const f of vulnFindings) {
+      allItems.push({
+        severity: String(f.severity || 'high').toLowerCase(),
+        status: String(f.status || 'open').toLowerCase(),
+        exposed: String(f.scope || '').toLowerCase() === 'internet',
+        assetKey: String(f.asset_name || f.asset_ip || f.repo_name || f.id),
+        source: String(f.source_type || 'scanner_api'),
+      });
+    }
+
+    const total = allItems.length;
+    const fixed = allItems.filter((x) => x.status === 'fixed' || x.status === 'closed' || x.status === 'verified').length;
+    const ignored = allItems.filter((x) => x.status === 'ignored').length;
+    const openItems = allItems.filter((x) => x.status !== 'fixed' && x.status !== 'closed' && x.status !== 'verified' && x.status !== 'ignored');
+    const open = openItems.length;
+    const critOpen = openItems.filter((x) => x.severity === 'critical').length;
+    const highOpen = openItems.filter((x) => x.severity === 'high').length;
+    const medLowOpen = Math.max(0, open - critOpen - highOpen);
+    const exposedOpen = openItems.filter((x) => x.exposed).length;
+    const affectedAssets = new Set(openItems.map((x) => x.assetKey)).size;
+    const fixRate = total > 0 ? Math.round((fixed / total) * 100) : null;
+    const edrCnt = allItems.filter((x) => x.source === 'edr').length;
+    const scannerCnt = allItems.filter((x) => x.source === 'scanner_api').length;
+    const codeCnt = allItems.filter((x) => x.source === 'code_audit_api').length;
+    const manualCnt = allItems.filter((x) => x.source === 'manual_upload').length;
+
+    return {
+      total,
+      open,
+      fixed,
+      ignored,
+      critOpen,
+      highOpen,
+      medLowOpen,
+      exposedOpen,
+      affectedAssets,
+      fixRate,
+      edrCnt,
+      scannerCnt,
+      codeCnt,
+      manualCnt,
+    };
+  }, [scoredVulns, vulnFindings]);
+
   const scoredPorts = useMemo(
     () =>
       portEdrExposures
@@ -657,6 +719,96 @@ export const EdrGovernanceView: React.FC<EdrGovernanceViewProps> = ({
           </button>
         </div>
       </div>
+      )}
+
+      {/* Vulnerability Management Core KPI Cards */}
+      {activeSection === 'vulns' && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5 text-xs">
+          <button
+            type="button"
+            onClick={() => { setSourceFilter('all'); setVulnAssetType('all'); }}
+            className="text-left rounded-lg border border-slate-200 bg-white hover:border-blue-400 px-3 py-2.5 cursor-pointer transition-colors"
+          >
+            <div className="text-[11px] font-semibold text-slate-500">未修复 / 漏洞总数</div>
+            <div className="mt-1 flex items-baseline gap-1.5 font-mono">
+              <span className="text-lg font-extrabold text-slate-900">{vulnKpis.open}</span>
+              <span className="text-xs text-slate-400">/ {vulnKpis.total}</span>
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[10px]">
+              <span className="text-emerald-700 font-semibold">修复率 {vulnKpis.fixRate == null ? '—' : `${vulnKpis.fixRate}%`}</span>
+              <span className="text-slate-400">已修复 {vulnKpis.fixed}</span>
+            </div>
+            <div className="mt-1 h-1 rounded-full bg-slate-100 overflow-hidden">
+              <div className="h-full rounded-full bg-emerald-500" style={{ width: `${vulnKpis.fixRate ?? 0}%` }} />
+            </div>
+          </button>
+
+          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+            <div className="text-[11px] font-semibold text-slate-500">严重 / 高危未闭环</div>
+            <div className="mt-1 flex items-baseline gap-2 font-mono">
+              <span className={`text-lg font-extrabold ${vulnKpis.critOpen + vulnKpis.highOpen > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                {vulnKpis.critOpen + vulnKpis.highOpen}
+              </span>
+              {vulnKpis.critOpen > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                  严重 {vulnKpis.critOpen}
+                </span>
+              )}
+            </div>
+            <div className="mt-1.5 text-[10px] text-slate-500">
+              高危 {vulnKpis.highOpen} · 中低危 {vulnKpis.medLowOpen}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+            <div className="text-[11px] font-semibold text-slate-500">互联网暴露漏洞</div>
+            <div className="mt-1 flex items-baseline gap-2 font-mono">
+              <span className={`text-lg font-extrabold ${vulnKpis.exposedOpen > 0 ? 'text-orange-600' : 'text-slate-900'}`}>
+                {vulnKpis.exposedOpen}
+              </span>
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${vulnKpis.exposedOpen > 0 ? 'bg-orange-50 text-orange-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                {vulnKpis.exposedOpen > 0 ? '优先处置' : '无外网暴露'}
+              </span>
+            </div>
+            <div className="mt-1.5 text-[10px] text-slate-500">公网可达未闭环风险</div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+            <div className="text-[11px] font-semibold text-slate-500">受影响资产数</div>
+            <div className="mt-1 flex items-baseline gap-1 font-mono">
+              <span className="text-lg font-extrabold text-indigo-700">{vulnKpis.affectedAssets}</span>
+              <span className="text-[11px] text-slate-400">项</span>
+            </div>
+            <div className="mt-1.5 text-[10px] text-slate-500">涉及主机 / 应用 / 代码库去重</div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSourceFilter(sourceFilter === 'code_audit_api' ? 'all' : 'code_audit_api')}
+            className="text-left rounded-lg border border-slate-200 bg-white hover:border-blue-400 px-3 py-2.5 cursor-pointer transition-colors"
+          >
+            <div className="text-[11px] font-semibold text-slate-500">来源分布</div>
+            <div className="mt-1 flex items-baseline gap-1.5 font-mono text-xs font-bold text-slate-900">
+              <span>EDR {vulnKpis.edrCnt}</span>
+              <span className="text-slate-300">/</span>
+              <span>扫描 {vulnKpis.scannerCnt}</span>
+            </div>
+            <div className="mt-1.5 text-[10px] text-slate-500">
+              代码审计 {vulnKpis.codeCnt} · 手工上传 {vulnKpis.manualCnt}
+            </div>
+          </button>
+
+          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+            <div className="text-[11px] font-semibold text-slate-500">已处置闭环</div>
+            <div className="mt-1 flex items-baseline gap-1.5 font-mono">
+              <span className="text-lg font-extrabold text-emerald-700">{vulnKpis.fixed}</span>
+              <span className="text-[11px] text-slate-400">已修复</span>
+            </div>
+            <div className="mt-1.5 text-[10px] text-slate-500">
+              已忽略 / 例外 {vulnKpis.ignored} 项
+            </div>
+          </div>
+        </div>
       )}
 
       {/* SECTION 1: 漏洞 (统一数据库表字段: EDR + 漏洞扫描 + 代码审计 + 手工上传) */}

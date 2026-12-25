@@ -581,6 +581,7 @@ export default function App() {
           {(() => {
             const hasInlineTitle =
               activeTab === 'dashboard' ||
+              activeTab === 'assets' ||
               activeTab === 'security_events' ||
               activeTab === 'soar' ||
               (activeTab === 'edr' && (exposureSection === 'vulns' || exposureSection === 'ports' || exposureSection === 'weak_pass'));
