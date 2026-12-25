@@ -754,7 +754,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <Activity className="w-4 h-4 text-blue-700" />
-                技术维度 · 网安 & 数安
+                技术维度 · 风险治理 & 数安
               </h2>
               <button
                 type="button"
@@ -765,80 +765,92 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
               </button>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-slate-800">网络安全（风险治理）</span>
-                <span className="font-mono text-rose-600 font-bold">待处置 {data.governance_dimensions.technical.netsec.open}</span>
-              </div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {[
-                  ['漏洞', data.governance_dimensions.technical.netsec.vulns],
-                  ['基线', data.governance_dimensions.technical.netsec.baselines],
-                  ['弱口令', data.governance_dimensions.technical.netsec.weak_passwords],
-                  ['高危端口', data.governance_dimensions.technical.netsec.high_risk_ports],
-                  ['ACL审计', data.governance_dimensions.technical.netsec.acl],
-                ].map(([label, val]) => (
-                  <button
-                    key={String(label)}
-                    type="button"
-                    onClick={() => onNavigate('edr')}
-                    className="p-2 rounded-lg bg-slate-50 hover:bg-blue-50 border border-slate-200/70 text-center cursor-pointer transition-colors"
-                  >
-                    <div className="text-[10px] text-slate-500">{label}</div>
-                    <div className="text-sm font-bold font-mono text-slate-900 mt-0.5">{val}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-slate-800">数据安全（风险与审计）</span>
-                <span className="font-mono text-amber-700 font-bold">待处置 {data.governance_dimensions.technical.datasec.open}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  ['数据风险', data.governance_dimensions.technical.datasec.data_risks],
-                  ['数安审计', data.governance_dimensions.technical.datasec.audit_events],
-                  ['已闭环', data.governance_dimensions.technical.datasec.resolved],
-                ].map(([label, val]) => (
-                  <button
-                    key={String(label)}
-                    type="button"
-                    onClick={() => onNavigate('data_security')}
-                    className="p-2 rounded-lg bg-slate-50 hover:bg-emerald-50 border border-slate-200/70 text-center cursor-pointer transition-colors"
-                  >
-                    <div className="text-[10px] text-slate-500">{label}</div>
-                    <div className="text-sm font-bold font-mono text-slate-900 mt-0.5">{val}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {data && (
-        <section className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-          <div className="flex flex-wrap items-center gap-3 mb-3">
-            <h2 className="text-sm font-bold text-slate-900">风险治理</h2>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
-            {data.governance.map(group => {
-              const rate = group.total ? group.fixed / group.total * 100 : null;
+            {(() => {
+              const ns = data.governance_dimensions.technical.netsec;
+              const nsRate = ns.total > 0 ? Math.round((ns.resolved / ns.total) * 100) : null;
+              const govByLabel = new Map((data.governance || []).map((g) => [g.label, g]));
+              const netsecItems = [
+                { label: '漏洞', open: ns.vulns, gov: govByLabel.get('漏洞') || (data.governance || []).find((g) => g.key.includes('vuln')) },
+                { label: '基线', open: ns.baselines, gov: govByLabel.get('配置基线') || govByLabel.get('基线') || (data.governance || []).find((g) => g.key.includes('base')) },
+                { label: '弱口令', open: ns.weak_passwords, gov: govByLabel.get('弱口令') || (data.governance || []).find((g) => g.key.includes('weak')) },
+                { label: '高危端口', open: ns.high_risk_ports, gov: govByLabel.get('高危端口') || (data.governance || []).find((g) => g.key.includes('port')) },
+                { label: 'ACL审计', open: ns.acl, gov: govByLabel.get('ACL审计') || govByLabel.get('ACL策略') || (data.governance || []).find((g) => g.key.includes('acl')) },
+              ];
               return (
-                <div key={group.key}>
-                  <div className="flex justify-between font-semibold text-slate-700">
-                    <span>{group.label}</span>
-                    <span>修复率 {rate == null ? '—' : rate.toFixed(1) + '%'}</span>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-slate-800">网络安全 · 风险治理</span>
+                    <span className="font-mono text-slate-600">
+                      未处理 <b className="text-rose-600">{ns.open}</b> / {ns.total}
+                      <span className="ml-2 text-emerald-700 font-semibold">修复率 {nsRate == null ? '—' : `${nsRate}%`}</span>
+                    </span>
                   </div>
-                  <div className="my-2 h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                    <div className="h-full rounded-full bg-indigo-500" style={{ width: (rate ?? 0) + '%' }} />
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {netsecItems.map((item) => {
+                      const total = Math.max(item.gov?.total || 0, item.open);
+                      const fixed = item.gov?.fixed || 0;
+                      const rate = total > 0 ? Math.round((fixed / total) * 100) : null;
+                      return (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => onNavigate('edr')}
+                          className="p-2 rounded-lg bg-slate-50 hover:bg-blue-50 border border-slate-200/70 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center justify-between text-[10px] text-slate-500">
+                            <span className="truncate">{item.label}</span>
+                            <span className="font-mono text-slate-600">{rate == null ? '—' : `${rate}%`}</span>
+                          </div>
+                          <div className="text-sm font-bold font-mono text-slate-900 mt-0.5">
+                            {item.open}
+                            <span className="text-[10px] font-normal text-slate-400">/{total}</span>
+                          </div>
+                          <div className="mt-1.5 h-1 rounded-full bg-slate-200/80 overflow-hidden">
+                            <div className="h-full rounded-full bg-blue-600" style={{ width: `${rate ?? 0}%` }} />
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="text-[11px] text-slate-500">共 {group.total} 件 · 已处理 {group.handled} · 已修复 {group.fixed}</div>
                 </div>
               );
-            })}
+            })()}
+
+            {(() => {
+              const ds = data.governance_dimensions.technical.datasec;
+              const dsRate = ds.total > 0 ? Math.round((ds.resolved / ds.total) * 100) : null;
+              return (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-slate-800">数据安全 · 风险与审计</span>
+                    <span className="font-mono text-slate-600">
+                      未处理 <b className="text-amber-700">{ds.open}</b> / {ds.total}
+                      <span className="ml-2 text-emerald-700 font-semibold">闭环率 {dsRate == null ? '—' : `${dsRate}%`}</span>
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="h-full rounded-full bg-emerald-500" style={{ width: `${dsRate ?? 0}%` }} />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      ['数据风险', ds.data_risks],
+                      ['数安审计', ds.audit_events],
+                      ['已闭环', ds.resolved],
+                    ].map(([label, val]) => (
+                      <button
+                        key={String(label)}
+                        type="button"
+                        onClick={() => onNavigate('data_security')}
+                        className="p-2 rounded-lg bg-slate-50 hover:bg-emerald-50 border border-slate-200/70 text-center cursor-pointer transition-colors"
+                      >
+                        <div className="text-[10px] text-slate-500">{label}</div>
+                        <div className="text-sm font-bold font-mono text-slate-900 mt-0.5">{val}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </section>
       )}
@@ -1072,65 +1084,6 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             </tbody>
           </table>
         </div>
-      </section>
-
-      {/* ==================== 第四层：安全能力运营视图 (3 Security Domains) ==================== */}
-      <section aria-label="安全能力运营视图" className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {(data?.capabilities || []).map((dom) => {
-          const IconComp = dom.key === 'network' ? Shield : dom.key === 'data' ? Database : KeyRound;
-          return (
-            <div key={dom.key} className="bg-white rounded-lg border border-slate-200 p-4 flex flex-col justify-between space-y-3">
-              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
-                <div className="flex items-center gap-2">
-                  <IconComp className="w-4 h-4 text-indigo-600" />
-                  <h3 className="text-sm font-bold text-slate-900">{dom.title}</h3>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
-                      dom.riskCount > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
-                    }`}
-                  >
-                    风险 {dom.riskCount}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(dom.navTab as NavTab)}
-                    className="inline-flex items-center gap-0.5 text-[11px] text-indigo-600 hover:underline font-semibold cursor-pointer"
-                  >
-                    进入 <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="divide-y divide-slate-100">
-                {dom.metrics.map((m) => (
-                  <div key={m.label} className="py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-slate-700 font-medium truncate">{m.label}</div>
-                      <div className="text-[10px] text-slate-400 truncate">{m.detail}</div>
-                    </div>
-                    <div className="shrink-0">
-                      {!m.available ? (
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-400 text-[10px] font-medium">
-                          {m.value}
-                        </span>
-                      ) : (
-                        <span
-                          className={`font-mono font-bold text-sm ${
-                            m.alert ? 'text-rose-600' : 'text-slate-900'
-                          }`}
-                        >
-                          {m.value}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })}
       </section>
 
       {/* ==================== 第五层：安全运营工作台 (7 Task Categories) ==================== */}
