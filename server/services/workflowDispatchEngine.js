@@ -325,6 +325,91 @@ export async function ensureDefaultDispatchDirectory(pool) {
   } catch (err) {
     console.error('[StaffAccountSync]', err.message);
   }
+
+  // Normalize legacy phantom/placeholder owners in existing tables to active on-call staff
+  try {
+    const ownerMap = await getActiveRoleOwnerMap(pool);
+    const l2 = ownerMap.byRole.L2_RESPONDER || '张伟';
+    const l1 = ownerMap.byRole.L1_TRIAGE || '陈杰';
+    const ds = ownerMap.byRole.DATA_SEC || '王芳';
+    const app = ownerMap.byRole.APP_OWNER || '于灏';
+    await pool.query(
+      `UPDATE unified_risks SET owner_name = CASE
+         WHEN owner_name IN ('数据安全官','平台数据治理') THEN $1
+         WHEN owner_name IN ('SOC 值守') THEN $2
+         WHEN owner_name IN ('运维值班','Agent采集') THEN $3
+         ELSE $4
+       END
+       WHERE owner_name IN ('数据安全官','平台数据治理','SOC 值守','安全值班','运维值班','安全管理员','Agent采集')`,
+      [ds, l1, app, l2]
+    ).catch(() => {});
+    await pool.query(
+      `UPDATE soc_work_items SET owner = CASE
+         WHEN owner IN ('数据安全官','平台数据治理') THEN $1
+         WHEN owner IN ('SOC 值守') THEN $2
+         WHEN owner IN ('运维值班') THEN $3
+         ELSE $4
+       END
+       WHERE owner IN ('数据安全官','平台数据治理','SOC 值守','安全值班','运维值班','安全管理员')`,
+      [ds, l1, app, l2]
+    ).catch(() => {});
+    await pool.query(
+      `UPDATE asset_platform_hosts SET owner = $1 WHERE owner IN ('运维值班','Agent采集','平台数据治理')`,
+      [app]
+    ).catch(() => {});
+  } catch (err) {
+    console.error('[OwnerNormalize]', err.message);
+  }
+}
+
+const PHANTOM_OWNERS = new Set([
+  '', '待指派', '待认领', '数据安全官', '平台数据治理', 'SOC 值守', '安全值班', '运维值班', '安全管理员', 'Agent采集', 'admin', 'system',
+]);
+const GENERIC_OWNER_RE = /值守|值班|安全官|管理员|治理|平台|中心|团队|部门|默认|采集/;
+
+export async function getActiveRoleOwnerMap(pool) {
+  const byRole = {
+    L1_TRIAGE: '陈杰',
+    L2_RESPONDER: '张伟',
+    L3_EXPERT: '周林',
+    NET_POLICY: '李明',
+    DATA_SEC: '王芳',
+    APP_OWNER: '于灏',
+  };
+  const validNames = new Set(Object.values(byRole));
+  try {
+    const [schedRes, staffRes] = await Promise.all([
+      pool.query(`SELECT role_code, staff_name FROM orch_oncall_schedules WHERE active = TRUE ORDER BY id ASC`),
+      pool.query(`SELECT display_name, role_codes_json FROM orch_staff WHERE status = 'active' ORDER BY id ASC`),
+    ]);
+    for (const s of staffRes.rows || []) {
+      if (s.display_name) validNames.add(String(s.display_name).trim());
+      const codes = Array.isArray(s.role_codes_json) ? s.role_codes_json : [];
+      for (const c of codes) {
+        if (c && s.display_name && !byRole[c]) byRole[c] = String(s.display_name).trim();
+      }
+    }
+    for (const sc of schedRes.rows || []) {
+      if (sc.role_code && sc.staff_name) {
+        byRole[sc.role_code] = String(sc.staff_name).trim();
+        validNames.add(String(sc.staff_name).trim());
+      }
+    }
+  } catch {
+    // Fallback to default seeded directory
+  }
+
+  const resolveOwner = (rawOwner, fallbackRole = 'L2_RESPONDER') => {
+    const clean = String(rawOwner || '').trim();
+    if (clean && validNames.has(clean)) return clean;
+    if (clean === '数据安全官' || clean === '平台数据治理') return byRole.DATA_SEC || '王芳';
+    if (clean === 'SOC 值守') return byRole.L1_TRIAGE || '陈杰';
+    if (clean === '运维值班' || clean === 'Agent采集') return byRole.APP_OWNER || '于灏';
+    if (clean && !PHANTOM_OWNERS.has(clean) && !GENERIC_OWNER_RE.test(clean)) return clean;
+    return byRole[fallbackRole] || byRole.L2_RESPONDER || '张伟';
+  };
+
+  return { byRole, validNames, resolveOwner };
 }
 
 export async function listWorkflows(pool) {

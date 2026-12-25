@@ -549,11 +549,11 @@ export default function App() {
         {/* Main Workspace Container — Full-Width Edge-to-Edge */}
         <AiCopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
         <main className="flex-1 px-4 py-3.5 w-full space-y-3.5">
-          {/* Page Title Bar */}
+          {/* Page Title Bar (dashboard uses its own compact single-row command header) */}
+          {activeTab !== 'dashboard' && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-lg font-bold text-slate-900 tracking-tight">
-                {activeTab === 'dashboard' && '态势大盘'}
                 {activeTab === 'security_events' && '安全事件'}
                 {activeTab === 'defense_rules' && '防护规则'}
                 {activeTab === 'agentic_soc' &&
@@ -613,6 +613,7 @@ export default function App() {
               </div>
             )}
           </div>
+          )}
 
           {/* Active View */}
           <Suspense

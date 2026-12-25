@@ -414,7 +414,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
     criticality: 'important' as AssetCriticality,
     environment: 'prod' as AssetEnvironment,
     data_sensitivity: 'L2' as AssetSensitivity,
-    owner: '运维值班',
+    owner: '于灏',
     ports: '22,80,443',
   });
 
@@ -687,7 +687,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
         criticality: (p.criticality || prof.criticality || 'important') as AssetCriticality,
         environment: (p.environment || prof.environment || 'prod') as AssetEnvironment,
         data_sensitivity: (p.data_sensitivity || prof.data_sensitivity || 'L2') as AssetSensitivity,
-        owner: p.owner || prof.owner || '运维值班',
+        owner: p.owner || prof.owner || '于灏',
         business_owner: p.business_owner || (prof as any).business_owner || '',
         tags: Array.isArray(p.tags_json) && p.tags_json.length ? p.tags_json : prof.tags || [],
         source_type: p.source_type || 'manual',
@@ -3510,7 +3510,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                           criticality: crit,
                           environment: env,
                           data_sensitivity: (resolvedProf.data_sensitivity || 'L2') as AssetSensitivity,
-                          owner: resolvedProf.owner || '运维值班',
+                          owner: resolvedProf.owner || '于灏',
                           business_owner: (resolvedProf as any).business_owner || '',
                           tags: Array.isArray(resolvedProf.tags) ? resolvedProf.tags : Array.isArray(resolvedProf.tags_json) ? resolvedProf.tags_json : [],
                         });
@@ -3993,7 +3993,7 @@ export const AssetCenterView: React.FC<AssetCenterViewProps> = ({
                 setBusy(true);
                 try {
                   await createPlatformHost({ ...hostForm, source_type: 'manual' });
-                  setHostForm({ hostname: '', ip_address: '', public_ip: '', os_name: 'Ubuntu 22.04 LTS', vendor: '自建 / IDC', region: 'cn-east-1', business_unit: '核心业务线', business_system: '默认业务系统', criticality: 'important', environment: 'prod', data_sensitivity: 'L2', owner: '运维值班', ports: '22,80,443' });
+                  setHostForm({ hostname: '', ip_address: '', public_ip: '', os_name: 'Ubuntu 22.04 LTS', vendor: '自建 / IDC', region: 'cn-east-1', business_unit: '核心业务线', business_system: '默认业务系统', criticality: 'important', environment: 'prod', data_sensitivity: 'L2', owner: '于灏', ports: '22,80,443' });
                   setHostFormOpen(false);
                   await loadAll();
                   showToast('已手工补录主机资产并写入台账');

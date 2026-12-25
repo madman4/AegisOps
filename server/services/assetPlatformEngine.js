@@ -106,7 +106,7 @@ async function mirrorAssetBusinessProfile(pool, row) {
       normalizeCriticality(row.criticality),
       normalizeEnvironment(row.environment),
       normalizeSensitivity(row.data_sensitivity),
-      String(row.owner || '运维值班').trim(),
+      String(row.owner || '于灏').trim(),
       String(row.business_owner || '').trim(),
       tags !== null ? JSON.stringify(tags) : null,
     ]
@@ -248,7 +248,7 @@ export async function createPlatformHost(pool, payload) {
       criticality,
       environment,
       dataSensitivity,
-      String(payload.owner || '运维值班').trim(),
+      String(payload.owner || '于灏').trim(),
       JSON.stringify(tags),
       String(payload.source_type || 'manual').trim(),
       String(payload.source_id || '').trim(),
@@ -302,7 +302,7 @@ export async function updatePlatformHost(pool, id, payload) {
       normalizeCriticality(payload.criticality, cur.criticality || 'important'),
       normalizeEnvironment(payload.environment, cur.environment || 'prod'),
       normalizeSensitivity(payload.data_sensitivity, cur.data_sensitivity || 'L2'),
-      String(payload.owner ?? cur.owner ?? '运维值班').trim(),
+      String(payload.owner ?? cur.owner ?? '于灏').trim(),
       String(payload.business_owner ?? cur.business_owner ?? '').trim(),
       JSON.stringify(tags),
       id,
@@ -1532,7 +1532,7 @@ export async function upsertAssetBusinessProfile(pool, payload) {
   const criticality = normalizeCriticality(payload.criticality, 'important');
   const environment = normalizeEnvironment(payload.environment, 'prod');
   const dataSensitivity = normalizeSensitivity(payload.data_sensitivity, 'L2');
-  const owner = String(payload.owner || '运维值班').trim();
+  const owner = String(payload.owner || '于灏').trim();
   const businessOwner = String(payload.business_owner || '').trim();
   const hasTags = payload.tags_json !== undefined || payload.tags !== undefined;
   const tags = hasTags ? normalizeTags(payload.tags_json ?? payload.tags) : null;
@@ -1637,7 +1637,7 @@ export async function batchTagAssets(pool, payload = {}) {
       criticality: normalizeCriticality(payload.criticality || curProf.criticality || t.criticality || 'important'),
       environment: normalizeEnvironment(payload.environment || curProf.environment || t.environment || 'prod'),
       data_sensitivity: normalizeSensitivity(payload.data_sensitivity || curProf.data_sensitivity || t.data_sensitivity || 'L2'),
-      owner: String(payload.owner || curProf.owner || t.owner || '运维值班').trim(),
+      owner: String(payload.owner || curProf.owner || t.owner || '于灏').trim(),
       tags_json: mergedTags,
     });
     if (t.id) {

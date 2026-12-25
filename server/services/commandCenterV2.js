@@ -1,5 +1,6 @@
 import { dashboardMetrics, hasEdr } from './dashboardMetrics.js';
 import { getOrgAssetTree } from './orgAssetTreeEngine.js';
+import { getActiveRoleOwnerMap } from './workflowDispatchEngine.js';
 // =========================================================================
 // AegisOps Security Operations Command Center V2.0 Aggregation Engine
 // Principle: Asset-based, Risk-centered, Capability-supported, Loop-closed.
@@ -184,6 +185,7 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
   const users = usersRes.rows || [];
   const platformHosts = hostsRes.rows || [];
 
+  const ownerMap = await getActiveRoleOwnerMap(pool);
   const assetMap = new Map();
   for (const a of assets) assetMap.set(a.asset_uuid, a);
 
@@ -247,7 +249,10 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
         internet_exposed: Boolean(a?.internet_exposed || r.factor_e >= 75),
         cve_id: r.cve_id || '',
         discovered_at: r.created_at,
-        owner_name: r.owner_name || a?.owner_name || '待指派',
+        owner_name: ownerMap.resolveOwner(
+          r.owner_name || a?.owner_name,
+          dom === 'data' ? 'DATA_SEC' : dom === 'network' ? 'NET_POLICY' : 'L2_RESPONDER'
+        ),
         due_at: r.due_at,
         overdue,
         status: r.status,
@@ -361,7 +366,7 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       priority: al.severity === 'critical' ? 'P0' : al.severity === 'high' ? 'P1' : 'P2',
       title: al.title,
       target: al.asset_name || al.dst_ip || al.src_ip || '-',
-      owner: 'SOC 值守',
+      owner: ownerMap.resolveOwner('', 'L1_TRIAGE'),
       due_at: null,
       overdue: false,
       remaining_hours: null,
@@ -400,7 +405,7 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       priority: 'P0',
       title: `高风险动作审批：${apr.action_name}`,
       target: apr.params_snapshot_json?.hostname || apr.params_snapshot_json?.target_ip || apr.target_id,
-      owner: apr.approver || '安全管理员',
+      owner: ownerMap.resolveOwner(apr.approver, 'L2_RESPONDER'),
       due_at: apr.expires_at,
       overdue: sla.overdue,
       remaining_hours: sla.remainingHours,
@@ -419,7 +424,7 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       priority: isCoreAsset(a) ? 'P1' : 'P2',
       title: `确认资产责任人：${a.display_name}`,
       target: a.primary_ip || a.business_system || a.asset_type,
-      owner: '待认领',
+      owner: ownerMap.resolveOwner('', 'APP_OWNER'),
       due_at: null,
       overdue: false,
       remaining_hours: null,
@@ -437,7 +442,7 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       priority: b.severity === 'high' || b.severity === 'critical' ? 'P1' : 'P2',
       title: `基线整改：${b.title}`,
       target: b.category || '数据安全基线',
-      owner: '数据安全官',
+      owner: ownerMap.resolveOwner('', 'DATA_SEC'),
       due_at: null,
       overdue: false,
       remaining_hours: null,

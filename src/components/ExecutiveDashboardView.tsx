@@ -291,7 +291,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         priority: inc.severity === 'critical' ? 'P0' : inc.severity === 'high' ? 'P1' : 'P2',
         title: `${inc.incident_no} · ${inc.title}`,
         target: inc.cve_id || inc.trigger_source || '应急作战室',
-        owner: inc.commander || '安全值班',
+        owner: inc.commander && inc.commander !== 'admin' ? inc.commander : '张伟',
         due_at: inc.sla_deadline_at || null,
         overdue: remH !== null && remH < 0,
         remaining_hours: remH,
@@ -338,9 +338,9 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         {errors.join('、')}加载失败，相关数据暂不可用或为上次结果，请刷新重试。
       </div>}
       {/* Compact Command Center Header + Subtle External Threat Strip */}
-      <div className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="bg-white rounded-lg border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-bold text-slate-900 text-sm">安全运营指挥中心</span>
+          <span className="font-bold text-slate-900 text-sm">态势大盘</span>
             <div className="flex items-center gap-1">
               {(
                 [

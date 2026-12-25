@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { recordPlatformAudit } from './governanceEngine.js';
 import { createWorkItem } from './orchestrationEngine.js';
+import { getActiveRoleOwnerMap } from './workflowDispatchEngine.js';
 
 let schemaReady = false;
 
@@ -832,6 +833,7 @@ export async function getOrgAssetNodeDetail(pool, { org_name = '', dept_name = '
     (w) => w.source_ref_type !== 'hot_intel' && belongs([w.business_system, w.department, w.title])
   );
   const risksDjbh = [];
+  const ownerMap = await getActiveRoleOwnerMap(pool);
   const netsecRisks = [];
   const datasecRisks = [];
 
@@ -839,6 +841,7 @@ export async function getOrgAssetNodeDetail(pool, { org_name = '', dept_name = '
     const isClosed = CLOSED_STATUSES.has(String(wi.status || '').toLowerCase());
     const isData = wi.domain === 'data_security' || wi.item_type === 'data_security_finding';
     const isDjbh = /等保|合规测评|基线合规/.test(`${wi.title} ${wi.summary}`);
+    const fallbackRole = isData ? 'DATA_SEC' : isDjbh ? 'APP_OWNER' : 'NET_POLICY';
     const rec = {
       id: wi.id,
       item_no: wi.item_no,
@@ -846,7 +849,7 @@ export async function getOrgAssetNodeDetail(pool, { org_name = '', dept_name = '
       severity: wi.severity,
       status: wi.status,
       is_closed: isClosed,
-      owner: wi.owner || '待指派',
+      owner: ownerMap.resolveOwner(wi.owner, fallbackRole),
       source: wi.source_system,
       pillar: isDjbh ? 'djbh' : isData ? 'datasec' : 'netsec',
       subtype: isDjbh ? '等保合规' : isData ? '数据安全风险' : classifyNetSecType(`${wi.title} ${wi.summary}`),
@@ -864,6 +867,7 @@ export async function getOrgAssetNodeDetail(pool, { org_name = '', dept_name = '
     const isClosed = CLOSED_STATUSES.has(String(r.status || '').toLowerCase());
     const isData = r.source_module === 'data_security';
     const isDjbh = /等保|基线|合规/.test(`${r.title} ${r.risk_type}`);
+    const fallbackRole = isData ? 'DATA_SEC' : isDjbh ? 'APP_OWNER' : 'NET_POLICY';
     const rec = {
       id: r.risk_id,
       item_no: r.risk_id,
@@ -871,7 +875,7 @@ export async function getOrgAssetNodeDetail(pool, { org_name = '', dept_name = '
       severity: r.risk_level || 'high',
       status: r.status,
       is_closed: isClosed,
-      owner: r.owner || '待指派',
+      owner: ownerMap.resolveOwner(r.owner, fallbackRole),
       source: r.source_module,
       pillar: isDjbh && !isData ? 'djbh' : isData ? 'datasec' : 'netsec',
       subtype: isDjbh && !isData ? '等保基线' : isData ? '数据风险' : classifyNetSecType(`${r.title} ${r.risk_type}`),
@@ -894,7 +898,7 @@ export async function getOrgAssetNodeDetail(pool, { org_name = '', dept_name = '
       severity: bl.severity || 'high',
       status: bl.status || 'fail',
       is_closed: isClosed,
-      owner: '王芳',
+      owner: ownerMap.resolveOwner('', 'DATA_SEC'),
       source: '合规基线检测',
       pillar: 'djbh',
       subtype: '等保基线',

@@ -45,6 +45,7 @@ import {
   saveOrchStaffMember,
   saveWorkflow,
   toggleOrchSchedule,
+  getActiveRoleOwnerMap,
 } from './services/workflowDispatchEngine.js';
 import {
   collideWorkItemWithAssets,
@@ -4171,7 +4172,8 @@ app.post('/api/soar/sec-ticket/ingest', async (req, res, next) => {
     const requester = String(b.requester || b.initiator || b['发起人'] || '安全部门').trim();
     const verifier = String(b.verifier || b.reviewer || b['复验人'] || '').trim();
     const ccList = String(b.cc_list || b.cc_users || b['抄送人'] || '').trim();
-    const assignees = String(b.assignees || b['处置人'] || requester || '安全值班').trim();
+    const ownerMap = await getActiveRoleOwnerMap(pool);
+    const assignees = String(b.assignees || b['处置人'] || requester || ownerMap.byRole.L2_RESPONDER).trim();
     const issuedAt = String(b.issued_at || b.initiated_at || b['发起时间'] || new Date().toISOString().slice(0, 19).replace('T', ' ')).trim();
     const remediationAdvice = String(b.remediation_advice || b['处置建议'] || '').trim();
     const description = String(b.description || b['工单描述'] || '').trim();
@@ -4214,7 +4216,10 @@ app.post('/api/soar/sec-ticket/ingest', async (req, res, next) => {
       normalizeTicketSeverity(b.severity || 'high')
     );
     const firstCve = normalizedItems.find((i) => i.cve_id)?.cve_id || '';
-    const primaryOwner = assignees.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean)[0] || '安全值班';
+    const primaryOwner = ownerMap.resolveOwner(
+      assignees.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean)[0],
+      'L2_RESPONDER'
+    );
 
     const summaryLines = [
       `【安全部门下发工单】单号：${ticketNo} · 发现方式：${discoveryMethod} · 漏洞类型：${vulnType}`,
