@@ -567,6 +567,19 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       onCloseMobile?.();
       return;
     }
+    const entries = drawerEntriesMap[rail.id] || [];
+    const firstEntry = entries[0];
+    const defaultLeaf =
+      firstEntry?.kind === 'leaf'
+        ? firstEntry.item
+        : firstEntry?.kind === 'group'
+        ? firstEntry.group.children[0]
+        : null;
+    if (defaultLeaf) {
+      defaultLeaf.onClick();
+      if (pinned) setOpenRail(rail.id);
+      return;
+    }
     if (openRail === rail.id && !pinned) {
       setOpenRail(null);
       return;
