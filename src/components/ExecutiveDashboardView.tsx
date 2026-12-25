@@ -115,6 +115,10 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   const totalRiskTrendRef = useRef<HTMLDivElement | null>(null);
   const deptTopRef = useRef<HTMLDivElement | null>(null);
   const sysTopRef = useRef<HTMLDivElement | null>(null);
+  const onNavigateRef = useRef(onNavigate);
+  const onDrillToSystemRef = useRef(onDrillToSystem);
+  onNavigateRef.current = onNavigate;
+  onDrillToSystemRef.current = onDrillToSystem;
 
   const requestId = useRef(0);
   const [errors,setErrors] = useState<string[]>([]);
@@ -226,7 +230,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
           { name: '已处理', type: 'bar', stack: 'd', barMaxWidth: 14, itemStyle: { color: '#10b981', borderRadius: [0, 3, 3, 0] }, data: rows.map((r) => r.resolved_issues) },
         ],
       });
-      chart.on('click', () => onNavigate('assets'));
+      chart.on('click', () => onNavigateRef.current('assets'));
       const onR = () => chart.resize();
       window.addEventListener('resize', onR);
       cleanups.push(() => {
@@ -256,8 +260,8 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       });
       chart.on('click', (params: any) => {
         const sysName = String(params?.name || '');
-        if (sysName && onDrillToSystem) onDrillToSystem(sysName);
-        else onNavigate('assets');
+        if (sysName && onDrillToSystemRef.current) onDrillToSystemRef.current(sysName);
+        else onNavigateRef.current('assets');
       });
       const onR = () => chart.resize();
       window.addEventListener('resize', onR);
@@ -268,7 +272,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
     }
 
     return () => cleanups.forEach((fn) => fn());
-  }, [data, onNavigate, onDrillToSystem]);
+  }, [data?.total_risk_trend, data?.rankings]);
 
   const activeDist = data?.riskPosture.distribution[domainFilter] || {
     critical: 0,
