@@ -462,23 +462,45 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
     incident_response: 0, // enriched on frontend from live SOAR active incidents
   };
 
-  const [orgTreeData, emStatsRes, faultStatsRes, dbCountRes] = await Promise.all([
+  const yoyStart = new Date(start);
+  yoyStart.setFullYear(yoyStart.getFullYear() - 1);
+  const yoyEnd = new Date(now);
+  yoyEnd.setFullYear(yoyEnd.getFullYear() - 1);
+
+  const [orgTreeData, emStatsRes, faultStatsRes, dbCountRes, sysHistRes] = await Promise.all([
     getOrgAssetTree(pool).catch(() => null),
     pool.query(`
       SELECT
         COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified'))::int AS open_cnt
+        COUNT(*) FILTER (WHERE status NOT IN ('closed','accepted_risk','escalated','false_positive','merged','verified'))::int AS open_cnt,
+        COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2)::int AS cur_cnt,
+        COUNT(*) FILTER (WHERE created_at >= $3 AND created_at < $1)::int AS prev_cnt,
+        COUNT(*) FILTER (WHERE created_at >= $4 AND created_at <= $5)::int AS yoy_cnt
       FROM soc_work_items
       WHERE source_ref_type = 'hot_intel' OR domain = 'security_incident'
-    `).catch(() => ({ rows: [{ total: 0, open_cnt: 0 }] })),
+    `, [start, now, previous, yoyStart, yoyEnd]).catch(() => ({ rows: [{ total: 0, open_cnt: 0, cur_cnt: 0, prev_cnt: 0, yoy_cnt: 0 }] })),
     pool.query(`
       SELECT
         COUNT(*) FILTER (WHERE occurred_at >= $1 AND occurred_at <= $2 AND (severity IN ('critical','high') OR title ~* '故障|中断|宕机|逃逸|勒索|入侵'))::int AS cur_cnt,
         COUNT(*) FILTER (WHERE occurred_at >= $3 AND occurred_at < $1 AND (severity IN ('critical','high') OR title ~* '故障|中断|宕机|逃逸|勒索|入侵'))::int AS prev_cnt,
-        COUNT(*) FILTER (WHERE occurred_at >= ($1 - INTERVAL '1 year') AND occurred_at <= ($2 - INTERVAL '1 year') AND (severity IN ('critical','high') OR title ~* '故障|中断|宕机|逃逸|勒索|入侵'))::int AS yoy_cnt
+        COUNT(*) FILTER (WHERE occurred_at >= $4 AND occurred_at <= $5 AND (severity IN ('critical','high') OR title ~* '故障|中断|宕机|逃逸|勒索|入侵'))::int AS yoy_cnt
       FROM security_events
-    `, [start, now, previous]).catch(() => ({ rows: [{ cur_cnt: 0, prev_cnt: 0, yoy_cnt: 0 }] })),
-    pool.query(`SELECT COUNT(*)::int AS c FROM asset_platform_databases`).catch(() => ({ rows: [{ c: 0 }] })),
+    `, [start, now, previous, yoyStart, yoyEnd]).catch(() => ({ rows: [{ cur_cnt: 0, prev_cnt: 0, yoy_cnt: 0 }] })),
+    pool.query(`
+      SELECT
+        COUNT(*)::int AS c,
+        COUNT(*) FILTER (WHERE created_at < $1)::int AS prev_c,
+        COUNT(*) FILTER (WHERE created_at <= $2)::int AS yoy_c
+      FROM asset_platform_databases
+    `, [start, yoyEnd]).catch(() => ({ rows: [{ c: 0, prev_c: 0, yoy_c: 0 }] })),
+    pool.query(`
+      SELECT
+        COUNT(*) FILTER (WHERE created_at < $1)::int AS prev_sys,
+        COUNT(*) FILTER (WHERE created_at <= $2)::int AS yoy_sys,
+        COUNT(*) FILTER (WHERE djbh_status = 'passed' AND created_at < $1)::int AS prev_passed,
+        COUNT(*) FILTER (WHERE djbh_status = 'passed' AND created_at <= $2)::int AS yoy_passed
+      FROM org_business_systems
+    `, [start, yoyEnd]).catch(() => ({ rows: [{ prev_sys: 0, yoy_sys: 0, prev_passed: 0, yoy_passed: 0 }] })),
   ]);
 
   const totalSystems = orgTreeData?.compliance_summary?.total_systems || 0;
@@ -496,20 +518,72 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
   const datasecTotal = orgTreeData?.tech_summary?.datasec?.total || 0;
   const datasecHigh = allOrgIssues.filter((i) => i.pillar === 'datasec' && !i.is_closed && i.is_high).length;
 
-  const emOpen = emStatsRes.rows[0]?.open_cnt || 0;
-  const emTotal = emStatsRes.rows[0]?.total || 0;
+  const emRow = emStatsRes.rows[0] || { total: 0, open_cnt: 0, cur_cnt: 0, prev_cnt: 0, yoy_cnt: 0 };
+  const emOpen = emRow.open_cnt || 0;
+  const emTotal = emRow.total || 0;
 
   const edrInstalled = platformHosts.filter((h) => hasEdr(h)).length;
   const edrUninstalled = Math.max(0, totalHostsCount - edrInstalled);
-  const edrRateDisplay = totalHostsCount > 0 ? `${((edrInstalled / totalHostsCount) * 100).toFixed(1)}%` : '—';
+  const edrCurRate = totalHostsCount > 0 ? (edrInstalled / totalHostsCount) * 100 : null;
+  const edrRateDisplay = edrCurRate !== null ? `${edrCurRate.toFixed(1)}%` : '—';
+
+  const prevHosts = platformHosts.filter((h) => new Date(h.created_at) < start);
+  const yoyHosts = platformHosts.filter((h) => new Date(h.created_at) <= yoyEnd);
+  const edrPrevRate = prevHosts.length > 0 ? (prevHosts.filter((h) => hasEdr(h)).length / prevHosts.length) * 100 : null;
+  const edrYoyRate = yoyHosts.length > 0 ? (yoyHosts.filter((h) => hasEdr(h)).length / yoyHosts.length) * 100 : null;
 
   const fRow = faultStatsRes.rows[0] || { cur_cnt: 0, prev_cnt: 0, yoy_cnt: 0 };
-  const fmtPct = (cur, base) => {
-    if (!base) return cur === 0 ? '0%' : `+${cur}`;
-    const p = Math.round(((cur - base) / base) * 100);
-    return `${p >= 0 ? '+' : ''}${p}%`;
+  const sysHist = sysHistRes.rows[0] || { prev_sys: 0, yoy_sys: 0, prev_passed: 0, yoy_passed: 0 };
+  const dbRow = dbCountRes.rows[0] || { c: 0, prev_c: 0, yoy_c: 0 };
+
+  const buildDelta = (cur, base, isRate = false) => {
+    if (isRate) {
+      if (cur === null || base === null) return { text: '0%', dir: 'flat' };
+      const diff = Number((cur - base).toFixed(1));
+      if (diff === 0) return { text: '0%', dir: 'flat' };
+      return { text: `${diff > 0 ? '+' : ''}${diff}%`, dir: diff > 0 ? 'up' : 'down' };
+    }
+    const diff = cur - base;
+    if (diff === 0) return { text: '0', dir: 'flat' };
+    if (base > 0) {
+      const pct = Math.round((diff / base) * 100);
+      return { text: `${diff > 0 ? '+' : ''}${diff} (${pct >= 0 ? '+' : ''}${pct}%)`, dir: diff > 0 ? 'up' : 'down' };
+    }
+    return { text: `${diff > 0 ? '+' : ''}${diff}`, dir: diff > 0 ? 'up' : 'down' };
   };
-  const faultBadge = `同比 ${fmtPct(fRow.cur_cnt, fRow.yoy_cnt)} · 环比 ${fmtPct(fRow.cur_cnt, fRow.prev_cnt)}`;
+
+  const countOpenAt = (pillar, tsMs) =>
+    allOrgIssues.filter((i) => {
+      if (i.pillar !== pillar) return false;
+      const cMs = i.created_at ? new Date(i.created_at).getTime() : 0;
+      const uMs = i.updated_at ? new Date(i.updated_at).getTime() : cMs;
+      return cMs <= tsMs && !(i.is_closed && uMs <= tsMs);
+    }).length;
+
+  const assetsCur = totalSystems + totalHostsCount + totalDbsCount;
+  const assetsPrev = (sysHist.prev_sys || 0) + prevHosts.length + (dbRow.prev_c || 0);
+  const assetsYoy = (sysHist.yoy_sys || 0) + yoyHosts.length + (dbRow.yoy_c || 0);
+
+  const assetsMom = buildDelta(assetsCur, assetsPrev);
+  const assetsYoyD = buildDelta(assetsCur, assetsYoy);
+
+  const compMom = buildDelta(djbhPassed, sysHist.prev_passed || 0);
+  const compYoyD = buildDelta(djbhPassed, sysHist.yoy_passed || 0);
+
+  const netsecMom = buildDelta(netsecOpen, countOpenAt('netsec', start.getTime()));
+  const netsecYoyD = buildDelta(netsecOpen, countOpenAt('netsec', yoyEnd.getTime()));
+
+  const datasecMom = buildDelta(datasecOpen, countOpenAt('datasec', start.getTime()));
+  const datasecYoyD = buildDelta(datasecOpen, countOpenAt('datasec', yoyEnd.getTime()));
+
+  const emMom = buildDelta(emRow.cur_cnt || 0, emRow.prev_cnt || 0);
+  const emYoyD = buildDelta(emRow.cur_cnt || 0, emRow.yoy_cnt || 0);
+
+  const edrMom = buildDelta(edrCurRate, edrPrevRate, true);
+  const edrYoyD = buildDelta(edrCurRate, edrYoyRate, true);
+
+  const faultMom = buildDelta(fRow.cur_cnt || 0, fRow.prev_cnt || 0);
+  const faultYoyD = buildDelta(fRow.cur_cnt || 0, fRow.yoy_cnt || 0);
 
   const summaryKpis = [
     {
@@ -518,6 +592,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       display: `系统 ${totalSystems} / 主机 ${totalHostsCount} / 库 ${totalDbsCount}`,
       badge: '—',
       badgeAlert: false,
+      yoy_text: assetsYoyD.text,
+      yoy_dir: assetsYoyD.dir,
+      mom_text: assetsMom.text,
+      mom_dir: assetsMom.dir,
+      good_when_up: true,
       formula: '盘清家底（多对多映射自动去重）',
       navTab: 'assets',
     },
@@ -527,6 +606,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       display: `${djbhPassed} / ${totalSystems}`,
       badge: `整改中 ${djbhPending}`,
       badgeAlert: djbhPending > 0,
+      yoy_text: compYoyD.text,
+      yoy_dir: compYoyD.dir,
+      mom_text: compMom.text,
+      mom_dir: compMom.dir,
+      good_when_up: true,
       formula: '已过等保系统数 / 应过等保总数',
       navTab: 'assets',
     },
@@ -536,6 +620,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       display: `${netsecOpen} / ${netsecTotal}`,
       badge: `超期 ${netsecOverdue}`,
       badgeAlert: netsecOverdue > 0,
+      yoy_text: netsecYoyD.text,
+      yoy_dir: netsecYoyD.dir,
+      mom_text: netsecMom.text,
+      mom_dir: netsecMom.dir,
+      good_when_up: false,
       formula: '当前未闭环 / 周期总数（漏洞·基线·弱口令·高危端口）',
       navTab: 'edr',
     },
@@ -545,6 +634,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       display: `${datasecOpen} / ${datasecTotal}`,
       badge: `高危 ${datasecHigh}`,
       badgeAlert: datasecHigh > 0,
+      yoy_text: datasecYoyD.text,
+      yoy_dir: datasecYoyD.dir,
+      mom_text: datasecMom.text,
+      mom_dir: datasecMom.dir,
+      good_when_up: false,
       formula: '当前未闭环 / 周期总数（数据风险·审计事件）',
       navTab: 'data_security',
     },
@@ -554,6 +648,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       display: `${emOpen} / ${emTotal}`,
       badge: emOpen > 0 ? '处置中' : '已清零',
       badgeAlert: emOpen > 0,
+      yoy_text: emYoyD.text,
+      yoy_dir: emYoyD.dir,
+      mom_text: emMom.text,
+      mom_dir: emMom.dir,
+      good_when_up: false,
       formula: '未闭环 / 周期总应急事件数',
       navTab: 'soar',
     },
@@ -563,6 +662,11 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       display: edrRateDisplay,
       badge: `未装 ${edrUninstalled} 台`,
       badgeAlert: edrUninstalled > 0,
+      yoy_text: edrYoyD.text,
+      yoy_dir: edrYoyD.dir,
+      mom_text: edrMom.text,
+      mom_dir: edrMom.dir,
+      good_when_up: true,
       formula: '已安装 EDR 主机 / 纳管主机总数，点击直达未安装主机清单',
       navTab: 'assets',
     },
@@ -570,8 +674,13 @@ export async function getCommandCenterV2Data(pool, { granularity = 'day' } = {})
       key: 'fault_events',
       label: '故障事件',
       display: `${fRow.cur_cnt} 起`,
-      badge: faultBadge,
+      badge: fRow.cur_cnt > 0 ? '需关注' : '平稳',
       badgeAlert: fRow.cur_cnt > 0,
+      yoy_text: faultYoyD.text,
+      yoy_dir: faultYoyD.dir,
+      mom_text: faultMom.text,
+      mom_dir: faultMom.dir,
+      good_when_up: false,
       formula: '周期故障/安全中断事件数及同环比',
       navTab: 'security_events',
     },

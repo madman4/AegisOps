@@ -4398,6 +4398,11 @@ export interface CommandCenterV2Response {
     display: string;
     badge: string;
     badgeAlert: boolean;
+    yoy_text?: string;
+    yoy_dir?: 'up' | 'down' | 'flat';
+    mom_text?: string;
+    mom_dir?: 'up' | 'down' | 'flat';
+    good_when_up?: boolean;
     formula: string;
     navTab: string;
   }>;

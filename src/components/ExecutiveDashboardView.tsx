@@ -432,18 +432,35 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
                 </div>
               </button>
 
-              <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1 text-[10px]">
-                <span
-                  className={`px-1.5 py-0.5 rounded font-semibold truncate ${
-                    card.badge === '—'
-                      ? 'text-slate-400 bg-transparent px-0'
-                      : card.badgeAlert
-                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {card.badge}
-                </span>
+              <div className="mt-2 pt-1.5 border-t border-slate-100 space-y-1 text-[10px]">
+                <div className="flex items-center justify-between gap-1">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-semibold truncate ${
+                      card.badge === '—'
+                        ? 'text-slate-400 bg-transparent px-0'
+                        : card.badgeAlert
+                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {card.badge}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-1 font-mono text-[10px] text-slate-500">
+                  {(['yoy', 'mom'] as const).map((kind) => {
+                    const text = kind === 'yoy' ? card.yoy_text ?? '0' : card.mom_text ?? '0';
+                    const dir = kind === 'yoy' ? card.yoy_dir ?? 'flat' : card.mom_dir ?? 'flat';
+                    const good = card.good_when_up ? dir === 'up' : dir === 'down';
+                    const bad = card.good_when_up ? dir === 'down' : dir === 'up';
+                    const cls = dir === 'flat' ? 'text-slate-400' : good ? 'text-emerald-600 font-semibold' : bad ? 'text-rose-600 font-semibold' : 'text-slate-500';
+                    return (
+                      <span key={kind} className="truncate">
+                        {kind === 'yoy' ? '同比' : '环比'}{' '}
+                        <span className={cls}>{text}</span>
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
 
               {showTip && (
