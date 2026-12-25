@@ -3,29 +3,20 @@ import * as echarts from 'echarts';
 import {
   Activity,
   AlertTriangle,
-  ArrowRight,
   CheckCircle2,
   Clock,
-  Database,
-  Flame,
   Info,
-  KeyRound,
   RefreshCw,
   Search,
-  Shield,
   ShieldAlert,
   ShieldCheck,
-  Siren,
 } from 'lucide-react';
 import {
   fetchCommandCenterV2,
-  fetchHotIntelRankings,
   fetchSoarIncidents,
-  type CommandCenterKpiItem,
   type CommandCenterPriorityRisk,
   type CommandCenterV2Response,
   type CommandCenterWorkbenchTask,
-  type HotIntelResponse,
   type SoarIncidentSummary,
 } from '../api';
 import type { DataSecuritySection } from './DataSecurityView';
@@ -92,26 +83,21 @@ function formatSlaCountdown(hours: number | null, overdue: boolean): string {
 export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   onNavigate,
   onOpenDataSecurity,
-  onOpenCveDetail,
   onDrillToSystem,
   onOpenSoarIncident,
 }) => {
   const [granularity, setGranularity] = useState<'day' | 'week' | 'month' | 'quarter'>('day');
-  const [domainFilter, setDomainFilter] = useState<'all' | 'network' | 'data' | 'identity'>('all');
   const [riskQuickFilter, setRiskQuickFilter] = useState<'all' | 'crit_high' | 'overdue' | 'core'>('all');
   const [riskSearch, setRiskSearch] = useState('');
-  const [workbenchTab, setWorkbenchTab] = useState<string>('all');
+  const [workbenchTab, setWorkbenchTab] = useState<string>('priority_risks');
 
   const [data, setData] = useState<CommandCenterV2Response | null>(null);
   const [soarIncidents, setSoarIncidents] = useState<SoarIncidentSummary[]>([]);
-  const [hotIntel, setHotIntel] = useState<HotIntelResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [openTooltipKey, setOpenTooltipKey] = useState<string | null>(null);
   const [activeRiskId, setActiveRiskId] = useState<string | null>(null);
 
   const riskCenterRef = useRef<HTMLDivElement | null>(null);
-  const distChartRef = useRef<HTMLDivElement | null>(null);
-  const trendChartRef = useRef<HTMLDivElement | null>(null);
   const totalRiskTrendRef = useRef<HTMLDivElement | null>(null);
   const deptTopRef = useRef<HTMLDivElement | null>(null);
   const sysTopRef = useRef<HTMLDivElement | null>(null);
@@ -127,7 +113,6 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
     setErrors([]);
     setData(prev => prev?.granularity === g ? prev : null);
     setOpenTooltipKey(null);
-    setHotIntel(null);
     setLoading(true);
     const failed = (module: string) => {
       if (id === requestId.current) setErrors(prev => [...prev,module]);
@@ -139,10 +124,6 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       const result = await fetchCommandCenterV2(g);
       if (id !== requestId.current) return;
       setData(result);
-      const days = Math.ceil((Date.parse(result.generatedAt) - Date.parse(result.periodStart) + 1) / 86400000);
-      void fetchHotIntelRankings({days}).then(res => {
-        if (id === requestId.current) setHotIntel(res);
-      }).catch(() => failed('热点情报'));
     } catch { failed('驾驶舱'); }
     finally { if (id === requestId.current) setLoading(false); }
   }, []);
@@ -274,166 +255,11 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
     return () => cleanups.forEach((fn) => fn());
   }, [data?.total_risk_trend, data?.rankings]);
 
-  const activeDist = data?.riskPosture.distribution[domainFilter] || {
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-    total: 0,
-  };
-
-  useEffect(() => {
-    const el = distChartRef.current;
-    if (!el || !data) return;
-    const chart = echarts.init(el);
-    chart.setOption({
-      tooltip: {
-        trigger: 'item',
-        formatter: '{b}: <b>{c}</b> 项 ({d}%)',
-        backgroundColor: '#ffffff',
-        borderColor: '#e2e8f0',
-        textStyle: { color: '#0f172a', fontSize: 12 },
-      },
-      series: [
-        {
-          name: '风险等级分布',
-          type: 'pie',
-          radius: ['56%', '80%'],
-          center: ['50%', '50%'],
-          avoidLabelOverlap: true,
-          itemStyle: { borderColor: '#ffffff', borderWidth: 2 },
-          label: { show: false },
-          data: [
-            { value: activeDist.critical, name: '严重', itemStyle: { color: '#dc2626' } },
-            { value: activeDist.high, name: '高危', itemStyle: { color: '#ea580c' } },
-            { value: activeDist.medium, name: '中危', itemStyle: { color: '#d97706' } },
-            { value: activeDist.low, name: '低危', itemStyle: { color: '#64748b' } },
-          ],
-        },
-      ],
-      graphic: [
-        {
-          type: 'text',
-          left: 'center',
-          top: '41%',
-          style: {
-            text: String(activeDist.total),
-            fill: '#0f172a',
-            fontSize: 22,
-            fontWeight: 700,
-            fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-          },
-        },
-        {
-          type: 'text',
-          left: 'center',
-          top: '57%',
-          style: {
-            text: '未关闭风险',
-            fill: '#64748b',
-            fontSize: 11,
-          },
-        },
-      ],
-    });
-    const onResize = () => chart.resize();
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      chart.dispose();
-    };
-  }, [data, activeDist.critical, activeDist.high, activeDist.medium, activeDist.low, activeDist.total]);
-
-  // ECharts B: Risk Trend (Strictly separating period New/Closed vs cumulative Open Stock)
-  useEffect(() => {
-    const el = trendChartRef.current;
-    if (!el || !data) return;
-    const pts = data.riskPosture.trend || [];
-    const chart = echarts.init(el);
-    chart.setOption({
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: '#ffffff',
-        borderColor: '#e2e8f0',
-        textStyle: { color: '#0f172a', fontSize: 11 },
-      },
-      legend: {
-        top: 0,
-        right: 8,
-        itemWidth: 10,
-        itemHeight: 8,
-        textStyle: { fontSize: 11, color: '#475569' },
-        data: ['周期新增风险', '周期已关闭风险', '未关闭风险存量'],
-      },
-      grid: { top: 32, left: 36, right: 38, bottom: 24 },
-      xAxis: {
-        type: 'category',
-        data: pts.map((p) => p.label),
-        axisLine: { lineStyle: { color: '#e2e8f0' } },
-        axisLabel: { color: '#64748b', fontSize: 10 },
-      },
-      yAxis: [
-        {
-          type: 'value',
-          name: '周期增减',
-          nameTextStyle: { color: '#94a3b8', fontSize: 10 },
-          minInterval: 1,
-          splitLine: { lineStyle: { color: '#f1f5f9' } },
-          axisLabel: { color: '#64748b', fontSize: 10 },
-        },
-        {
-          type: 'value',
-          name: '未闭环存量',
-          nameTextStyle: { color: '#94a3b8', fontSize: 10 },
-          minInterval: 1,
-          splitLine: { show: false },
-          axisLabel: { color: '#1d4ed8', fontSize: 10 },
-        },
-      ],
-      series: [
-        {
-          name: '周期新增风险',
-          type: 'bar',
-          yAxisIndex: 0,
-          barMaxWidth: 12,
-          itemStyle: { color: '#f97316', borderRadius: [2, 2, 0, 0] },
-          data: pts.map((p) => p.newCount),
-        },
-        {
-          name: '周期已关闭风险',
-          type: 'bar',
-          yAxisIndex: 0,
-          barMaxWidth: 12,
-          itemStyle: { color: '#16a34a', borderRadius: [2, 2, 0, 0] },
-          data: pts.map((p) => p.closedCount),
-        },
-        {
-          name: '未关闭风险存量',
-          type: 'line',
-          yAxisIndex: 1,
-          smooth: 0.25,
-          symbolSize: 5,
-          lineStyle: { color: '#1d4ed8', width: 2 },
-          itemStyle: { color: '#1d4ed8' },
-          areaStyle: { color: 'rgba(29, 78, 216, 0.06)' },
-          data: pts.map((p) => p.openStock),
-        },
-      ],
-    });
-    const onResize = () => chart.resize();
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      chart.dispose();
-    };
-  }, [data]);
-
-  // Layer 3 filtered priority risks
+  // Layer 4 filtered priority risks
   const filteredRisks = useMemo(() => {
     const list = data?.priorityRisks || [];
     const q = riskSearch.trim().toLowerCase();
     return list.filter((r) => {
-      if (domainFilter !== 'all' && r.domain !== domainFilter) return false;
       if (riskQuickFilter === 'crit_high' && r.risk_level !== 'critical' && r.risk_level !== 'high') return false;
       if (riskQuickFilter === 'overdue' && !r.overdue) return false;
       if (riskQuickFilter === 'core' && !r.is_core_asset) return false;
@@ -443,16 +269,18 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       }
       return true;
     });
-  }, [data?.priorityRisks, domainFilter, riskQuickFilter, riskSearch]);
+  }, [data?.priorityRisks, riskQuickFilter, riskSearch]);
 
-  // Layer 5 merged workbench tasks (Backend tasks + Live Active SOAR Incidents)
+  // Layer 4 unified non-duplicate workbench tasks (excluding risk_fix/overdue_task already shown in priority_risks)
   const periodIncidents = useMemo(() => data ? soarIncidents.filter(incident =>
     incident.created_at && Date.parse(incident.created_at) >= Date.parse(data.periodStart)
     && Date.parse(incident.created_at) <= Date.parse(data.generatedAt)
   ) : [], [soarIncidents, data]);
 
   const workbenchTasks = useMemo(() => {
-    const base = data?.workbench.tasks || [];
+    const base = (data?.workbench.tasks || []).filter(
+      (t) => t.category !== 'risk_fix' && t.category !== 'overdue_task'
+    );
     const soarTasks: CommandCenterWorkbenchTask[] = periodIncidents.map((inc) => {
       const due = inc.sla_deadline_at ? new Date(inc.sla_deadline_at) : null;
       const remH = due ? Math.round(((due.getTime() - Date.now()) / 3600_000) * 10) / 10 : null;
@@ -473,43 +301,20 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       };
     });
     const merged = [...soarTasks, ...base];
-    if (workbenchTab === 'all') return merged;
+    if (workbenchTab === 'priority_risks') return [];
     return merged.filter((t) => t.category === workbenchTab);
   }, [data?.workbench.tasks, periodIncidents, workbenchTab]);
 
   const workbenchCounts = useMemo(() => {
     const c = data?.workbench.counts || {};
-    const incCnt = periodIncidents.length;
     return {
-      all: (c.all || 0) + incCnt,
-      alert_triage: c.alert_triage || 0,
-      risk_fix: c.risk_fix || 0,
-      overdue_task: c.overdue_task || 0,
+      priority_risks: data?.priorityRisks?.length || 0,
+      incident_response: periodIncidents.length,
       approval_pending: c.approval_pending || 0,
-      asset_owner: c.asset_owner || 0,
+      alert_triage: c.alert_triage || 0,
       data_security: c.data_security || 0,
-      incident_response: incCnt,
     };
-  }, [data?.workbench.counts, periodIncidents.length]);
-
-  const handleKpiClick = (kpi: CommandCenterKpiItem) => {
-    if (kpi.drillAction === 'filter_crit_high') {
-      setRiskQuickFilter('crit_high');
-      riskCenterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (kpi.drillAction === 'filter_core_assets') {
-      setRiskQuickFilter('core');
-      riskCenterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (kpi.drillAction === 'filter_overdue') {
-      setRiskQuickFilter('overdue');
-      riskCenterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (kpi.drillAction === 'nav_assets') {
-      onNavigate('assets');
-    } else if (kpi.drillAction === 'nav_edr') {
-      onNavigate('edr');
-    } else if (kpi.drillAction === 'nav_security_events') {
-      onNavigate('security_events');
-    }
-  };
+  }, [data?.priorityRisks?.length, data?.workbench.counts, periodIncidents.length]);
 
   const handleTaskAction = (task: CommandCenterWorkbenchTask) => {
     if (task.risk_id) {
@@ -526,8 +331,6 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
     }
     onNavigate((task.nav_tab as NavTab) || 'dashboard');
   };
-
-  const topHotVuln = hotIntel?.rankings?.[0];
 
   return (
     <div className="space-y-4 text-xs">
@@ -561,19 +364,8 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
               ))}
             </div>
           {data && <span className="text-slate-500 text-[11px]">
-            {new Date(data.periodStart).toLocaleDateString('zh-CN')} – {new Date(data.generatedAt).toLocaleDateString('zh-CN')} · 对比前一等长时段
+            {new Date(data.periodStart).toLocaleDateString('zh-CN')} – {new Date(data.generatedAt).toLocaleDateString('zh-CN')}
           </span>}
-          {topHotVuln && (
-            <button
-              type="button"
-              onClick={() => onOpenCveDetail(topHotVuln.cve_id)}
-              className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 text-[11px] font-medium cursor-pointer"
-            >
-              <Flame className="w-3 h-3" />
-              <span>外部高热：{topHotVuln.cve_id}</span>
-              <span className="text-rose-500 max-w-[220px] truncate">{topHotVuln.title}</span>
-            </button>
-          )}
         </div>
         <div className="flex items-center gap-2">
           {data?.generatedAt && (
@@ -855,334 +647,242 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         </section>
       )}
 
-      {/* ==================== 第二层：全局风险态势 (分布 + 趋势) ==================== */}
-      <section aria-label="全局风险态势" className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* A. 风险等级分布 */}
-        <div className="xl:col-span-4 bg-white rounded-lg border border-slate-200 p-4 flex flex-col justify-between">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <h2 className="text-sm font-bold text-slate-900">统一风险库 · 期内新增未关闭风险</h2>
-            <div className="flex items-center gap-1">
+      {/* ==================== 第四层：优先处置与待办清单（二合一精简版） ==================== */}
+      <section ref={riskCenterRef} aria-label="优先处置与待办清单" className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 text-rose-600" />
+              优先处置与待办清单
+            </h2>
+            <div className="flex flex-wrap items-center gap-1">
               {(
                 [
-                  ['all', '全部'],
-                  ['network', '网安'],
-                  ['data', '数安'],
-                  ['identity', '身份'],
+                  ['priority_risks', `高危/超期风险 (${workbenchCounts.priority_risks})`],
+                  ['incident_response', `应急事件 (${workbenchCounts.incident_response})`],
+                  ['approval_pending', `待审批 (${workbenchCounts.approval_pending})`],
+                  ['alert_triage', `待研判告警 (${workbenchCounts.alert_triage})`],
+                  ['data_security', `数据安全 (${workbenchCounts.data_security})`],
                 ] as const
               ).map(([k, label]) => (
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setDomainFilter(k)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
-                    domainFilter === k ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-12 items-center gap-2 py-2 flex-1">
-            <div className="col-span-6 h-48" ref={distChartRef} />
-            <div className="col-span-6 space-y-2">
-              {(
-                [
-                  ['critical', '严重风险', activeDist.critical, 'bg-rose-600'],
-                  ['high', '高危风险', activeDist.high, 'bg-orange-500'],
-                  ['medium', '中危风险', activeDist.medium, 'bg-amber-500'],
-                  ['low', '低危风险', activeDist.low, 'bg-slate-400'],
-                ] as const
-              ).map(([lvl, label, count, dot]) => {
-                const pct = activeDist.total > 0 ? Math.round((count / activeDist.total) * 100) : 0;
-                return (
-                  <button
-                    key={lvl}
-                    type="button"
-                    onClick={() => {
-                      setRiskQuickFilter(lvl === 'critical' || lvl === 'high' ? 'crit_high' : 'all');
-                      riskCenterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-50 hover:bg-slate-100 cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium">
-                      <span className={`w-2 h-2 rounded-full ${dot}`} />
-                      {label}
-                    </span>
-                    <span className="font-mono font-bold text-slate-900">
-                      {count} <span className="text-[10px] font-normal text-slate-400">({pct}%)</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* B. 风险变化趋势 */}
-        <div className="xl:col-span-8 bg-white rounded-lg border border-slate-200 p-4 flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <h2 className="text-sm font-bold text-slate-900">风险变化趋势</h2>
-            <span className="text-slate-500">统一风险库 · 存量含期前未关闭风险</span>
-          </div>
-          <div className="w-full h-56 mt-2" ref={trendChartRef} />
-        </div>
-      </section>
-
-      {/* ==================== 第三层：风险优先处置中心 (Core Workspace) ==================== */}
-      <section ref={riskCenterRef} aria-label="风险优先处置中心" className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-              <ShieldAlert className="w-4 h-4 text-rose-600" />
-              风险优先处置中心
-            </h2>
-            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[11px] font-semibold">
-              {filteredRisks.length} 项
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  ['all', '全部'],
-                  ['crit_high', '严重/高危'],
-                  ['overdue', '已超期'],
-                  ['core', '影响核心资产'],
-                ] as const
-              ).map(([f, label]) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setRiskQuickFilter(f)}
+                  onClick={() => setWorkbenchTab(k)}
                   className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                    riskQuickFilter === f ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    workbenchTab === k ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
+          </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                value={riskSearch}
-                onChange={(e) => setRiskSearch(e.target.value)}
-                placeholder="搜索风险/资产/CVE/责任人..."
-                className="pl-7 pr-2.5 py-1 rounded border border-slate-200 text-[11px] w-48 focus:outline-none focus:border-indigo-500"
-              />
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {workbenchTab === 'priority_risks' && (
+              <>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      ['all', '全部'],
+                      ['crit_high', '严重/高危'],
+                      ['overdue', '已超期'],
+                      ['core', '核心资产'],
+                    ] as const
+                  ).map(([f, label]) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setRiskQuickFilter(f)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                        riskQuickFilter === f ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={riskSearch}
+                    onChange={(e) => setRiskSearch(e.target.value)}
+                    placeholder="搜索风险/资产/责任人..."
+                    className="pl-7 pr-2.5 py-1 rounded border border-slate-200 text-[11px] w-44 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('soar')}
+              className="text-[11px] text-blue-700 hover:underline font-semibold cursor-pointer whitespace-nowrap"
+            >
+              进入运营中心 →
+            </button>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 text-[11px]">
-              <tr>
-                <th className="py-2.5 px-4">风险名称</th>
-                <th className="py-2.5 px-3">等级 / 评分</th>
-                <th className="py-2.5 px-3">安全域</th>
-                <th className="py-2.5 px-3">影响资产与重要性</th>
-                <th className="py-2.5 px-3">发现时间</th>
-                <th className="py-2.5 px-3">整改责任人</th>
-                <th className="py-2.5 px-3">整改截止</th>
-                <th className="py-2.5 px-3">处置状态</th>
-                <th className="py-2.5 px-4 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredRisks.slice(0, 15).map((r: CommandCenterPriorityRisk) => {
-                const lvl = LEVEL_META[r.risk_level] || LEVEL_META.medium;
-                return (
-                  <tr
-                    key={r.risk_id}
-                    onClick={() => setActiveRiskId(r.risk_id)}
-                    className="hover:bg-slate-50/80 cursor-pointer"
-                  >
-                    <td className="py-2.5 px-4 max-w-xs">
-                      <div className="font-semibold text-slate-900 truncate" title={r.title}>
-                        {r.title}
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
-                        <span>{r.risk_id}</span>
-                        {r.cve_id && <span className="text-indigo-600 font-semibold">{r.cve_id}</span>}
-                        {r.internet_exposed && (
-                          <span className="px-1 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200">
-                            外部暴露
+          {workbenchTab === 'priority_risks' ? (
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 text-[11px]">
+                <tr>
+                  <th className="py-2 px-4">风险名称</th>
+                  <th className="py-2 px-3">等级 / 评分</th>
+                  <th className="py-2 px-3">安全域</th>
+                  <th className="py-2 px-3">影响资产</th>
+                  <th className="py-2 px-3">责任人</th>
+                  <th className="py-2 px-3">整改截止</th>
+                  <th className="py-2 px-3">状态</th>
+                  <th className="py-2 px-4 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredRisks.slice(0, 10).map((r: CommandCenterPriorityRisk) => {
+                  const lvl = LEVEL_META[r.risk_level] || LEVEL_META.medium;
+                  return (
+                    <tr
+                      key={r.risk_id}
+                      onClick={() => setActiveRiskId(r.risk_id)}
+                      className="hover:bg-slate-50/80 cursor-pointer"
+                    >
+                      <td className="py-2 px-4 max-w-xs">
+                        <div className="font-semibold text-slate-900 truncate" title={r.title}>
+                          {r.title}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
+                          <span>{r.risk_id}</span>
+                          {r.cve_id && <span className="text-blue-600 font-semibold">{r.cve_id}</span>}
+                          {r.internet_exposed && (
+                            <span className="px-1 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                              外部暴露
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${lvl.cls}`}>
+                            {lvl.label}
+                          </span>
+                          <span className="font-mono font-bold text-slate-900">{r.score}</span>
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 whitespace-nowrap text-slate-700">{r.domain_label}</td>
+                      <td className="py-2 px-3">
+                        <div className="font-mono text-slate-800 truncate max-w-[150px]" title={r.asset_name}>
+                          {r.asset_name}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {r.affected_asset_count} 台 · {r.asset_criticality_label}
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{r.owner_name}</td>
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <div className={`font-mono ${r.overdue ? 'text-rose-600 font-bold' : 'text-slate-600'}`}>
+                          {formatDateShort(r.due_at)}
+                        </div>
+                        {r.overdue && (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
+                            已超期
                           </span>
                         )}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${lvl.cls}`}>
-                          {lvl.label}
+                      </td>
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                          {RISK_STATUS_LABEL[r.status] || r.status}
                         </span>
-                        <span className="font-mono font-bold text-slate-900">{r.score}</span>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap text-slate-700">{r.domain_label}</td>
-                    <td className="py-2.5 px-3">
-                      <div className="font-mono text-slate-800 truncate max-w-[160px]" title={r.asset_name}>
-                        {r.asset_name}
-                      </div>
-                      <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                        <span>影响 {r.affected_asset_count} 台</span>
-                        <span
-                          className={`px-1.5 py-0.2 rounded font-semibold ${
-                            r.is_core_asset ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-600'
-                          }`}
+                      </td>
+                      <td className="py-2 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveRiskId(r.risk_id);
+                          }}
+                          className="px-2.5 py-1 rounded border border-slate-200 bg-white hover:border-blue-300 hover:text-blue-700 text-slate-700 font-semibold cursor-pointer"
                         >
-                          {r.asset_criticality_label}资产
-                        </span>
-                      </div>
+                          详情
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredRisks.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
+                      当前筛选条件下暂无待处置风险
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-500 whitespace-nowrap">
-                      {formatDateShort(r.discovered_at)}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{r.owner_name}</td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <div className={`font-mono ${r.overdue ? 'text-rose-600 font-bold' : 'text-slate-600'}`}>
-                        {formatDateShort(r.due_at)}
-                      </div>
-                      {r.overdue && (
-                        <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
-                          已超期
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
-                        {RISK_STATUS_LABEL[r.status] || r.status}
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 text-[11px]">
+                <tr>
+                  <th className="py-2 px-4 w-16">优先级</th>
+                  <th className="py-2 px-3 w-28">分类</th>
+                  <th className="py-2 px-3">任务标题与目标对象</th>
+                  <th className="py-2 px-3 w-28">责任人</th>
+                  <th className="py-2 px-3 w-36">SLA 倒计时</th>
+                  <th className="py-2 px-4 text-right w-24">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {workbenchTasks.slice(0, 10).map((t) => (
+                  <tr key={t.id} className="hover:bg-slate-50/70">
+                    <td className="py-2 px-4">
+                      <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${PRIORITY_CLS[t.priority] || PRIORITY_CLS.P2}`}>
+                        {t.priority}
                       </span>
                     </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                        {t.category_label}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="font-semibold text-slate-900 truncate max-w-md" title={t.title}>
+                        {t.title}
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono truncate max-w-md">{t.target}</div>
+                    </td>
+                    <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{t.owner}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono text-[11px] ${
+                          t.overdue ? 'text-rose-600 font-bold' : 'text-slate-600'
+                        }`}
+                      >
+                        {t.overdue ? <AlertTriangle className="w-3 h-3" /> : <Clock className="w-3 h-3 text-slate-400" />}
+                        {formatSlaCountdown(t.remaining_hours, t.overdue)}
+                      </span>
+                    </td>
+                    <td className="py-2 px-4 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActiveRiskId(r.risk_id);
-                        }}
-                        className="px-2.5 py-1 rounded border border-slate-200 bg-white hover:border-indigo-300 hover:text-indigo-700 text-slate-700 font-semibold cursor-pointer"
+                        onClick={() => handleTaskAction(t)}
+                        className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer"
                       >
-                        风险详情
+                        去处置
                       </button>
                     </td>
                   </tr>
-                );
-              })}
-              {filteredRisks.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400">
-                    当前筛选条件下暂无待处置风险
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* ==================== 第五层：安全运营工作台 (7 Task Categories) ==================== */}
-      <section aria-label="安全运营工作台" className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Siren className="w-4 h-4 text-indigo-600" />
-            <h2 className="text-sm font-bold text-slate-900">安全运营工作台</h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {(
-              [
-                ['all', `全部 (${workbenchCounts.all})`],
-                ['alert_triage', `待研判告警 (${workbenchCounts.alert_triage})`],
-                ['risk_fix', `待修复风险 (${workbenchCounts.risk_fix})`],
-                ['overdue_task', `超期整改 (${workbenchCounts.overdue_task})`],
-                ['approval_pending', `待审批 (${workbenchCounts.approval_pending})`],
-                ['asset_owner', `资产归属确认 (${workbenchCounts.asset_owner})`],
-                ['data_security', `数据安全 (${workbenchCounts.data_security})`],
-                ['incident_response', `事件响应 (${workbenchCounts.incident_response})`],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setWorkbenchTab(k)}
-                className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                  workbenchTab === k ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 text-[11px]">
-              <tr>
-                <th className="py-2 px-4 w-16">优先级</th>
-                <th className="py-2 px-3 w-28">任务分类</th>
-                <th className="py-2 px-3">任务标题与目标对象</th>
-                <th className="py-2 px-3 w-28">责任人</th>
-                <th className="py-2 px-3 w-36">SLA 倒计时</th>
-                <th className="py-2 px-4 text-right w-28">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {workbenchTasks.slice(0, 18).map((t) => (
-                <tr key={t.id} className="hover:bg-slate-50/70">
-                  <td className="py-2 px-4">
-                    <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${PRIORITY_CLS[t.priority] || PRIORITY_CLS.P2}`}>
-                      {t.priority}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3 whitespace-nowrap">
-                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
-                      {t.category_label}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3">
-                    <div className="font-semibold text-slate-900 truncate max-w-md" title={t.title}>
-                      {t.title}
-                    </div>
-                    <div className="text-[10px] text-slate-400 font-mono truncate max-w-md">{t.target}</div>
-                  </td>
-                  <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{t.owner}</td>
-                  <td className="py-2 px-3 whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 font-mono text-[11px] ${
-                        t.overdue ? 'text-rose-600 font-bold' : 'text-slate-600'
-                      }`}
-                    >
-                      {t.overdue ? <AlertTriangle className="w-3 h-3" /> : <Clock className="w-3 h-3 text-slate-400" />}
-                      {formatSlaCountdown(t.remaining_hours, t.overdue)}
-                    </span>
-                  </td>
-                  <td className="py-2 px-4 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleTaskAction(t)}
-                      className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer"
-                    >
-                      去处置
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {workbenchTasks.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-400">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-500 mx-auto mb-1" />
-                    当前分类下暂无待处理运营任务
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                ))}
+                {workbenchTasks.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-400">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-500 mx-auto mb-1" />
+                      当前分类下暂无待处理事项
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </section>
 
