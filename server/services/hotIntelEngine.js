@@ -1375,3 +1375,138 @@ export function buildIntelLlmsTxt(rankings = [], clusters = [], { baseUrl = 'htt
       ),
   ].join('\n');
 }
+
+
+// =========================================================================
+// 7. VulnHot-Style Global PoC Index & Domestic/Global SRC Intelligence
+// =========================================================================
+const SRC_DOMAIN_RE =
+  /(cisa\.gov|msrc\.microsoft\.com|xz\.aliyun\.com|paper\.seebug\.org|secrss\.com|cloud\.google\.com|wiz\.io|freebuf\.com|src\.|security\.|cert\.)/i;
+const SRC_TITLE_RE =
+  /(SRC|安全响应|安全通告|安全公告|应急响应|Advisory|Bulletin|MSRC|CISA|先知|安全内参|Seebug|漏洞通告)/i;
+
+/**
+ * Global Public PoC / Exploit / Nuclei Index backed by poc_evidences + vulnerabilities.
+ */
+export async function getPocIndex(poolClient = pool, { q = '', source = '', verifiedOnly = false, limit = 60 } = {}) {
+  const cleanLimit = Math.max(10, Math.min(150, Number(limit) || 60));
+  const where = [];
+  const params = [];
+  let idx = 1;
+
+  if (q && String(q).trim()) {
+    const like = `%${String(q).trim()}%`;
+    params.push(like);
+    where.push(`(pe.cve_id ILIKE $${idx} OR pe.title ILIKE $${idx} OR v.title ILIKE $${idx} OR v.vendor ILIKE $${idx} OR v.product ILIKE $${idx})`);
+    idx += 1;
+  }
+  if (source && String(source).trim()) {
+    params.push(String(source).trim());
+    where.push(`pe.source = $${idx}`);
+    idx += 1;
+  }
+  if (verifiedOnly) {
+    where.push(`pe.verified = 1`);
+  }
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  params.push(cleanLimit);
+
+  const [rowsRes, statsRes, sourcesRes] = await Promise.all([
+    poolClient.query(
+      `SELECT pe.id, pe.cve_id, pe.source, pe.tier, pe.ref_id, pe.title AS poc_title, pe.url,
+              pe.stars, pe.verified, pe.snippet, pe.created_at,
+              v.title AS vuln_title, v.severity, v.cvss_v3_score, v.epss_score, v.is_kev,
+              v.vendor, v.product, v.published_date
+       FROM poc_evidences pe
+       LEFT JOIN vulnerabilities v ON v.cve_id = pe.cve_id
+       ${whereSql}
+       ORDER BY pe.verified DESC, pe.stars DESC, pe.created_at DESC NULLS LAST
+       LIMIT $${idx}`,
+      params
+    ),
+    poolClient.query(`
+      SELECT
+        COUNT(*)::int AS total_pocs,
+        COUNT(*) FILTER (WHERE verified = 1)::int AS verified_count,
+        COUNT(DISTINCT cve_id)::int AS total_cves,
+        COALESCE(MAX(stars), 0)::int AS top_stars
+      FROM poc_evidences
+    `),
+    poolClient.query(`
+      SELECT source, COUNT(*)::int AS count
+      FROM poc_evidences
+      GROUP BY source
+      ORDER BY count DESC
+    `),
+  ]);
+
+  return {
+    items: rowsRes.rows.map((r) => ({
+      ...r,
+      matched_components: matchVulnEnterpriseComponents({
+        vendor: r.vendor,
+        product: r.product,
+        title: `${r.vuln_title || ''} ${r.poc_title || ''}`,
+      }),
+    })),
+    stats: {
+      totalPocs: statsRes.rows[0]?.total_pocs || 0,
+      verifiedCount: statsRes.rows[0]?.verified_count || 0,
+      totalCves: statsRes.rows[0]?.total_cves || 0,
+      topStars: statsRes.rows[0]?.top_stars || 0,
+      sources: sourcesRes.rows || [],
+    },
+  };
+}
+
+/**
+ * Domestic & Global SRC / Official Security Advisory Intelligence Feed.
+ */
+export async function getSrcIntelFeed(poolClient = pool, { source = '', q = '', limit = 60 } = {}) {
+  const cleanLimit = Math.max(10, Math.min(120, Number(limit) || 60));
+  const { rows } = await poolClient.query(
+    `SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 200`
+  );
+
+  const srcRaw = rows.filter(
+    (a) => SRC_DOMAIN_RE.test(String(a.source_domain || '')) || SRC_TITLE_RE.test(`${a.source_name || ''} ${a.title || ''}`)
+  );
+  const { items: deduped, savedCount } = dedupeArticles(srcRaw);
+
+  const sourceCounts = new Map();
+  for (const a of deduped) {
+    const key = a.source_name || a.source_domain || 'SRC 情报源';
+    sourceCounts.set(key, (sourceCounts.get(key) || 0) + 1);
+  }
+
+  let filtered = deduped;
+  if (source && String(source).trim()) {
+    const sLower = String(source).trim().toLowerCase();
+    filtered = filtered.filter(
+      (a) =>
+        String(a.source_name || '').toLowerCase() === sLower ||
+        String(a.source_domain || '').toLowerCase().includes(sLower)
+    );
+  }
+  if (q && String(q).trim()) {
+    const qLower = String(q).trim().toLowerCase();
+    filtered = filtered.filter((a) =>
+      `${a.title || ''} ${a.summary || ''} ${(a.extracted_cves || []).join(' ')} ${(a.matched_components || []).join(' ')}`
+        .toLowerCase()
+        .includes(qLower)
+    );
+  }
+
+  return {
+    items: filtered.slice(0, cleanLimit),
+    stats: {
+      totalItems: deduped.length,
+      dedupedSaved: savedCount,
+      cveLinked: deduped.filter((a) => Array.isArray(a.extracted_cves) && a.extracted_cves.length > 0).length,
+      sources: [...sourceCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, count]) => ({ name, count })),
+    },
+  };
+}

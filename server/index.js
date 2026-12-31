@@ -84,6 +84,8 @@ import {
   getHotIntelSettings,
   getLastHotIntelRefreshAt,
   getMediaFeeds,
+  getPocIndex,
+  getSrcIntelFeed,
   INTEL_MEDIA_FEEDS,
   recordHotspotClick,
   refreshHotIntelFeeds,
@@ -2106,10 +2108,14 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
     const clusters = clusterIntelEvents(dedupedArticles, rankings);
     const p0Count = rankings.filter((r) => r.priority_tier === 'P0_IMMEDIATE').length;
     const workingPocCount = rankings.filter((r) => r.has_working_poc).length;
+    const featured = rankings
+      .filter((r) => r.act_today || (r.emergency_score >= 68 && (r.has_working_poc || r.media_mentions > 0)))
+      .slice(0, 20);
 
     res.json({
+      featured,
       rankings,
-      articles: dedupedArticles.slice(0, 45),
+      articles: dedupedArticles.slice(0, 60),
       clusters: clusters.slice(0, 25),
       feeds,
       settings,
@@ -2118,6 +2124,7 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
         mediaSources: feeds.filter((f) => f.enabled).length,
         totalArticles: totalArtRes.rows[0]?.c || 0,
         matchedHotVulns: rankings.length,
+        featuredCount: featured.length,
         p0Immediate: p0Count,
         actToday: p0Count,
         workingPoc: workingPocCount,
@@ -2127,6 +2134,35 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
         lastRefreshedAt: getLastHotIntelRefreshAt(),
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Global Public PoC / Exploit / Nuclei Index
+app.get('/api/hot-intel/poc-index', async (req, res, next) => {
+  try {
+    const data = await getPocIndex(pool, {
+      q: String(req.query.q || ''),
+      source: String(req.query.source || ''),
+      verifiedOnly: String(req.query.verified || '') === 'true',
+      limit: Number(req.query.limit) || 60,
+    });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Domestic & Global SRC / Official Advisory Intelligence Feed
+app.get('/api/hot-intel/src-intel', async (req, res, next) => {
+  try {
+    const data = await getSrcIntelFeed(pool, {
+      source: String(req.query.source || ''),
+      q: String(req.query.q || ''),
+      limit: Number(req.query.limit) || 60,
+    });
+    res.json(data);
   } catch (err) {
     next(err);
   }

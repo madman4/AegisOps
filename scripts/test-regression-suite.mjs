@@ -522,6 +522,52 @@ await test('intel subscription: 侧边栏改名情报订阅、保留漏洞趋势
   assert.ok(serverIndexSrc.includes("'/api/intel/rss.xml'"), 'must expose RSS 2.0 endpoint');
   assert.ok(serverIndexSrc.includes("'/api/intel/llms.txt'"), 'must expose llms.txt endpoint');
   assert.ok(serverIndexSrc.includes("'/api/intel/agent-feed'"), 'must expose agent-feed endpoint');
+  assert.ok(serverIndexSrc.includes("'/api/hot-intel/poc-index'"), 'must expose poc-index endpoint');
+  assert.ok(serverIndexSrc.includes("'/api/hot-intel/src-intel'"), 'must expose src-intel endpoint');
+});
+
+const { getPocIndex, getSrcIntelFeed } = await import('../server/services/hotIntelEngine.js');
+
+await test('hotIntelEngine: POC 索引与 SRC 情报后端聚合与过滤正常，前端包含全部 6 个独立专区', async () => {
+  const fakePool = {
+    async query(sql) {
+      if (sql.includes('FROM poc_evidences pe')) {
+        return {
+          rows: [
+            { id: 1, cve_id: 'CVE-2026-9001', source: 'GitHub', tier: 1, poc_title: 'OpenSSH RCE PoC', url: 'https://github.com/test/poc', stars: 250, verified: 1, vendor: 'OpenBSD', product: 'OpenSSH', vuln_title: 'OpenSSH RCE', severity: 'CRITICAL' },
+          ],
+        };
+      }
+      if (sql.includes('AS total_pocs')) {
+        return { rows: [{ total_pocs: 1, verified_count: 1, total_cves: 1, top_stars: 250 }] };
+      }
+      if (sql.includes('GROUP BY source')) {
+        return { rows: [{ source: 'GitHub', count: 1 }] };
+      }
+      if (sql.includes('FROM intel_articles')) {
+        return {
+          rows: [
+            { id: 's1', source_domain: 'msrc.microsoft.com', source_name: 'Microsoft MSRC', title: 'MSRC Advisory CVE-2026-9001', url: 'https://msrc.microsoft.com/1', published_at: '2026-12-30T10:00:00Z', extracted_cves: ['CVE-2026-9001'], matched_components: ['OpenSSH'], authority_weight: 1.6 },
+            { id: 's2', source_domain: 'random.blog', source_name: 'Random Blog', title: 'Unrelated news', url: 'https://random.blog/2', published_at: '2026-12-30T09:00:00Z', extracted_cves: [], matched_components: [], authority_weight: 1.0 },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+  const poc = await getPocIndex(fakePool, { q: 'OpenSSH' });
+  assert.equal(poc.items.length, 1);
+  assert.equal(poc.stats.totalPocs, 1);
+  assert.ok(poc.items[0].matched_components.includes('OpenSSH'));
+
+  const src = await getSrcIntelFeed(fakePool, {});
+  assert.equal(src.items.length, 1);
+  assert.equal(src.items[0].source_name, 'Microsoft MSRC');
+
+  const hotViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/HotIntelView.tsx'), 'utf8');
+  for (const label of ['精选', '全部漏洞动态', '热点榜', '漏洞日报', 'POC 索引', 'SRC 情报']) {
+    assert.ok(hotViewSrc.includes(label), `HotIntelView missing tab: ${label}`);
+  }
 });
 
 console.log(`\nRegression Suite Summary: ${passed} passed, ${failed} failed`);

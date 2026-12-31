@@ -1246,7 +1246,52 @@ export interface HotIntelBroadcastSettings {
   include_media_in_marquee: boolean;
 }
 
+export interface PocIndexItem {
+  id: number;
+  cve_id: string;
+  source: string;
+  tier: number;
+  ref_id: string | null;
+  poc_title: string | null;
+  url: string | null;
+  stars: number;
+  verified: number;
+  snippet: string | null;
+  created_at: string | null;
+  vuln_title: string | null;
+  severity: string | null;
+  cvss_v3_score: number | null;
+  epss_score: number | null;
+  is_kev: number | null;
+  vendor: string | null;
+  product: string | null;
+  published_date: string | null;
+  matched_components: string[];
+}
+
+export interface PocIndexResponse {
+  items: PocIndexItem[];
+  stats: {
+    totalPocs: number;
+    verifiedCount: number;
+    totalCves: number;
+    topStars: number;
+    sources: Array<{ source: string; count: number }>;
+  };
+}
+
+export interface SrcIntelResponse {
+  items: IntelArticle[];
+  stats: {
+    totalItems: number;
+    dedupedSaved: number;
+    cveLinked: number;
+    sources: Array<{ name: string; count: number }>;
+  };
+}
+
 export interface HotIntelResponse {
+  featured?: HotIntelItem[];
   rankings: HotIntelItem[];
   articles: IntelArticle[];
   clusters?: IntelEventCluster[];
@@ -1257,6 +1302,7 @@ export interface HotIntelResponse {
     mediaSources: number;
     totalArticles: number;
     matchedHotVulns: number;
+    featuredCount?: number;
     p0Immediate: number;
     actToday?: number;
     workingPoc?: number;
@@ -1269,6 +1315,32 @@ export interface HotIntelResponse {
 
 export function fetchDailyIntelBrief(days = 30): Promise<DailyIntelBrief> {
   return fetchJson(`/api/hot-intel/daily-brief?days=${days}`);
+}
+
+export function fetchPocIndex(params?: {
+  q?: string;
+  source?: string;
+  verified?: boolean;
+  limit?: number;
+}): Promise<PocIndexResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set('q', params.q);
+  if (params?.source) qs.set('source', params.source);
+  if (params?.verified) qs.set('verified', 'true');
+  if (params?.limit) qs.set('limit', String(params.limit));
+  return fetchJson(`/api/hot-intel/poc-index?${qs.toString()}`);
+}
+
+export function fetchSrcIntelFeed(params?: {
+  source?: string;
+  q?: string;
+  limit?: number;
+}): Promise<SrcIntelResponse> {
+  const qs = new URLSearchParams();
+  if (params?.source) qs.set('source', params.source);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  return fetchJson(`/api/hot-intel/src-intel?${qs.toString()}`);
 }
 
 export function fetchHotIntelRankings(params?: {
