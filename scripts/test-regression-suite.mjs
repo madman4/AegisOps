@@ -602,4 +602,39 @@ await test('core business chain: 情报→安全事件→弱点→资产中心�
   assert.ok(drawerSrc.includes('直接发起 SOAR 排查处置'), 'VulnDetailDrawer must allow launching SOAR even for 0-day CVEs not yet in local DB');
 });
 
+const { syncEnterpriseAssetsToPlatform } = await import('../server/services/assetPlatformEngine.js');
+
+await test('assetPlatformEngine: syncEnterpriseAssetsToPlatform 在主机表为空时自动桥接 enterprise_assets 避免资产全为 0', async () => {
+  const insertedHosts = [];
+  const insertedWebs = [];
+  const fakePool = {
+    async query(sql, params) {
+      if (sql.includes('COUNT(*)::int AS cnt FROM asset_platform_hosts')) return { rows: [{ cnt: 0 }] };
+      if (sql.includes('COUNT(*)::int AS cnt FROM asset_platform_websites')) return { rows: [{ cnt: 0 }] };
+      if (sql.includes('FROM enterprise_assets')) {
+        return {
+          rows: [
+            { id: 1, hostname: 'edge-nginx-prod-01', ip_address: '10.21.8.31', business_unit: '互联网接入区', vendor: 'Nginx', product: 'NGINX', version: '1.26.2', owner: '李明', waf_protected: true },
+            { id: 2, hostname: 'pay-core-linux-01', ip_address: '10.18.9.28', business_unit: '支付业务线', vendor: 'Linux', product: 'Linux', version: '6.1.82', owner: '于灏', waf_protected: false },
+          ],
+        };
+      }
+      if (sql.includes('INSERT INTO asset_platform_hosts')) {
+        insertedHosts.push(params);
+        return { rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO asset_platform_websites')) {
+        insertedWebs.push(params);
+        return { rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  const res = await syncEnterpriseAssetsToPlatform(fakePool);
+  assert.equal(res.syncedHosts, 2, 'must bridge all enterprise_assets into asset_platform_hosts');
+  assert.equal(res.syncedWebsites, 1, 'must bridge web-facing nginx host into asset_platform_websites');
+  assert.equal(insertedHosts[0][8], '边界防护域', 'must map nginx edge host to 边界防护域');
+  assert.equal(insertedHosts[1][8], '核心业务系统', 'must map pay host to 核心业务系统');
+});
+
 console.log(`\nRegression Suite Summary: ${passed} passed, ${failed} failed`);

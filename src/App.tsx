@@ -22,6 +22,7 @@ import {
   setStoredToken,
   type SystemMetrics,
 } from './api';
+import { AegisLogoMark } from './components/AegisLogoMark';
 import { LiveClock } from './components/LiveClock';
 import { LoginPage } from './components/LoginPage';
 import { KevBadge, SeverityBadge } from './components/SeverityBadge';
@@ -533,8 +534,8 @@ export default function App() {
               <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">基于风险驱动的安全运营平台</div>
             </div>
             <div className="lg:hidden flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center text-white">
-                <ShieldCheck className="w-4 h-4" />
+              <div className="w-7 h-7 rounded-lg bg-white border border-slate-200/90 shadow-2xs flex items-center justify-center">
+                <AegisLogoMark className="w-5 h-5" />
               </div>
               <span className="font-bold text-sm">AegisOps</span>
             </div>

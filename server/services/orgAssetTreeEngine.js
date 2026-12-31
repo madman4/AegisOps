@@ -251,12 +251,15 @@ function calcMomDelta(issueRecords) {
   return `环比 ${pct >= 0 ? '+' : ''}${pct}%`;
 }
 
+import { syncEnterpriseAssetsToPlatform } from './assetPlatformEngine.js';
+
 /**
  * Builds the full Org -> Dept -> Business System tree with deduplicated upward rollups,
  * DJBH compliance metrics, Technical (NetSec + DataSec) metrics, and overdue/high-risk counts.
  */
 export async function getOrgAssetTree(pool) {
   await ensureOrgAssetTreeSchema(pool);
+  await syncEnterpriseAssetsToPlatform(pool).catch(() => {});
 
   const [sysRes, hostsRes, dbsRes, risksRes, workItemsRes, dscEventsRes, dscBaselinesRes, staffRes] = await Promise.all([
     pool.query('SELECT * FROM org_business_systems ORDER BY org_name ASC, dept_name ASC, created_at ASC'),

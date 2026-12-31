@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { syncEnterpriseAssetsToPlatform } from './assetPlatformEngine.js';
 
 function deterministicUuid(seed) {
   const hex = crypto.createHash('sha256').update(String(seed)).digest('hex').slice(0, 32);
@@ -17,6 +18,7 @@ function normalizeCriticality(val) {
 const SENS_RANK = { L1: 1, L2: 2, L3: 3, L4: 4 };
 
 export async function syncUnifiedAssetsAndIdentities(pool) {
+  await syncEnterpriseAssetsToPlatform(pool).catch(() => {});
   const [hostsRes, dbsRes, websRes, profilesRes, dscRes, linRes, usersRes, respRes] = await Promise.all([
     pool.query('SELECT * FROM asset_platform_hosts').catch(() => ({ rows: [] })),
     pool.query('SELECT * FROM asset_platform_databases').catch(() => ({ rows: [] })),

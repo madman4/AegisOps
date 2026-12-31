@@ -194,10 +194,118 @@ export async function seedDefaultPlatformAssets(pool) {
   }
 }
 
+const ENTERPRISE_SYSTEM_MAP = [
+  { re: /互联网接入|边界|forti|nginx/i, system: '边界防护域', ports: '80,443,22', criticality: 'core' },
+  { re: /支付|订单|pay|order/i, system: '核心业务系统', ports: '443,8080,22', criticality: 'core' },
+  { re: /api|网关|会员|云原生|k8s|tomcat|java/i, system: '生产业务集群', ports: '443,8080,6443,22', criticality: 'core' },
+  { re: /缓存|redis|数据|db/i, system: '核心数据平台', ports: '6379,5432,22', criticality: 'core' },
+  { re: /门户|next|web/i, system: '上海市卫生健康数据融合平台', ports: '80,443,3000', criticality: 'important' },
+  { re: /办公|监控|chrome|soc/i, system: '生产监控域', ports: '22,443', criticality: 'important' },
+];
+
+/**
+ * Bridges CMDB `enterprise_assets` into `asset_platform_hosts` (and web apps into `asset_platform_websites`)
+ * whenever `asset_platform_hosts` is empty so Asset Center, Org Tree, and Unified Assets never show 0 hosts.
+ */
+export async function syncEnterpriseAssetsToPlatform(pool) {
+  const [hostCntRes, webCntRes] = await Promise.all([
+    pool.query('SELECT COUNT(*)::int AS cnt FROM asset_platform_hosts').catch(() => ({ rows: [{ cnt: 0 }] })),
+    pool.query('SELECT COUNT(*)::int AS cnt FROM asset_platform_websites').catch(() => ({ rows: [{ cnt: 0 }] })),
+  ]);
+  const needHosts = (hostCntRes.rows[0]?.cnt || 0) === 0;
+  const needWebs = (webCntRes.rows[0]?.cnt || 0) === 0;
+  if (!needHosts && !needWebs) return { syncedHosts: 0, syncedWebsites: 0 };
+
+  const { rows: eaRows } = await pool.query('SELECT * FROM enterprise_assets ORDER BY id ASC').catch(() => ({ rows: [] }));
+  if (!eaRows.length) return { syncedHosts: 0, syncedWebsites: 0 };
+
+  let syncedHosts = 0;
+  let syncedWebsites = 0;
+
+  for (const ea of eaRows) {
+    const hint = `${ea.hostname || ''} ${ea.business_unit || ''} ${ea.vendor || ''} ${ea.product || ''}`;
+    const mapped = ENTERPRISE_SYSTEM_MAP.find((m) => m.re.test(hint)) || {
+      system: '核心业务系统',
+      ports: '22,80,443',
+      criticality: 'important',
+    };
+    const isWin = /windows/i.test(`${ea.product || ''} ${ea.hostname || ''}`);
+    const isMac = /mac|chrome/i.test(`${ea.hostname || ''}`);
+    const osName = isWin ? 'Windows Server 2022' : isMac ? 'macOS 15' : 'Linux (Ubuntu 22.04)';
+    const comps = ea.product
+      ? [{ name: ea.product, version: ea.version || '', vendor: ea.vendor || '' }]
+      : [];
+    const hostId = `ea_${ea.id}`;
+
+    if (needHosts) {
+      const ins = await pool
+        .query(
+          `INSERT INTO asset_platform_hosts
+             (id, hostname, ip_address, public_ip, os_name, vendor, region, business_unit, business_system, criticality, environment, data_sensitivity, owner, tags_json, source_type, source_id, ports, components_json, status, last_synced_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18::jsonb,'online',NOW())
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            hostId,
+            String(ea.hostname || `host-${ea.id}`).trim(),
+            String(ea.ip_address || '').trim(),
+            /edge|gw|web/i.test(ea.hostname || '') ? String(ea.ip_address || '').trim() : '',
+            osName,
+            String(ea.vendor || '自建 / IDC').trim(),
+            'cn-east-1',
+            String(ea.business_unit || '核心业务线').trim(),
+            mapped.system,
+            mapped.criticality,
+            'prod',
+            mapped.criticality === 'core' ? 'L3' : 'L2',
+            String(ea.owner || '于灏').trim(),
+            JSON.stringify(['CMDB同步', ea.waf_protected ? 'WAF防护' : '生产节点']),
+            'cmdb_sync',
+            String(ea.id),
+            mapped.ports,
+            JSON.stringify(comps),
+          ]
+        )
+        .catch(() => ({ rowCount: 0 }));
+      if (ins.rowCount > 0) syncedHosts += 1;
+    }
+
+    // Seed web-facing services into asset_platform_websites if empty
+    if (needWebs && /nginx|tomcat|next\.js|web|gateway|portal/i.test(hint)) {
+      const siteId = `ea_web_${ea.id}`;
+      const domain = `${String(ea.hostname || `web-${ea.id}`).trim()}.corp.internal`;
+      const webIns = await pool
+        .query(
+          `INSERT INTO asset_platform_websites
+             (id, target, target_type, root_domain, protocol, port, resolved_ip, http_status, title, server_header, tech_stack, business_unit, business_system, criticality, environment, owner, source_type, status, last_scanned_at)
+           VALUES ($1,$2,'domain',$3,'https',443,$4,200,$5,$6,$7,$8,$9,$10,'prod',$11,'cmdb_sync','online',NOW())
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            siteId,
+            domain,
+            'corp.internal',
+            String(ea.ip_address || '').trim(),
+            `${ea.business_unit || ea.hostname} (${ea.product || 'Web'})`,
+            String(ea.product || 'nginx'),
+            `${ea.product || 'HTTP'} ${ea.version || ''}`.trim(),
+            String(ea.business_unit || 'Web业务线').trim(),
+            mapped.system,
+            mapped.criticality,
+            String(ea.owner || '于灏').trim(),
+          ]
+        )
+        .catch(() => ({ rowCount: 0 }));
+      if (webIns.rowCount > 0) syncedWebsites += 1;
+    }
+  }
+
+  return { syncedHosts, syncedWebsites };
+}
+
 // =========================================================================
 // 1. Hosts (Cloud API / PAM Bastion / Open Agent / Manual)
 // =========================================================================
 export async function listPlatformHosts(pool) {
+  await syncEnterpriseAssetsToPlatform(pool);
   const { rows } = await pool.query('SELECT * FROM asset_platform_hosts ORDER BY last_synced_at DESC, created_at DESC');
   return rows;
 }
@@ -602,6 +710,7 @@ async function probeHttpTarget(target, protocol, port) {
 }
 
 export async function listPlatformWebsites(pool) {
+  await syncEnterpriseAssetsToPlatform(pool);
   const { rows } = await pool.query('SELECT * FROM asset_platform_websites ORDER BY last_scanned_at DESC NULLS LAST, created_at DESC');
   return rows;
 }

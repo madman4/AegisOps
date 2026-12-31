@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { SystemMetrics } from '../api';
 import type { NavTab } from '../types';
+import { AegisLogoMark } from './AegisLogoMark';
 import type { AgenticSocSection, AgenticSocSubTab } from './AgenticSocView';
 import type { DataSecuritySection } from './DataSecurityView';
 import type { DefenseRulesSubTab } from './DefenseRulesView';
@@ -805,7 +806,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
   const renderRailContent = () => (
     <div className="flex flex-col h-full w-[72px] shrink-0 bg-white border-r border-slate-200/80 select-none">
-      {/* Top Brand Shield Emblem */}
+      {/* Top Brand Geometric Prism Emblem */}
       <div className="h-14 flex items-center justify-center border-b border-slate-100 shrink-0">
         <button
           type="button"
@@ -815,9 +816,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             onCloseMobile?.();
           }}
           title="AegisOps · 基于风险驱动的安全运营平台"
-          className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white hover:bg-indigo-700 cursor-pointer"
+          className="w-9 h-9 rounded-lg bg-white border border-slate-200/90 shadow-2xs hover:border-indigo-300 hover:bg-indigo-50/40 transition-colors flex items-center justify-center cursor-pointer"
         >
-          <ShieldCheck className="w-5 h-5" />
+          <AegisLogoMark className="w-6 h-6" />
         </button>
       </div>
 
