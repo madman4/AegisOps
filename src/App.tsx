@@ -22,7 +22,6 @@ import {
   setStoredToken,
   type SystemMetrics,
 } from './api';
-import { AegisLogoMark } from './components/AegisLogoMark';
 import { LiveClock } from './components/LiveClock';
 import { LoginPage } from './components/LoginPage';
 import { KevBadge, SeverityBadge } from './components/SeverityBadge';
@@ -463,83 +462,33 @@ export default function App() {
     : '';
 
   return (
-    <div className="min-h-screen flex bg-[#F4F6FA] text-slate-900">
-      {/* Alibaba Cloud-style Narrow Primary Icon Rail + 2nd/3rd-Level Drawer */}
-      <SidebarNav
-        activeTab={activeTab}
-        hotIntelSection={hotIntelSection}
-        soarSection={soarSection}
-        exposureSection={exposureSection}
-        securityEventsSubView={securityEventsSubView}
-        defenseRulesTab={defenseRulesTab}
-        dataSecSection={dataSecSection}
-        agenticSocSection={agenticSocSection}
-        sysMetrics={sysMetrics}
-        allowedModules={allowedModules}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        onSelectTab={(tab) => setActiveTab(tab)}
-        onSelectHotIntel={(sec) => {
-          setHotIntelSection(sec);
-          setActiveTab('hot_intel');
-        }}
-        onSelectSoar={(sec) => {
-          setAssetItemNumber('');
-          setSoarSection(sec);
-          setActiveTab('soar');
-        }}
-        onSelectExposure={(sec) => {
-          setExposureSection(sec);
-          setActiveTab('edr');
-        }}
-        onSelectSecurityEvents={(sub) => {
-          setSecurityEventsSubView(sub);
-          setSecurityEventsSubViewNonce((n) => n + 1);
-          setActiveTab('security_events');
-        }}
-        onSelectDefenseRules={(sub) => {
-          setDefenseRulesTab(sub);
-          setDefenseRulesTabNonce((n) => n + 1);
-          setActiveTab('defense_rules');
-        }}
-        onSelectDataSecurity={(sec) => {
-          setDataSecSection(sec);
-          setActiveTab('data_security');
-        }}
-        onSelectAgenticSoc={(sec, subTab) => {
-          setAgenticSocSection(sec);
-          setAgenticSocSubTab(subTab);
-          setActiveTab('agentic_soc');
-        }}
-      />
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Global Header Bar */}
-        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-4 flex items-center justify-between gap-4">
-          {/* Brand title + mobile menu toggle */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-              title="打开菜单"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="hidden lg:flex flex-col pr-2 border-r border-slate-200/80">
-              <div className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">
-                Aegis<span className="text-indigo-600">Ops</span>
-              </div>
-              <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">基于风险驱动的安全运营平台</div>
-            </div>
-            <div className="lg:hidden flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-white border border-slate-200/90 shadow-2xs flex items-center justify-center">
-                <AegisLogoMark className="w-5 h-5" />
-              </div>
-              <span className="font-bold text-sm">AegisOps</span>
-            </div>
-          </div>
+    <div className="min-h-screen flex flex-col bg-[#F7F8FA] text-slate-900">
+      {/* Top Global Header Bar — Full-Width Edge-to-Edge */}
+      <header className="sticky top-0 z-40 h-14 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-4 flex items-center justify-between gap-4">
+        {/* Brand title + mobile menu toggle */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+            title="打开菜单"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className="flex items-baseline gap-2.5 pr-3 lg:border-r lg:border-slate-200/80 text-left cursor-pointer group"
+            title="AegisOps · 基于风险驱动的安全运营平台"
+          >
+            <span className="text-xl font-extrabold tracking-tight text-slate-900 leading-none group-hover:opacity-85 transition-opacity">
+              Aegis<span className="text-indigo-600">Ops</span>
+            </span>
+            <span className="hidden sm:inline-block text-xs text-slate-500 font-medium leading-none">
+              基于风险驱动的安全运营平台
+            </span>
+          </button>
+        </div>
 
           {/* Global Instant Search Box + Full Data Span Badge */}
           <div className="flex items-center gap-2.5 flex-1 min-w-0 max-w-2xl">
@@ -731,7 +680,58 @@ export default function App() {
           </div>
         </header>
 
+      {/* Body below Top Header: Narrow Primary Icon Rail + Main Workspace */}
+      <div className="flex-1 flex min-w-0">
+        <SidebarNav
+          activeTab={activeTab}
+          hotIntelSection={hotIntelSection}
+          soarSection={soarSection}
+          exposureSection={exposureSection}
+          securityEventsSubView={securityEventsSubView}
+          defenseRulesTab={defenseRulesTab}
+          dataSecSection={dataSecSection}
+          agenticSocSection={agenticSocSection}
+          sysMetrics={sysMetrics}
+          allowedModules={allowedModules}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          onSelectTab={(tab) => setActiveTab(tab)}
+          onSelectHotIntel={(sec) => {
+            setHotIntelSection(sec);
+            setActiveTab('hot_intel');
+          }}
+          onSelectSoar={(sec) => {
+            setAssetItemNumber('');
+            setSoarSection(sec);
+            setActiveTab('soar');
+          }}
+          onSelectExposure={(sec) => {
+            setExposureSection(sec);
+            setActiveTab('edr');
+          }}
+          onSelectSecurityEvents={(sub) => {
+            setSecurityEventsSubView(sub);
+            setSecurityEventsSubViewNonce((n) => n + 1);
+            setActiveTab('security_events');
+          }}
+          onSelectDefenseRules={(sub) => {
+            setDefenseRulesTab(sub);
+            setDefenseRulesTabNonce((n) => n + 1);
+            setActiveTab('defense_rules');
+          }}
+          onSelectDataSecurity={(sec) => {
+            setDataSecSection(sec);
+            setActiveTab('data_security');
+          }}
+          onSelectAgenticSoc={(sec, subTab) => {
+            setAgenticSocSection(sec);
+            setAgenticSocSubTab(subTab);
+            setActiveTab('agentic_soc');
+          }}
+        />
+
         {/* Main Workspace Container — Full-Width Edge-to-Edge */}
+        <div className="flex-1 flex flex-col min-w-0">
         {copilotOpen && (
           <Suspense fallback={null}>
             <AiCopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
@@ -1051,6 +1051,7 @@ export default function App() {
           )}
           </Suspense>
         </main>
+        </div>
       </div>
 
       {/* Rich Slide-Over CVE Detail Drawer (lazy-loaded) */}

@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import type { SystemMetrics } from '../api';
 import type { NavTab } from '../types';
-import { AegisLogoMark } from './AegisLogoMark';
 import type { AgenticSocSection, AgenticSocSubTab } from './AgenticSocView';
 import type { DataSecuritySection } from './DataSecurityView';
 import type { DefenseRulesSubTab } from './DefenseRulesView';
@@ -806,24 +805,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
   const renderRailContent = () => (
     <div className="flex flex-col h-full w-[72px] shrink-0 bg-white border-r border-slate-200/80 select-none">
-      {/* Top Brand Geometric Prism Emblem */}
-      <div className="h-14 flex items-center justify-center border-b border-slate-100 shrink-0">
-        <button
-          type="button"
-          onClick={() => {
-            onSelectTab('dashboard');
-            if (!pinned) setOpenRail(null);
-            onCloseMobile?.();
-          }}
-          title="AegisOps · 基于风险驱动的安全运营平台"
-          className="w-9 h-9 rounded-lg bg-white border border-slate-200/90 shadow-2xs hover:border-indigo-300 hover:bg-indigo-50/40 transition-colors flex items-center justify-center cursor-pointer"
-        >
-          <AegisLogoMark className="w-6 h-6" />
-        </button>
-      </div>
-
       {/* Primary Icon + Short Label Rail */}
-      <nav className="flex-1 overflow-y-auto py-2.5 px-1 space-y-1">
+      <nav className="flex-1 overflow-y-auto py-3 px-1 space-y-1">
         {RAIL_META.filter(
           (rail) => !allowedModules || allowedModules.includes('*') || allowedModules.includes(rail.id)
         ).map((rail) => {
@@ -888,7 +871,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     <>
       {/* Desktop Sticky Narrow Rail + Docked or Floating 2nd/3rd-Level Drawer */}
       <div
-        className="hidden lg:flex shrink-0 sticky top-0 h-screen z-40"
+        className="hidden lg:flex shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] z-30"
         onMouseEnter={cancelHoverClose}
         onMouseLeave={scheduleHoverClose}
       >
@@ -899,7 +882,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       {/* Desktop Floating Overlay Drawer (when unpinned, opens on hover & auto-closes on mouse leave) */}
       {effectiveDrawerRail && !pinned && (
         <div
-          className="hidden lg:block fixed left-[72px] top-0 bottom-0 z-40 shadow-xl"
+          className="hidden lg:block fixed left-[72px] top-14 bottom-0 z-30 shadow-xl"
           onMouseEnter={cancelHoverClose}
           onMouseLeave={scheduleHoverClose}
         >
