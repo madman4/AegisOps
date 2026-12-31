@@ -478,13 +478,13 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className="flex items-baseline gap-2.5 pr-3 lg:border-r lg:border-slate-200/80 text-left cursor-pointer group"
+            className="flex flex-col items-start justify-center pr-4 lg:border-r lg:border-slate-200/80 text-left cursor-pointer group"
             title="AegisOps · 基于风险驱动的安全运营平台"
           >
-            <span className="text-xl font-extrabold tracking-tight text-slate-900 leading-none group-hover:opacity-85 transition-opacity">
+            <span className="text-lg font-extrabold tracking-tight text-slate-900 leading-tight group-hover:opacity-85 transition-opacity">
               Aegis<span className="text-indigo-600">Ops</span>
             </span>
-            <span className="hidden sm:inline-block text-xs text-slate-500 font-medium leading-none">
+            <span className="text-[11px] text-slate-500 font-medium leading-tight mt-0.5">
               基于风险驱动的安全运营平台
             </span>
           </button>
