@@ -1293,15 +1293,46 @@ export interface SrcPortalEntry {
   badge: string;
 }
 
+export interface SrcChangeEvent {
+  id: string | number;
+  kind: 'new' | 'changed' | 'gone';
+  name: string;
+  source_key: string;
+  source_label: string;
+  url: string;
+  created_at: string;
+  change_summary: string;
+}
+
+export interface SrcProjectItem {
+  id: string | number;
+  source_key: string;
+  source_label: string;
+  name: string;
+  url: string;
+  status: string;
+  reward_min: number | null;
+  reward_max: number | null;
+  industry: string;
+  note: string;
+  is_new: boolean;
+  changed_at: string | null;
+}
+
 export interface SrcIntelResponse {
-  items: IntelArticle[];
-  directory?: SrcPortalEntry[];
-  stats: {
-    totalItems: number;
-    dedupedSaved: number;
-    cveLinked: number;
-    sources: Array<{ name: string; count: number }>;
+  source: string;
+  scheduleNote: string;
+  tab: 'changes' | 'butian' | 'vulbox' | 'self';
+  counts: {
+    changes: number;
+    butian: number;
+    vulbox: number;
+    self: number;
   };
+  events: SrcChangeEvent[];
+  projects: SrcProjectItem[];
+  industries: Array<{ name: string; count: number }>;
+  directory?: SrcPortalEntry[];
 }
 
 export interface VulnDynamicsFeedResponse {
@@ -1338,6 +1369,127 @@ export interface HotIntelResponse {
     totalComponents: number;
     lastRefreshedAt?: string | null;
   };
+}
+
+export interface VulnHotFeedItem {
+  id: string;
+  title: string;
+  originalTitle?: string;
+  summary: string;
+  reason?: string;
+  category: 'exploited' | 'poc' | 'advisory' | 'supply-chain' | 'incident' | string;
+  score: number | null;
+  selected: boolean;
+  sourceName: string;
+  url: string;
+  vulnhotUrl?: string;
+  publishedAt: string;
+  cves: string[];
+}
+
+export interface VulnHotItemsResponse {
+  source: 'vulnhot_live' | 'local_fallback';
+  mode: 'selected' | 'all';
+  window: '24h' | '7d';
+  generatedAt: string;
+  total: number;
+  items: VulnHotFeedItem[];
+}
+
+export interface VulnHotTopicItem {
+  rank: number;
+  id: string;
+  title: string;
+  summary?: string;
+  reason?: string;
+  category?: string;
+  score?: number | null;
+  sourceName: string;
+  sourceCount: number;
+  sourceNames: string[];
+  latestAt: string;
+  url: string;
+  storyUrl?: string;
+  cves: string[];
+  isEventHot?: boolean;
+}
+
+export interface VulnHotTopicsResponse {
+  source: 'vulnhot_live' | 'local_fallback';
+  generatedAt: string;
+  count: number;
+  items: VulnHotTopicItem[];
+}
+
+export interface VulnHotBriefResponse {
+  source: 'vulnhot_live' | 'local_fallback';
+  period: 'daily' | 'weekly' | 'monthly';
+  date: string;
+  generatedAt: string;
+  lead: { title: string; leadParagraph?: string; summary?: string } | null;
+  overview: string;
+  sections: Array<{
+    label: string;
+    items: Array<{
+      title: string;
+      summary: string;
+      sourceName: string;
+      url: string;
+      cves: string[];
+    }>;
+  }>;
+  markdown: string;
+}
+
+export function fetchVulnHotItems(params?: {
+  mode?: 'selected' | 'all';
+  window?: '24h' | '7d';
+  category?: string;
+  q?: string;
+  limit?: number;
+}): Promise<VulnHotItemsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.mode) qs.set('mode', params.mode);
+  if (params?.window) qs.set('window', params.window);
+  if (params?.category) qs.set('category', params.category);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  return fetchJson(`/api/hot-intel/vulnhot/items?${qs.toString()}`);
+}
+
+export function fetchVulnHotTopics(): Promise<VulnHotTopicsResponse> {
+  return fetchJson('/api/hot-intel/vulnhot/hot-topics');
+}
+
+export interface VulnHotArchiveItem {
+  key: string;
+  label: string;
+  periodStart: string;
+  periodEnd: string;
+  headline: string;
+  generatedAt: string;
+}
+
+export interface VulnHotArchiveResponse {
+  source: 'vulnhot_live' | 'local_fallback';
+  period: 'daily' | 'weekly' | 'monthly';
+  count: number;
+  items: VulnHotArchiveItem[];
+}
+
+export function fetchVulnHotBrief(
+  period: 'daily' | 'weekly' | 'monthly' = 'daily',
+  key?: string
+): Promise<VulnHotBriefResponse> {
+  const qs = new URLSearchParams({ period });
+  if (key) qs.set('key', key);
+  return fetchJson(`/api/hot-intel/vulnhot/brief?${qs.toString()}`);
+}
+
+export function fetchVulnHotBriefArchive(
+  period: 'daily' | 'weekly' | 'monthly' = 'daily'
+): Promise<VulnHotArchiveResponse> {
+  return fetchJson(`/api/hot-intel/vulnhot/brief-archive?period=${period}`);
 }
 
 export function fetchDailyIntelBrief(days = 30): Promise<DailyIntelBrief> {
@@ -1381,13 +1533,15 @@ export function fetchPocIndex(params?: {
 }
 
 export function fetchSrcIntelFeed(params?: {
-  source?: string;
+  tab?: 'changes' | 'butian' | 'vulbox' | 'self';
   q?: string;
+  industry?: string;
   limit?: number;
 }): Promise<SrcIntelResponse> {
   const qs = new URLSearchParams();
-  if (params?.source) qs.set('source', params.source);
+  if (params?.tab) qs.set('tab', params.tab);
   if (params?.q) qs.set('q', params.q);
+  if (params?.industry) qs.set('industry', params.industry);
   if (params?.limit) qs.set('limit', String(params.limit));
   return fetchJson(`/api/hot-intel/src-intel?${qs.toString()}`);
 }

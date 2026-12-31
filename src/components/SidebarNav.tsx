@@ -227,8 +227,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'hot_intel_daily',
-            label: '漏洞日报',
-            hint: '每日规则简报 · Markdown',
+            label: '漏洞报告',
+            hint: '日报 · 周报 · 月报 · 日历',
             isActive: () => activeTab === 'hot_intel' && hotIntelSection === 'daily',
             onClick: () => navigateLeaf(() => onSelectHotIntel('daily')),
           },

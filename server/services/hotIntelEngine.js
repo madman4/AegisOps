@@ -1552,58 +1552,524 @@ export async function getPocIndex(
   };
 }
 
+const SRC_SOURCE_LABELS = {
+  'butian-exclusive': '补天',
+  'vulbox-src': '漏洞盒子',
+  self: '自建 SRC',
+};
+
+const SRC_STATUS_LABELS = {
+  open: '收录中',
+  closed: '已关闭',
+  gone: '已下架',
+  duplicate: '重复',
+};
+
 /**
- * Domestic & Global SRC / Official Security Advisory Intelligence Feed.
- * Filters strictly to official SRC/advisory sources or CVE/advisory-bearing reports (no general AI blog noise).
+ * Decodes React Router / Remix turbo-stream flat-array JSON payloads (e.g. /src-intel.data).
  */
-export async function getSrcIntelFeed(poolClient = pool, { source = '', q = '', limit = 60 } = {}) {
-  const cleanLimit = Math.max(10, Math.min(120, Number(limit) || 60));
-  const { rows } = await poolClient.query(
-    `SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 250`
-  );
+export function decodeTurboStream(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  const cache = new Map();
+  function resolve(idx) {
+    if (typeof idx !== 'number' || idx < 0 || idx >= arr.length) return null;
+    if (cache.has(idx)) return cache.get(idx);
+    const val = arr[idx];
+    if (val === null || typeof val !== 'object') return val;
+    if (Array.isArray(val)) {
+      const out = [];
+      cache.set(idx, out);
+      for (const itemIdx of val) out.push(resolve(itemIdx));
+      return out;
+    }
+    const out = {};
+    cache.set(idx, out);
+    for (const [k, vIdx] of Object.entries(val)) {
+      const key = k.startsWith('_') ? String(arr[Number(k.slice(1))]) : k;
+      out[key] = resolve(vIdx);
+    }
+    return out;
+  }
+  return resolve(0);
+}
 
-  const srcRaw = rows.filter((a) => {
-    const isOfficialSrc = SRC_OFFICIAL_DOMAIN_RE.test(String(a.source_domain || ''));
-    const hasCve = Array.isArray(a.extracted_cves) && a.extracted_cves.length > 0;
-    const isAdvisoryTitle = SRC_ADVISORY_TITLE_RE.test(`${a.title || ''} ${a.summary || ''}`);
-    return isOfficialSrc || hasCve || isAdvisoryTitle;
+function formatSrcChangeSummary(ev) {
+  const detail = ev?.detail && typeof ev.detail === 'object' ? ev.detail : {};
+  const before = detail.before && typeof detail.before === 'object' ? detail.before : null;
+  const after = detail.after && typeof detail.after === 'object' ? detail.after : null;
+  if (!before || !after) return '';
+  const parts = [];
+  if (before.status && after.status && before.status !== after.status) {
+    const bLabel = SRC_STATUS_LABELS[before.status] || before.status;
+    const aLabel = SRC_STATUS_LABELS[after.status] || after.status;
+    parts.push(`状态 ${bLabel} → ${aLabel}`);
+  }
+  const bRew = Array.isArray(before.reward) ? before.reward.join('~') : '';
+  const aRew = Array.isArray(after.reward) ? after.reward.join('~') : '';
+  if (bRew && aRew && bRew !== aRew) {
+    parts.push(`赏金 ¥${bRew} → ¥${aRew}`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Domestic SRC Intelligence Feed synced live from VulnHOT (/src-intel.data):
+ * - 最新变化 (上线 / 变更 / 下线)
+ * - 补天专属 (butian-exclusive)
+ * - 漏洞盒子 (vulbox-src)
+ * - 自建 SRC (self)
+ * Gracefully falls back to SRC_PORTAL_DIRECTORY when upstream is unreachable.
+ */
+export async function getSrcIntelFeed(
+  _poolClient = pool,
+  { tab = 'changes', q = '', industry = '', limit = 150 } = {}
+) {
+  const cleanTab = ['changes', 'butian', 'vulbox', 'self'].includes(tab) ? tab : 'changes';
+  const cleanLimit = Math.max(10, Math.min(250, Number(limit) || 150));
+  const qLower = String(q || '').trim().toLowerCase();
+  const indClean = String(industry || '').trim();
+
+  let rawEvents = [];
+  let rawProjects = [];
+  let source = 'vulnhot_src_live';
+
+  try {
+    const turboArr = await fetchVulnHotJson('/src-intel.data');
+    const decoded = decodeTurboStream(turboArr);
+    const payload = decoded?.['src-intel']?.data;
+    if (payload && Array.isArray(payload.projects?.items)) {
+      rawEvents = Array.isArray(payload.events?.items) ? payload.events.items : [];
+      rawProjects = payload.projects.items;
+    } else {
+      throw new Error('Unexpected src-intel payload');
+    }
+  } catch {
+    source = 'fallback_directory';
+    rawProjects = SRC_PORTAL_DIRECTORY.filter((p) => p.region === '国内').map((p, idx) => ({
+      id: `fallback_${idx}`,
+      source_key: 'self',
+      name: p.name,
+      url: p.url,
+      status: 'open',
+      reward_min: null,
+      reward_max: null,
+      meta: { industry: '综合', note: p.scope },
+      is_new: false,
+      changed_at: null,
+    }));
+  }
+
+  // Active projects match VulnHOT's exact tab rules (open + closed, excluding gone/duplicate)
+  const activeProjects = rawProjects
+    .filter((p) => p && (p.status === 'open' || p.status === 'closed'))
+    .map((p) => ({
+      id: p.id,
+      source_key: p.source_key || 'self',
+      source_label: SRC_SOURCE_LABELS[p.source_key] || p.source_key || 'SRC',
+      name: String(p.name || ''),
+      url: String(p.url || ''),
+      status: String(p.status || 'open'),
+      reward_min: typeof p.reward_min === 'number' ? p.reward_min : null,
+      reward_max: typeof p.reward_max === 'number' ? p.reward_max : null,
+      industry: String(p.meta?.industry || ''),
+      note: String(p.meta?.introduce || p.meta?.note || ''),
+      is_new: Boolean(p.is_new),
+      changed_at: p.changed_at || p.last_seen || p.first_seen || null,
+    }));
+
+  const butianAll = activeProjects.filter((p) => p.source_key === 'butian-exclusive');
+  const vulboxAll = activeProjects.filter((p) => p.source_key === 'vulbox-src');
+  const selfAll = activeProjects.filter((p) => p.source_key === 'self');
+
+  const eventsAll = rawEvents.map((e) => ({
+    id: e.id,
+    kind: e.kind === 'new' || e.kind === 'gone' ? e.kind : 'changed',
+    name: String(e.name || ''),
+    source_key: String(e.source_key || ''),
+    source_label: SRC_SOURCE_LABELS[e.source_key] || e.source_key || 'SRC',
+    url: String(e.url || ''),
+    created_at: e.created_at || new Date().toISOString(),
+    change_summary: formatSrcChangeSummary(e),
+  }));
+
+  // Industry distribution for 自建 SRC filter pills
+  const indCounts = new Map();
+  for (const p of selfAll) {
+    if (!p.industry) continue;
+    indCounts.set(p.industry, (indCounts.get(p.industry) || 0) + 1);
+  }
+  const industries = [...indCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => ({ name, count }));
+
+  // Filter events for changes tab
+  let filteredEvents = eventsAll;
+  if (qLower) {
+    filteredEvents = filteredEvents.filter((e) =>
+      `${e.name} ${e.source_label} ${e.change_summary}`.toLowerCase().includes(qLower)
+    );
+  }
+
+  // Select and filter projects for active tab
+  let filteredProjects =
+    cleanTab === 'butian' ? butianAll : cleanTab === 'vulbox' ? vulboxAll : selfAll;
+  if (cleanTab === 'self' && indClean) {
+    filteredProjects = filteredProjects.filter((p) => p.industry === indClean);
+  }
+  if (qLower) {
+    filteredProjects = filteredProjects.filter((p) =>
+      `${p.name} ${p.industry} ${p.note} ${p.url}`.toLowerCase().includes(qLower)
+    );
+  }
+
+  // Sort open projects before closed, then by reward_max desc / name
+  filteredProjects = [...filteredProjects].sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
+    if ((b.reward_max || 0) !== (a.reward_max || 0)) return (b.reward_max || 0) - (a.reward_max || 0);
+    return a.name.localeCompare(b.name, 'zh-CN');
   });
-  const { items: deduped, savedCount } = dedupeArticles(srcRaw);
-
-  const sourceCounts = new Map();
-  for (const a of deduped) {
-    const key = a.source_name || a.source_domain || 'SRC 情报源';
-    sourceCounts.set(key, (sourceCounts.get(key) || 0) + 1);
-  }
-
-  let filtered = deduped;
-  if (source && String(source).trim()) {
-    const sLower = String(source).trim().toLowerCase();
-    filtered = filtered.filter(
-      (a) =>
-        String(a.source_name || '').toLowerCase() === sLower ||
-        String(a.source_domain || '').toLowerCase().includes(sLower)
-    );
-  }
-  if (q && String(q).trim()) {
-    const qLower = String(q).trim().toLowerCase();
-    filtered = filtered.filter((a) =>
-      `${a.title || ''} ${a.summary || ''} ${(a.extracted_cves || []).join(' ')} ${(a.matched_components || []).join(' ')}`
-        .toLowerCase()
-        .includes(qLower)
-    );
-  }
 
   return {
-    items: filtered.slice(0, cleanLimit),
-    directory: SRC_PORTAL_DIRECTORY,
-    stats: {
-      totalItems: deduped.length,
-      dedupedSaved: savedCount,
-      cveLinked: deduped.filter((a) => Array.isArray(a.extracted_cves) && a.extracted_cves.length > 0).length,
-      sources: [...sourceCounts.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([name, count]) => ({ name, count })),
+    source,
+    scheduleNote: '每天 09:00 与 15:00 各抓取一次',
+    tab: cleanTab,
+    counts: {
+      changes: eventsAll.length,
+      butian: butianAll.length,
+      vulbox: vulboxAll.length,
+      self: selfAll.length,
     },
+    events: filteredEvents.slice(0, cleanLimit),
+    projects: filteredProjects.slice(0, cleanLimit),
+    industries,
+    directory: SRC_PORTAL_DIRECTORY,
   };
+}
+
+
+// =========================================================================
+// 8. Live VulnHOT Public API v1 Adapter (5m TTL cache + Local PG Fallback)
+//    Provides up-to-the-minute curated Chinese items, hot-topics, daily/weekly/monthly briefs.
+// =========================================================================
+const VULNHOT_BASE = (process.env.VULNHOT_API_BASE || 'https://vulnhot.com').replace(/\/+$/, '');
+const vulnhotCache = new Map();
+const VULNHOT_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+async function fetchVulnHotJson(apiPath) {
+  const cached = vulnhotCache.get(apiPath);
+  if (cached && Date.now() - cached.ts < VULNHOT_TTL_MS) {
+    return cached.data;
+  }
+  const url = `${VULNHOT_BASE}${apiPath}`;
+  const resp = await fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      'Accept-Encoding': 'gzip, br',
+      'User-Agent': 'AegisOps-Intel/1.0',
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!resp.ok) throw new Error(`VulnHOT HTTP ${resp.status}`);
+  const data = await resp.json();
+  vulnhotCache.set(apiPath, { ts: Date.now(), data });
+  return data;
+}
+
+function extractCvesFromText(text) {
+  return [...new Set((String(text || '').match(CVE_GLOBAL_RE) || []).map((c) => c.toUpperCase()))];
+}
+
+/**
+ * Curated Featured (mode=selected) or All Vuln Dynamics (mode=all) synced live from VulnHOT v1,
+ * falling back cleanly to local PostgreSQL rankings/articles if upstream is unreachable.
+ */
+export async function getVulnHotItems(
+  poolClient = pool,
+  { mode = 'selected', window: win = '7d', category = '', q = '', limit = 50 } = {}
+) {
+  const cleanMode = mode === 'all' ? 'all' : 'selected';
+  const cleanWin = win === '24h' ? '24h' : '7d';
+  const cleanLimit = Math.max(10, Math.min(80, Number(limit) || 50));
+
+  const qs = new URLSearchParams({ mode: cleanMode, window: cleanWin, limit: String(cleanLimit) });
+  if (category && ['exploited', 'poc', 'advisory', 'supply-chain', 'incident'].includes(category)) {
+    qs.set('category', category);
+  }
+  if (q && String(q).trim()) qs.set('q', String(q).trim());
+
+  try {
+    const data = await fetchVulnHotJson(`/api/v1/items?${qs.toString()}`);
+    const items = (data.items || []).map((it) => ({
+      id: it.id,
+      title: it.title,
+      originalTitle: it.originalTitle || '',
+      summary: it.summary || '',
+      reason: it.reason || '',
+      category: it.category || 'advisory',
+      score: typeof it.score === 'number' ? it.score : null,
+      selected: Boolean(it.selected),
+      sourceName: it.source?.name || 'VulnHOT',
+      url: it.links?.original || it.links?.aihot || '',
+      vulnhotUrl: it.links?.aihot || '',
+      publishedAt: it.publishedAt || it.discoveredAt || new Date().toISOString(),
+      cves: extractCvesFromText(`${it.title || ''} ${it.originalTitle || ''} ${it.summary || ''}`),
+    }));
+    return {
+      source: 'vulnhot_live',
+      mode: cleanMode,
+      window: cleanWin,
+      generatedAt: new Date().toISOString(),
+      total: items.length,
+      items,
+    };
+  } catch {
+    // Graceful local PG fallback
+    if (cleanMode === 'selected') {
+      const rankings = await getHotEnterpriseRankings({ days: cleanWin === '24h' ? 30 : 90, limit: cleanLimit });
+      const items = rankings.map((r) => ({
+        id: r.cve_id,
+        title: r.title,
+        originalTitle: r.title,
+        summary: r.ai_summary || r.action_reason || '',
+        reason: r.action_reason || '',
+        category: r.is_kev === 1 ? 'exploited' : r.has_working_poc ? 'poc' : 'advisory',
+        score: r.emergency_score,
+        selected: r.priority_tier === 'P0_IMMEDIATE',
+        sourceName: r.media_sources?.[0] || r.vendor || '本地情报库',
+        url: '',
+        vulnhotUrl: '',
+        publishedAt: r.published_date ? `${r.published_date}T00:00:00.000Z` : new Date().toISOString(),
+        cves: [r.cve_id],
+      }));
+      return { source: 'local_fallback', mode: cleanMode, window: cleanWin, generatedAt: new Date().toISOString(), total: items.length, items };
+    }
+    const feed = await getVulnDynamicsFeed(poolClient, { q, page: 1, pageSize: cleanLimit });
+    const items = feed.items.map((a) => ({
+      id: a.id,
+      title: a.title,
+      originalTitle: a.title,
+      summary: a.summary || '',
+      reason: '',
+      category: 'advisory',
+      score: null,
+      selected: false,
+      sourceName: a.source_name || a.source_domain,
+      url: a.url,
+      vulnhotUrl: '',
+      publishedAt: a.published_at,
+      cves: a.extracted_cves || [],
+    }));
+    return { source: 'local_fallback', mode: cleanMode, window: cleanWin, generatedAt: new Date().toISOString(), total: items.length, items };
+  }
+}
+
+/**
+ * Live Hot Topics (event-clustered Top ranking) synced from VulnHOT v1 + local cluster supplement.
+ */
+export async function getVulnHotTopics(poolClient = pool) {
+  try {
+    const [hotData, selData] = await Promise.all([
+      fetchVulnHotJson('/api/v1/hot-topics'),
+      fetchVulnHotJson('/api/v1/items?mode=selected&window=7d&limit=20').catch(() => ({ items: [] })),
+    ]);
+    const topics = (hotData.items || []).map((t) => ({
+      rank: t.rank,
+      id: t.id,
+      title: t.title,
+      sourceName: t.source?.name || '',
+      sourceCount: t.sourceCount || (t.sourceNames || []).length || 1,
+      sourceNames: t.sourceNames || (t.source?.name ? [t.source.name] : []),
+      latestAt: t.latestAt || new Date().toISOString(),
+      url: t.links?.original || t.links?.story || t.links?.aihot || '',
+      storyUrl: t.links?.story || '',
+      cves: extractCvesFromText(t.title),
+      isEventHot: true,
+    }));
+
+    // Supplement with top scored selected items so the Hot Ranking always has a rich Top 15 list
+    const seen = new Set(topics.map((t) => t.id));
+    for (const it of selData.items || []) {
+      if (topics.length >= 15) break;
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      topics.push({
+        rank: topics.length + 1,
+        id: it.id,
+        title: it.title,
+        summary: it.summary || '',
+        reason: it.reason || '',
+        category: it.category || 'advisory',
+        score: it.score ?? null,
+        sourceName: it.source?.name || '',
+        sourceCount: 1,
+        sourceNames: it.source?.name ? [it.source.name] : [],
+        latestAt: it.publishedAt || it.discoveredAt || new Date().toISOString(),
+        url: it.links?.original || it.links?.aihot || '',
+        storyUrl: it.links?.aihot || '',
+        cves: extractCvesFromText(`${it.title || ''} ${it.originalTitle || ''}`),
+        isEventHot: false,
+      });
+    }
+
+    return {
+      source: 'vulnhot_live',
+      generatedAt: new Date().toISOString(),
+      count: topics.length,
+      items: topics,
+    };
+  } catch {
+    const rankings = await getHotEnterpriseRankings({ days: 90, limit: 20 });
+    return {
+      source: 'local_fallback',
+      generatedAt: new Date().toISOString(),
+      count: rankings.length,
+      items: rankings.map((r, i) => ({
+        rank: i + 1,
+        id: r.cve_id,
+        title: r.title,
+        summary: r.action_reason || '',
+        category: r.is_kev === 1 ? 'exploited' : r.has_working_poc ? 'poc' : 'advisory',
+        score: r.emergency_score,
+        sourceName: r.media_sources?.[0] || r.vendor || '本地库',
+        sourceCount: Math.max(1, r.media_sources?.length || 1),
+        sourceNames: r.media_sources || [],
+        latestAt: r.published_date ? `${r.published_date}T00:00:00.000Z` : new Date().toISOString(),
+        url: '',
+        storyUrl: '',
+        cves: [r.cve_id],
+        isEventHot: true,
+      })),
+    };
+  }
+}
+
+/**
+ * Live Daily / Weekly / Monthly Archive Index (for interactive Calendar & Issue Navigator).
+ */
+export async function getVulnHotBriefArchive(period = 'daily') {
+  const cleanPeriod = ['daily', 'weekly', 'monthly'].includes(period) ? period : 'daily';
+  const endpoint =
+    cleanPeriod === 'weekly'
+      ? '/api/v1/weeklies?limit=24'
+      : cleanPeriod === 'monthly'
+      ? '/api/v1/monthlies?limit=24'
+      : '/api/v1/dailies?limit=60';
+  try {
+    const data = await fetchVulnHotJson(endpoint);
+    const items = (data.items || []).map((it) => ({
+      key: it.date || it.week || it.month || '',
+      label: it.date || it.week || it.month || '',
+      periodStart: it.periodStart || it.date || '',
+      periodEnd: it.periodEnd || it.date || '',
+      headline: it.leadTitle || it.headline || '',
+      generatedAt: it.generatedAt || '',
+    }));
+    return { source: 'vulnhot_live', period: cleanPeriod, count: items.length, items };
+  } catch {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      source: 'local_fallback',
+      period: cleanPeriod,
+      count: 1,
+      items: [{ key: today, label: today, periodStart: today, periodEnd: today, headline: '今日安全漏洞简报', generatedAt: new Date().toISOString() }],
+    };
+  }
+}
+
+/**
+ * Live Daily / Weekly / Monthly Brief (latest or specific historical key) synced from VulnHOT v1.
+ */
+export async function getVulnHotBrief(poolClient = pool, period = 'daily', key = '') {
+  const cleanPeriod = ['daily', 'weekly', 'monthly'].includes(period) ? period : 'daily';
+  const cleanKey = String(key || '').trim();
+  const safeKey =
+    cleanPeriod === 'daily' && /^\d{4}-\d{2}-\d{2}$/.test(cleanKey)
+      ? cleanKey
+      : cleanPeriod === 'weekly' && /^\d{4}-W\d{2}$/.test(cleanKey)
+      ? cleanKey
+      : cleanPeriod === 'monthly' && /^\d{4}-\d{2}$/.test(cleanKey)
+      ? cleanKey
+      : '';
+
+  const endpoint =
+    cleanPeriod === 'weekly'
+      ? safeKey ? `/api/v1/weeklies/${safeKey}` : '/api/v1/weeklies/latest'
+      : cleanPeriod === 'monthly'
+      ? safeKey ? `/api/v1/monthlies/${safeKey}` : '/api/v1/monthlies/latest'
+      : safeKey ? `/api/v1/dailies/${safeKey}` : '/api/v1/dailies/latest';
+
+  try {
+    const data = await fetchVulnHotJson(endpoint);
+    const rep = data.report || {};
+    const sections = (rep.sections || []).map((sec) => ({
+      label: sec.label || '漏洞动态',
+      items: (sec.items || []).map((it) => ({
+        title: it.title,
+        summary: it.summary || '',
+        sourceName: it.source?.name || '',
+        url: it.links?.original || it.links?.aihot || '',
+        cves: extractCvesFromText(`${it.title || ''} ${it.summary || ''}`),
+      })),
+    }));
+    const issueKey = rep.date || rep.week || rep.month || safeKey || new Date().toISOString().slice(0, 10);
+    const mdLines = [
+      `# 漏洞${cleanPeriod === 'weekly' ? '周报' : cleanPeriod === 'monthly' ? '月报' : '日报'} (${issueKey})`,
+      '',
+      ...(rep.lead ? [`## 今日头条：${rep.lead.title}`, '', rep.lead.leadParagraph || rep.lead.summary || '', ''] : []),
+      ...(rep.overview ? [rep.overview, ''] : []),
+      ...sections.flatMap((s) => [
+        `## ${s.label}`,
+        ...s.items.map((i, idx) => `${idx + 1}. **${i.title}**（${i.sourceName}）\n   ${i.summary}`),
+        '',
+      ]),
+    ];
+    return {
+      source: 'vulnhot_live',
+      period: cleanPeriod,
+      date: issueKey,
+      periodStart: rep.periodStart || rep.windowStart || '',
+      periodEnd: rep.periodEnd || rep.windowEnd || '',
+      generatedAt: rep.generatedAt || new Date().toISOString(),
+      lead: rep.lead || null,
+      overview: rep.overview || '',
+      sections,
+      markdown: mdLines.join('\n'),
+    };
+  } catch {
+    const rankings = await getHotEnterpriseRankings({ days: 30, limit: 40 });
+    const brief = buildDailyIntelBrief(rankings, []);
+    return {
+      source: 'local_fallback',
+      period: cleanPeriod,
+      date: brief.date,
+      generatedAt: brief.generated_at,
+      lead: brief.act_today_items[0]
+        ? { title: brief.act_today_items[0].title, leadParagraph: brief.act_today_items[0].action_reason }
+        : null,
+      overview: '',
+      sections: [
+        {
+          label: '在野利用与紧急修补',
+          items: brief.act_today_items.map((r) => ({
+            title: `${r.cve_id} · ${r.title}`,
+            summary: r.action_reason || '',
+            sourceName: r.media_sources?.[0] || r.vendor || '',
+            url: '',
+            cves: [r.cve_id],
+          })),
+        },
+        {
+          label: '公开 PoC 与利用动态',
+          items: brief.new_poc_items.map((r) => ({
+            title: `${r.cve_id} · ${r.title}`,
+            summary: `CVSS ${r.cvss_v3_score ?? '-'} · EPSS ${((r.epss_score || 0) * 100).toFixed(1)}% · PoC ${r.poc_count || 1}`,
+            sourceName: r.vendor || '',
+            url: '',
+            cves: [r.cve_id],
+          })),
+        },
+      ],
+      markdown: brief.markdown,
+    };
+  }
 }

@@ -79,7 +79,7 @@ const HOT_INTEL_LABELS: Record<HotIntelSection, string> = {
   featured: '精选',
   feed: '全部漏洞动态',
   rankings: '热点榜',
-  daily: '漏洞日报',
+  daily: '漏洞报告',
   poc: 'POC 索引',
   src: 'SRC 情报',
 };
@@ -89,7 +89,7 @@ const QUICK_NAV_COMMANDS: Array<{ id: string; label: string; keywords: string; t
   { id: 'cmd-hot-featured', label: '情报精选', keywords: 'featured 精选 必看 情报', tab: 'hot_intel', hotSection: 'featured', hint: '情报' },
   { id: 'cmd-hot-feed', label: '全部漏洞动态', keywords: 'feed 动态 资讯 情报', tab: 'hot_intel', hotSection: 'feed', hint: '情报' },
   { id: 'cmd-hot-rankings', label: '热点榜 (热点情报)', keywords: 'hot rankings 热点 热点榜 聚簇', tab: 'hot_intel', hotSection: 'rankings', hint: '情报' },
-  { id: 'cmd-hot-daily', label: '漏洞日报', keywords: 'daily brief 日报 简报', tab: 'hot_intel', hotSection: 'daily', hint: '情报' },
+  { id: 'cmd-hot-daily', label: '漏洞报告 (日/周/月报)', keywords: 'daily weekly monthly brief 报告 日报 周报 月报 日历', tab: 'hot_intel', hotSection: 'daily', hint: '情报' },
   { id: 'cmd-hot-poc', label: 'POC 索引', keywords: 'poc exploit 索引 github', tab: 'hot_intel', hotSection: 'poc', hint: '情报' },
   { id: 'cmd-hot-src', label: 'SRC 情报', keywords: 'src msrc cisa 通告', tab: 'hot_intel', hotSection: 'src', hint: '情报' },
   { id: 'cmd-vulns', label: '漏洞情报库', keywords: 'cve vuln 漏洞 情报库', tab: 'vulnerabilities', hint: '情报' },
@@ -717,6 +717,7 @@ export default function App() {
               activeTab === 'assets' ||
               activeTab === 'security_events' ||
               activeTab === 'soar' ||
+              (activeTab === 'hot_intel' && hotIntelSection === 'daily') ||
               (activeTab === 'edr' && (exposureSection === 'vulns' || exposureSection === 'ports' || exposureSection === 'weak_pass'));
             if (hasInlineTitle) return null;
             return (

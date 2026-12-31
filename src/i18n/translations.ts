@@ -190,6 +190,7 @@ export const EXACT_ZH_EN: Record<string, string> = {
   '全部漏洞动态': 'All Vuln Feed',
   '热点榜': 'Hot Rankings',
   '漏洞日报': 'Daily Brief',
+  '漏洞报告': 'Vulnerability Reports',
   'POC 索引': 'PoC Index',
   'SRC 情报': 'SRC Intel',
   '钉钉/飞书/企微/短信/邮件': 'DingTalk / Feishu / WeCom / SMS / Email',

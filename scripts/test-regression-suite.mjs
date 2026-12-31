@@ -526,7 +526,7 @@ await test('intel subscription: 侧边栏改名情报订阅、保留漏洞趋势
   assert.ok(serverIndexSrc.includes("'/api/hot-intel/src-intel'"), 'must expose src-intel endpoint');
 });
 
-const { getPocIndex, getSrcIntelFeed, getVulnDynamicsFeed } = await import('../server/services/hotIntelEngine.js');
+const { decodeTurboStream, getPocIndex, getSrcIntelFeed, getVulnDynamicsFeed } = await import('../server/services/hotIntelEngine.js');
 
 await test('hotIntelEngine: POC 索引(推荐排序+分页)、SRC 情报(去噪+导航)与独立动态流正常，前端包含全部 6 个独立专区', async () => {
   const fakePool = {
@@ -565,22 +565,30 @@ await test('hotIntelEngine: POC 索引(推荐排序+分页)、SRC 情报(去噪+
   assert.equal(poc.stats.totalPocs, 1);
   assert.ok(poc.items[0].matched_components.includes('OpenSSH'));
 
-  const src = await getSrcIntelFeed(fakePool, {});
-  assert.equal(src.items.length, 1, 'non-advisory general FreeBuf article must be filtered out of SRC intel');
-  assert.equal(src.items[0].source_name, 'Microsoft MSRC');
-  assert.ok(Array.isArray(src.directory) && src.directory.length >= 8, 'SRC directory must list major domestic & global SRCs');
+  const decodedTurbo = decodeTurboStream([{ _1: 2 }, 'hello', { _3: 4 }, 'name', 'TSRC']);
+  assert.equal(decodedTurbo?.hello?.name, 'TSRC', 'decodeTurboStream must resolve flat turbo-stream arrays');
+
+  const src = await getSrcIntelFeed(fakePool, { tab: 'self' });
+  assert.ok(src.counts && typeof src.counts.self === 'number' && src.counts.self > 0, 'SRC intel must expose active self-built SRC count');
+  assert.ok(Array.isArray(src.events), 'SRC intel must expose change events array');
+  assert.ok(Array.isArray(src.projects) && src.projects.length > 0, 'SRC intel must return domestic SRC projects');
+  assert.ok(Array.isArray(src.industries), 'SRC intel must expose industry filter distribution');
 
   const feed = await getVulnDynamicsFeed(fakePool, { hasCve: true, page: 1, pageSize: 10 });
   assert.equal(feed.items.length, 1);
   assert.equal(feed.total, 1);
 
+  assert.ok(serverIndexSrc.includes("'/api/hot-intel/vulnhot/items'"), 'must expose vulnhot items endpoint');
+  assert.ok(serverIndexSrc.includes("'/api/hot-intel/vulnhot/hot-topics'"), 'must expose vulnhot hot-topics endpoint');
+  assert.ok(serverIndexSrc.includes("'/api/hot-intel/vulnhot/brief'"), 'must expose vulnhot brief endpoint');
+  assert.ok(serverIndexSrc.includes("'/api/hot-intel/vulnhot/brief-archive'"), 'must expose vulnhot brief-archive endpoint');
   const sidebarSrc = fs.readFileSync(path.join(rootDir, 'src/components/SidebarNav.tsx'), 'utf8');
-  for (const label of ['精选', '全部漏洞动态', '热点榜', '漏洞日报', 'POC 索引', 'SRC 情报']) {
+  for (const label of ['精选', '全部漏洞动态', '热点榜', '漏洞报告', 'POC 索引', 'SRC 情报']) {
     assert.ok(sidebarSrc.includes(`label: '${label}'`), `SidebarNav missing independent menu: ${label}`);
   }
   const hotViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/HotIntelView.tsx'), 'utf8');
-  for (const label of ['情报精选', '全部漏洞动态', '热点榜', '漏洞日报', 'POC 索引', 'SRC 情报']) {
-    assert.ok(hotViewSrc.includes(label), `HotIntelView missing section: ${label}`);
+  for (const label of ['为什么值得看', '当前热点榜', '日报', '周报', '月报', '往期', '今日看点', '本期版面', '国内 SRC 情报', '最新变化', '补天专属', '漏洞盒子', '自建 SRC']) {
+    assert.ok(hotViewSrc.includes(label), `HotIntelView missing vulnhot section marker: ${label}`);
   }
 });
 

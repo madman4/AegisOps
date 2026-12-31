@@ -87,6 +87,10 @@ import {
   getPocIndex,
   getSrcIntelFeed,
   getVulnDynamicsFeed,
+  getVulnHotBrief,
+  getVulnHotBriefArchive,
+  getVulnHotItems,
+  getVulnHotTopics,
   INTEL_MEDIA_FEEDS,
   recordHotspotClick,
   refreshHotIntelFeeds,
@@ -2148,6 +2152,46 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
   }
 });
 
+// Live VulnHOT-aligned Endpoints (Featured, All Dynamics, Hot Topics, Daily/Weekly/Monthly Brief)
+app.get('/api/hot-intel/vulnhot/items', async (req, res, next) => {
+  try {
+    const data = await getVulnHotItems(pool, {
+      mode: String(req.query.mode || 'selected'),
+      window: String(req.query.window || '7d'),
+      category: String(req.query.category || ''),
+      q: String(req.query.q || ''),
+      limit: Number(req.query.limit) || 50,
+    });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/hot-intel/vulnhot/hot-topics', async (_req, res, next) => {
+  try {
+    res.json(await getVulnHotTopics(pool));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/hot-intel/vulnhot/brief', async (req, res, next) => {
+  try {
+    res.json(await getVulnHotBrief(pool, String(req.query.period || 'daily'), String(req.query.key || '')));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/hot-intel/vulnhot/brief-archive', async (req, res, next) => {
+  try {
+    res.json(await getVulnHotBriefArchive(String(req.query.period || 'daily')));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Fast standalone paginated & deduped vulnerability dynamics feed
 app.get('/api/hot-intel/feed', async (req, res, next) => {
   try {
@@ -2182,13 +2226,14 @@ app.get('/api/hot-intel/poc-index', async (req, res, next) => {
   }
 });
 
-// Domestic & Global SRC / Official Advisory Intelligence Feed
+// Domestic SRC Intelligence Feed (VulnHOT /src-intel.data: changes, butian, vulbox, self-built SRC)
 app.get('/api/hot-intel/src-intel', async (req, res, next) => {
   try {
     const data = await getSrcIntelFeed(pool, {
-      source: String(req.query.source || ''),
+      tab: String(req.query.tab || 'changes'),
       q: String(req.query.q || ''),
-      limit: Number(req.query.limit) || 60,
+      industry: String(req.query.industry || ''),
+      limit: Number(req.query.limit) || 150,
     });
     res.json(data);
   } catch (err) {
