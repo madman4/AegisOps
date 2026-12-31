@@ -23,8 +23,12 @@ const STORAGE_KEY = 'vulnlens_lang';
 const originalTextMap = new WeakMap<Text, string>();
 const originalAttrMap = new WeakMap<Element, Record<string, string>>();
 
-const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'NOSCRIPT']);
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'NOSCRIPT', 'SVG']);
 const TRANSLATABLE_ATTRS = ['placeholder', 'title', 'aria-label'];
+const HAS_CJK = /[\u4e00-\u9fff]/;
+
+// Re-entrancy guard prevents our own DOM writes from triggering MutationObserver & corrupting originalTextMap
+let isApplying = false;
 
 function shouldSkipElement(el: Element | null): boolean {
   let curr: Element | null = el;
@@ -34,6 +38,34 @@ function shouldSkipElement(el: Element | null): boolean {
     curr = curr.parentElement;
   }
   return false;
+}
+
+function applyAttrsToElement(el: Element, lang: AppLang) {
+  const attrs =
+    el.tagName === 'INPUT' && (el.getAttribute('type') === 'button' || el.getAttribute('type') === 'submit')
+      ? [...TRANSLATABLE_ATTRS, 'value']
+      : TRANSLATABLE_ATTRS;
+
+  for (const attr of attrs) {
+    const val = el.getAttribute(attr);
+    if (!val) continue;
+    let store = originalAttrMap.get(el);
+    if (lang === 'en') {
+      if (!store) {
+        store = {};
+        originalAttrMap.set(el, store);
+      }
+      if (!store[attr] || (!isApplying && HAS_CJK.test(val))) {
+        store[attr] = val;
+      }
+      const translated = translateZhToEn(store[attr]);
+      if (translated !== val) {
+        el.setAttribute(attr, translated);
+      }
+    } else if (store && store[attr] !== undefined && store[attr] !== val) {
+      el.setAttribute(attr, store[attr]);
+    }
+  }
 }
 
 function applyLangToNode(node: Node, lang: AppLang) {
@@ -46,9 +78,10 @@ function applyLangToNode(node: Node, lang: AppLang) {
     if (lang === 'en') {
       if (!originalTextMap.has(textNode)) {
         originalTextMap.set(textNode, current);
-      } else {
-        // If React updated this text node with new Chinese text, refresh its stored original
-        if (/[\u4e00-\u9fff]/.test(current)) {
+      } else if (!isApplying && HAS_CJK.test(current)) {
+        // React replaced this text node with fresh Chinese text; refresh stored original
+        const prevOrig = originalTextMap.get(textNode);
+        if (prevOrig !== current && translateZhToEn(prevOrig || '') !== current) {
           originalTextMap.set(textNode, current);
         }
       }
@@ -68,8 +101,8 @@ function applyLangToNode(node: Node, lang: AppLang) {
 
   if (node.nodeType === Node.ELEMENT_NODE) {
     const el = node as Element;
-    if (SKIP_TAGS.has(el.tagName) || el.getAttribute('data-no-i18n') === 'true') {
-      // Still translate placeholder on textarea if present
+    if (el.getAttribute('data-no-i18n') === 'true') return;
+    if (SKIP_TAGS.has(el.tagName)) {
       if (el.tagName === 'TEXTAREA') {
         applyAttrsToElement(el, lang);
       }
@@ -78,29 +111,6 @@ function applyLangToNode(node: Node, lang: AppLang) {
     applyAttrsToElement(el, lang);
     for (let i = 0; i < el.childNodes.length; i++) {
       applyLangToNode(el.childNodes[i], lang);
-    }
-  }
-}
-
-function applyAttrsToElement(el: Element, lang: AppLang) {
-  for (const attr of TRANSLATABLE_ATTRS) {
-    const val = el.getAttribute(attr);
-    if (!val) continue;
-    let store = originalAttrMap.get(el);
-    if (lang === 'en') {
-      if (!store) {
-        store = {};
-        originalAttrMap.set(el, store);
-      }
-      if (!store[attr] || /[\u4e00-\u9fff]/.test(val)) {
-        store[attr] = val;
-      }
-      const translated = translateZhToEn(store[attr]);
-      if (translated !== val) {
-        el.setAttribute(attr, translated);
-      }
-    } else if (store && store[attr] !== undefined && store[attr] !== val) {
-      el.setAttribute(attr, store[attr]);
     }
   }
 }
@@ -141,24 +151,25 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
     document.title =
       lang === 'en'
-        ? 'AegisOps — Enterprise SecOps, Attack Surface & SOAR Platform'
+        ? 'AegisOps — Risk-Driven SecOps & SOAR Platform'
         : 'AegisOps — 基于风险驱动的安全运营平台';
 
-    const root = document.getElementById('root') || document.body;
-    applyLangToNode(root, lang);
+    // Observe document.body so portals, modals, and toasts outside #root are also translated
+    const root = document.body;
+    isApplying = true;
+    try {
+      applyLangToNode(root, lang);
+    } finally {
+      isApplying = false;
+    }
 
     if (lang !== 'en') return;
 
     let scheduled = false;
     const pending = new Set<Node>();
 
-    const flush = () => {
-      scheduled = false;
-      pending.forEach((n) => applyLangToNode(n, 'en'));
-      pending.clear();
-    };
-
     const observer = new MutationObserver((mutations) => {
+      if (isApplying) return;
       for (const m of mutations) {
         if (m.type === 'characterData') {
           pending.add(m.target);
@@ -170,7 +181,18 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (!scheduled && pending.size > 0) {
         scheduled = true;
-        requestAnimationFrame(flush);
+        requestAnimationFrame(() => {
+          scheduled = false;
+          isApplying = true;
+          try {
+            pending.forEach((n) => applyLangToNode(n, 'en'));
+            pending.clear();
+            // Discard any mutation records caused by our own writes
+            observer.takeRecords();
+          } finally {
+            isApplying = false;
+          }
+        });
       }
     });
 
@@ -179,7 +201,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: TRANSLATABLE_ATTRS,
+      attributeFilter: [...TRANSLATABLE_ATTRS, 'value'],
     });
 
     return () => observer.disconnect();

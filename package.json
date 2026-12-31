@@ -8,7 +8,7 @@
     "dev:server": "node server/index.js",
     "dev:client": "vite",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/review-invariants.mjs && node scripts/test-asset-inventory.mjs && node scripts/test-regression-suite.mjs",
+    "test": "node scripts/review-invariants.mjs && node scripts/test-asset-inventory.mjs && node scripts/test-regression-suite.mjs && node scripts/audit-i18n.mjs --min 75",
     "bench": "node scripts/bench-performance.mjs",
     "build": "npm run typecheck && vite build",
     "start": "NODE_ENV=production node server/index.js",
