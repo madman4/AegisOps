@@ -86,6 +86,7 @@ import {
   getMediaFeeds,
   getPocIndex,
   getSrcIntelFeed,
+  getVulnDynamicsFeed,
   INTEL_MEDIA_FEEDS,
   recordHotspotClick,
   refreshHotIntelFeeds,
@@ -2111,6 +2112,14 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
     const featured = rankings
       .filter((r) => r.act_today || (r.emergency_score >= 68 && (r.has_working_poc || r.media_mentions > 0)))
       .slice(0, 20);
+    const persistedRefreshAt =
+      getLastHotIntelRefreshAt() ||
+      feeds
+        .map((f) => f.last_synced_at)
+        .filter(Boolean)
+        .sort()
+        .at(-1) ||
+      null;
 
     res.json({
       featured,
@@ -2131,7 +2140,7 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
         clusterCount: clusters.length,
         dedupedSaved,
         totalComponents: ENTERPRISE_COMPONENT_GROUPS.reduce((acc, g) => acc + g.items.length, 0),
-        lastRefreshedAt: getLastHotIntelRefreshAt(),
+        lastRefreshedAt: persistedRefreshAt,
       },
     });
   } catch (err) {
@@ -2139,14 +2148,33 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
   }
 });
 
-// Global Public PoC / Exploit / Nuclei Index
+// Fast standalone paginated & deduped vulnerability dynamics feed
+app.get('/api/hot-intel/feed', async (req, res, next) => {
+  try {
+    const data = await getVulnDynamicsFeed(pool, {
+      source: String(req.query.source || ''),
+      q: String(req.query.q || ''),
+      hasCve: String(req.query.has_cve || '') === 'true',
+      page: Number(req.query.page) || 1,
+      pageSize: Number(req.query.pageSize) || 25,
+    });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Global Public PoC / Exploit / Nuclei Index (with sort & pagination)
 app.get('/api/hot-intel/poc-index', async (req, res, next) => {
   try {
     const data = await getPocIndex(pool, {
       q: String(req.query.q || ''),
       source: String(req.query.source || ''),
       verifiedOnly: String(req.query.verified || '') === 'true',
-      limit: Number(req.query.limit) || 60,
+      sort: String(req.query.sort || 'recommended'),
+      page: Number(req.query.page) || 1,
+      pageSize: Number(req.query.pageSize) || 30,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
     });
     res.json(data);
   } catch (err) {

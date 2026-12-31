@@ -526,47 +526,61 @@ await test('intel subscription: 侧边栏改名情报订阅、保留漏洞趋势
   assert.ok(serverIndexSrc.includes("'/api/hot-intel/src-intel'"), 'must expose src-intel endpoint');
 });
 
-const { getPocIndex, getSrcIntelFeed } = await import('../server/services/hotIntelEngine.js');
+const { getPocIndex, getSrcIntelFeed, getVulnDynamicsFeed } = await import('../server/services/hotIntelEngine.js');
 
-await test('hotIntelEngine: POC 索引与 SRC 情报后端聚合与过滤正常，前端包含全部 6 个独立专区', async () => {
+await test('hotIntelEngine: POC 索引(推荐排序+分页)、SRC 情报(去噪+导航)与独立动态流正常，前端包含全部 6 个独立专区', async () => {
   const fakePool = {
     async query(sql) {
+      if (sql.includes('FROM poc_evidences pe') && sql.includes('COUNT(*)::int AS total')) {
+        return { rows: [{ total: 1 }] };
+      }
       if (sql.includes('FROM poc_evidences pe')) {
+        assert.ok(sql.includes("CASE WHEN pe.source = 'CISA KEV' THEN 0 ELSE 1 END"), 'recommended sort must prioritize executable PoCs over generic KEV links');
         return {
           rows: [
-            { id: 1, cve_id: 'CVE-2026-9001', source: 'GitHub', tier: 1, poc_title: 'OpenSSH RCE PoC', url: 'https://github.com/test/poc', stars: 250, verified: 1, vendor: 'OpenBSD', product: 'OpenSSH', vuln_title: 'OpenSSH RCE', severity: 'CRITICAL' },
+            { id: 1, cve_id: 'CVE-2026-9001', source: 'PoC-in-GitHub', tier: 1, poc_title: 'OpenSSH RCE PoC', url: 'https://github.com/test/poc', stars: 250, verified: 0, vendor: 'OpenBSD', product: 'OpenSSH', vuln_title: 'OpenSSH RCE', severity: 'CRITICAL' },
           ],
         };
       }
       if (sql.includes('AS total_pocs')) {
-        return { rows: [{ total_pocs: 1, verified_count: 1, total_cves: 1, top_stars: 250 }] };
+        return { rows: [{ total_pocs: 1, verified_count: 0, total_cves: 1, top_stars: 250 }] };
       }
       if (sql.includes('GROUP BY source')) {
-        return { rows: [{ source: 'GitHub', count: 1 }] };
+        return { rows: [{ source: 'PoC-in-GitHub', count: 1 }] };
       }
       if (sql.includes('FROM intel_articles')) {
         return {
           rows: [
             { id: 's1', source_domain: 'msrc.microsoft.com', source_name: 'Microsoft MSRC', title: 'MSRC Advisory CVE-2026-9001', url: 'https://msrc.microsoft.com/1', published_at: '2026-12-30T10:00:00Z', extracted_cves: ['CVE-2026-9001'], matched_components: ['OpenSSH'], authority_weight: 1.6 },
-            { id: 's2', source_domain: 'random.blog', source_name: 'Random Blog', title: 'Unrelated news', url: 'https://random.blog/2', published_at: '2026-12-30T09:00:00Z', extracted_cves: [], matched_components: [], authority_weight: 1.0 },
+            { id: 's2', source_domain: 'freebuf.com', source_name: 'FreeBuf', title: 'AI 大模型年度评测报告', url: 'https://freebuf.com/ai-eval', published_at: '2026-12-30T09:00:00Z', extracted_cves: [], matched_components: [], authority_weight: 1.4 },
           ],
         };
       }
       return { rows: [] };
     },
   };
-  const poc = await getPocIndex(fakePool, { q: 'OpenSSH' });
+  const poc = await getPocIndex(fakePool, { q: 'OpenSSH', sort: 'recommended', page: 1, pageSize: 20 });
   assert.equal(poc.items.length, 1);
+  assert.equal(poc.total, 1);
   assert.equal(poc.stats.totalPocs, 1);
   assert.ok(poc.items[0].matched_components.includes('OpenSSH'));
 
   const src = await getSrcIntelFeed(fakePool, {});
-  assert.equal(src.items.length, 1);
+  assert.equal(src.items.length, 1, 'non-advisory general FreeBuf article must be filtered out of SRC intel');
   assert.equal(src.items[0].source_name, 'Microsoft MSRC');
+  assert.ok(Array.isArray(src.directory) && src.directory.length >= 8, 'SRC directory must list major domestic & global SRCs');
 
-  const hotViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/HotIntelView.tsx'), 'utf8');
+  const feed = await getVulnDynamicsFeed(fakePool, { hasCve: true, page: 1, pageSize: 10 });
+  assert.equal(feed.items.length, 1);
+  assert.equal(feed.total, 1);
+
+  const sidebarSrc = fs.readFileSync(path.join(rootDir, 'src/components/SidebarNav.tsx'), 'utf8');
   for (const label of ['精选', '全部漏洞动态', '热点榜', '漏洞日报', 'POC 索引', 'SRC 情报']) {
-    assert.ok(hotViewSrc.includes(label), `HotIntelView missing tab: ${label}`);
+    assert.ok(sidebarSrc.includes(`label: '${label}'`), `SidebarNav missing independent menu: ${label}`);
+  }
+  const hotViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/HotIntelView.tsx'), 'utf8');
+  for (const label of ['情报精选', '全部漏洞动态', '热点榜', '漏洞日报', 'POC 索引', 'SRC 情报']) {
+    assert.ok(hotViewSrc.includes(label), `HotIntelView missing section: ${label}`);
   }
 });
 

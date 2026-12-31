@@ -1271,6 +1271,10 @@ export interface PocIndexItem {
 
 export interface PocIndexResponse {
   items: PocIndexItem[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
   stats: {
     totalPocs: number;
     verifiedCount: number;
@@ -1280,13 +1284,36 @@ export interface PocIndexResponse {
   };
 }
 
+export interface SrcPortalEntry {
+  id: string;
+  name: string;
+  region: string;
+  url: string;
+  scope: string;
+  badge: string;
+}
+
 export interface SrcIntelResponse {
   items: IntelArticle[];
+  directory?: SrcPortalEntry[];
   stats: {
     totalItems: number;
     dedupedSaved: number;
     cveLinked: number;
     sources: Array<{ name: string; count: number }>;
+  };
+}
+
+export interface VulnDynamicsFeedResponse {
+  items: IntelArticle[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  stats: {
+    totalDeduped: number;
+    dedupedSaved: number;
+    cveCount: number;
   };
 }
 
@@ -1317,16 +1344,38 @@ export function fetchDailyIntelBrief(days = 30): Promise<DailyIntelBrief> {
   return fetchJson(`/api/hot-intel/daily-brief?days=${days}`);
 }
 
+export function fetchVulnDynamicsFeed(params?: {
+  source?: string;
+  q?: string;
+  has_cve?: boolean;
+  page?: number;
+  pageSize?: number;
+}): Promise<VulnDynamicsFeedResponse> {
+  const qs = new URLSearchParams();
+  if (params?.source) qs.set('source', params.source);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.has_cve) qs.set('has_cve', 'true');
+  if (params?.page) qs.set('page', String(params.page));
+  if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+  return fetchJson(`/api/hot-intel/feed?${qs.toString()}`);
+}
+
 export function fetchPocIndex(params?: {
   q?: string;
   source?: string;
   verified?: boolean;
+  sort?: 'recommended' | 'stars' | 'latest' | 'cvss';
+  page?: number;
+  pageSize?: number;
   limit?: number;
 }): Promise<PocIndexResponse> {
   const qs = new URLSearchParams();
   if (params?.q) qs.set('q', params.q);
   if (params?.source) qs.set('source', params.source);
   if (params?.verified) qs.set('verified', 'true');
+  if (params?.sort) qs.set('sort', params.sort);
+  if (params?.page) qs.set('page', String(params.page));
+  if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
   if (params?.limit) qs.set('limit', String(params.limit));
   return fetchJson(`/api/hot-intel/poc-index?${qs.toString()}`);
 }

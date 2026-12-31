@@ -48,6 +48,7 @@ const VulnLibraryView = lazy(() => import('./components/VulnLibraryView').then((
 import type { AgenticSocSection, AgenticSocSubTab } from './components/AgenticSocView';
 import type { DataSecuritySection } from './components/DataSecurityView';
 import type { DefenseRulesSubTab } from './components/DefenseRulesView';
+import type { HotIntelSection } from './components/HotIntelView';
 import type { SecurityEventsSubView } from './components/SecurityEventsView';
 import { useI18n } from './i18n/I18nContext';
 import type { AuthUser, DashboardData, NavTab, Severity, TimeRange, VulnFilterState } from './types';
@@ -74,9 +75,23 @@ const VALID_NAV_TABS: ReadonlySet<string> = new Set<NavTab>([
   'agentic_soc', 'ai', 'sync', 'audit',
 ]);
 
-const QUICK_NAV_COMMANDS: Array<{ id: string; label: string; keywords: string; tab: NavTab; hint: string }> = [
+const HOT_INTEL_LABELS: Record<HotIntelSection, string> = {
+  featured: '精选',
+  feed: '全部漏洞动态',
+  rankings: '热点榜',
+  daily: '漏洞日报',
+  poc: 'POC 索引',
+  src: 'SRC 情报',
+};
+
+const QUICK_NAV_COMMANDS: Array<{ id: string; label: string; keywords: string; tab: NavTab; hotSection?: HotIntelSection; hint: string }> = [
   { id: 'cmd-dashboard', label: '态势大盘', keywords: 'dashboard overview 驾驶舱 总览 大盘', tab: 'dashboard', hint: '总览' },
-  { id: 'cmd-hot', label: '热点情报雷达', keywords: 'hot intel 热点 情报 舆情', tab: 'hot_intel', hint: '情报' },
+  { id: 'cmd-hot-featured', label: '情报精选', keywords: 'featured 精选 必看 情报', tab: 'hot_intel', hotSection: 'featured', hint: '情报' },
+  { id: 'cmd-hot-feed', label: '全部漏洞动态', keywords: 'feed 动态 资讯 情报', tab: 'hot_intel', hotSection: 'feed', hint: '情报' },
+  { id: 'cmd-hot-rankings', label: '热点榜 (热点情报)', keywords: 'hot rankings 热点 热点榜 聚簇', tab: 'hot_intel', hotSection: 'rankings', hint: '情报' },
+  { id: 'cmd-hot-daily', label: '漏洞日报', keywords: 'daily brief 日报 简报', tab: 'hot_intel', hotSection: 'daily', hint: '情报' },
+  { id: 'cmd-hot-poc', label: 'POC 索引', keywords: 'poc exploit 索引 github', tab: 'hot_intel', hotSection: 'poc', hint: '情报' },
+  { id: 'cmd-hot-src', label: 'SRC 情报', keywords: 'src msrc cisa 通告', tab: 'hot_intel', hotSection: 'src', hint: '情报' },
   { id: 'cmd-vulns', label: '漏洞情报库', keywords: 'cve vuln 漏洞 情报库', tab: 'vulnerabilities', hint: '情报' },
   { id: 'cmd-trends', label: '漏洞趋势分析', keywords: 'trends 趋势 图表', tab: 'trends', hint: '情报' },
   { id: 'cmd-exploits', label: 'PoC 利用库', keywords: 'poc exploit 利用', tab: 'exploits', hint: '情报' },
@@ -102,6 +117,7 @@ function readTabFromHash(): NavTab {
 export default function App() {
   const { lang, toggleLang } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>(() => readTabFromHash());
+  const [hotIntelSection, setHotIntelSection] = useState<HotIntelSection>('featured');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [defenseRulesTab, setDefenseRulesTab] = useState<DefenseRulesSubTab>('rules');
   const [defenseRulesTabNonce, setDefenseRulesTabNonce] = useState(0);
@@ -396,7 +412,7 @@ export default function App() {
     : activeTab === 'defense_rules' ? '防护规则'
     : activeTab === 'agentic_soc' ? (agenticSocSection === 'command' ? 'AgenticSOC' : AGENTIC_SOC_LABELS[agenticSocSection])
     : activeTab === 'trends' ? '漏洞趋势'
-    : activeTab === 'hot_intel' ? '热点情报'
+    : activeTab === 'hot_intel' ? HOT_INTEL_LABELS[hotIntelSection]
     : activeTab === 'vulnerabilities' ? '漏洞情报库'
     : activeTab === 'exploits' ? 'PoC利用'
     : activeTab === 'vendors' ? '厂商与生态'
@@ -423,6 +439,7 @@ export default function App() {
       {/* Alibaba Cloud-style Narrow Primary Icon Rail + 2nd/3rd-Level Drawer */}
       <SidebarNav
         activeTab={activeTab}
+        hotIntelSection={hotIntelSection}
         soarSection={soarSection}
         exposureSection={exposureSection}
         securityEventsSubView={securityEventsSubView}
@@ -434,6 +451,10 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectHotIntel={(sec) => {
+          setHotIntelSection(sec);
+          setActiveTab('hot_intel');
+        }}
         onSelectSoar={(sec) => {
           setAssetItemNumber('');
           setSoarSection(sec);
@@ -555,6 +576,7 @@ export default function App() {
                             onClick={() => {
                               setSearchFocused(false);
                               setGlobalQuery('');
+                              if (cmd.hotSection) setHotIntelSection(cmd.hotSection);
                               setActiveTab(cmd.tab);
                             }}
                             className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
@@ -796,6 +818,8 @@ export default function App() {
 
           {activeTab === 'hot_intel' && (
             <HotIntelView
+              activeSection={hotIntelSection}
+              onChangeSection={setHotIntelSection}
               onOpenCveDetail={setSelectedCveId}
               onStartSoarIncident={(cveId) => safeLaunchSoar({ cve_id: cveId, trigger_source: 'hot_intel_radar' })}
             />

@@ -1219,9 +1219,11 @@ export function clusterIntelEvents(articles = [], rankings = []) {
  */
 export function buildDailyIntelBrief(rankings = [], clusters = []) {
   const dateStr = new Date().toISOString().slice(0, 10);
-  const actTodayItems = rankings.filter((r) => r.act_today).slice(0, 8);
-  const newPocItems = rankings.filter((r) => r.has_working_poc).slice(0, 8);
-  const topClusters = clusters.slice(0, 6);
+  const allActToday = rankings.filter((r) => r.act_today);
+  const allWorkingPoc = rankings.filter((r) => r.has_working_poc);
+  const actTodayItems = allActToday.slice(0, 10);
+  const newPocItems = allWorkingPoc.slice(0, 10);
+  const topClusters = clusters.slice(0, 8);
 
   const compCounter = new Map();
   for (const r of rankings) {
@@ -1231,13 +1233,13 @@ export function buildDailyIntelBrief(rankings = [], clusters = []) {
   }
   const componentBreakdown = [...compCounter.entries()]
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 10)
+    .slice(0, 12)
     .map(([component, count]) => ({ component, count }));
 
   const mdLines = [
-    `# AegisOps 每日安全情报简报 (${dateStr})`,
+    `# AegisOps 每日安全漏洞情报简报 (${dateStr})`,
     '',
-    `> 规则引擎自动编排生成（零大模型延迟）· 今日必处置 **${actTodayItems.length}** 项 · 已有公开 PoC **${newPocItems.length}** 项 · 聚簇事件 **${clusters.length}** 起`,
+    `> 规则引擎确定性编排生成（零大模型延迟）· 今日必处置 **${allActToday.length}** 项 · 已有公开 PoC **${allWorkingPoc.length}** 项 · 聚簇事件 **${clusters.length}** 起`,
     '',
     '## 1. 今日必处置清单 (P0 Act Today)',
     ...(actTodayItems.length
@@ -1273,8 +1275,8 @@ export function buildDailyIntelBrief(rankings = [], clusters = []) {
     generated_at: new Date().toISOString(),
     summary: {
       total_ranked: rankings.length,
-      act_today_count: actTodayItems.length,
-      working_poc_count: newPocItems.length,
+      act_today_count: allActToday.length,
+      working_poc_count: allWorkingPoc.length,
       cluster_count: clusters.length,
     },
     act_today_items: actTodayItems,
@@ -1378,18 +1380,84 @@ export function buildIntelLlmsTxt(rankings = [], clusters = [], { baseUrl = 'htt
 
 
 // =========================================================================
-// 7. VulnHot-Style Global PoC Index & Domestic/Global SRC Intelligence
+// 7. VulnHot-Style Global PoC Index, Standalone Dynamics Feed & SRC Intelligence
 // =========================================================================
-const SRC_DOMAIN_RE =
-  /(cisa\.gov|msrc\.microsoft\.com|xz\.aliyun\.com|paper\.seebug\.org|secrss\.com|cloud\.google\.com|wiz\.io|freebuf\.com|src\.|security\.|cert\.)/i;
-const SRC_TITLE_RE =
-  /(SRC|安全响应|安全通告|安全公告|应急响应|Advisory|Bulletin|MSRC|CISA|先知|安全内参|Seebug|漏洞通告)/i;
+const SRC_OFFICIAL_DOMAIN_RE =
+  /(cisa\.gov|msrc\.microsoft\.com|xz\.aliyun\.com|paper\.seebug\.org|secrss\.com|cloud\.google\.com|wiz\.io|src\.|cert\.)/i;
+const SRC_ADVISORY_TITLE_RE =
+  /(SRC|安全响应|安全通告|安全公告|应急响应|Advisory|Bulletin|MSRC|CISA|漏洞通告|CVE-\d{4}-\d{4,7}|高危漏洞|0-?day|零日|补丁)/i;
+
+export const SRC_PORTAL_DIRECTORY = [
+  { id: 'cisa', name: 'CISA 官方通告', region: '国际', url: 'https://www.cisa.gov/news-events/cybersecurity-advisories', scope: 'KEV在野利用 · 关键基础设施通告', badge: '官方' },
+  { id: 'msrc', name: 'Microsoft MSRC', region: '国际', url: 'https://msrc.microsoft.com/update-guide', scope: 'Windows · .NET · Exchange · Azure', badge: '官方' },
+  { id: 'asrc', name: '阿里云先知 / ASRC', region: '国内', url: 'https://security.alibaba.com/', scope: '阿里云 · 淘宝 · 钉钉 · 先知众测', badge: 'SRC' },
+  { id: 'tsrc', name: '腾讯安全应急响应中心 TSRC', region: '国内', url: 'https://security.tencent.com/', scope: '微信 · 腾讯云 · QQ · 业务安全', badge: 'SRC' },
+  { id: 'psrc', name: '华为安全应急响应中心 PSRC', region: '国内', url: 'https://www.huawei.com/cn/psirt', scope: '鸿蒙 · 华为云 · 数通设备', badge: 'SRC' },
+  { id: 'bytedance', name: '字节跳动安全中心 ByteSRC', region: '国内', url: 'https://src.bytedance.com/', scope: '抖音 · 飞书 · 火山引擎', badge: 'SRC' },
+  { id: 'bsrc', name: '百度安全应急响应中心 BSRC', region: '国内', url: 'https://bsrc.baidu.com/', scope: '百度智能云 · 搜索 · Apollo', badge: 'SRC' },
+  { id: 'meituan', name: '美团安全应急响应中心', region: '国内', url: 'https://security.meituan.com/', scope: '美团核心业务 · 供应链系统', badge: 'SRC' },
+  { id: 'seebug', name: '知道创宇 Seebug / 补天', region: '国内', url: 'https://www.seebug.org/', scope: '国内漏洞库 · PoC 与安全研究', badge: '社区' },
+];
+
+/**
+ * Fast standalone paginated & deduped vulnerability dynamics feed (<10ms).
+ */
+export async function getVulnDynamicsFeed(
+  poolClient = pool,
+  { source = '', q = '', hasCve = false, page = 1, pageSize = 25 } = {}
+) {
+  const cleanPage = Math.max(1, Number(page) || 1);
+  const cleanSize = Math.max(10, Math.min(60, Number(pageSize) || 25));
+  const { rows } = await poolClient.query(
+    `SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 250`
+  );
+  const { items: deduped, savedCount } = dedupeArticles(rows);
+
+  let filtered = deduped;
+  if (source && String(source).trim()) {
+    const s = String(source).trim().toLowerCase();
+    filtered = filtered.filter(
+      (a) => String(a.source_domain || '').toLowerCase() === s || String(a.source_name || '').toLowerCase() === s
+    );
+  }
+  if (hasCve) {
+    filtered = filtered.filter((a) => Array.isArray(a.extracted_cves) && a.extracted_cves.length > 0);
+  }
+  if (q && String(q).trim()) {
+    const ql = String(q).trim().toLowerCase();
+    filtered = filtered.filter((a) =>
+      `${a.title || ''} ${a.summary || ''} ${a.source_name || ''} ${(a.extracted_cves || []).join(' ')} ${(a.matched_components || []).join(' ')}`
+        .toLowerCase()
+        .includes(ql)
+    );
+  }
+
+  const total = filtered.length;
+  const start = (cleanPage - 1) * cleanSize;
+  return {
+    items: filtered.slice(start, start + cleanSize),
+    total,
+    page: cleanPage,
+    pageSize: cleanSize,
+    totalPages: Math.max(1, Math.ceil(total / cleanSize)),
+    stats: {
+      totalDeduped: deduped.length,
+      dedupedSaved: savedCount,
+      cveCount: deduped.filter((a) => Array.isArray(a.extracted_cves) && a.extracted_cves.length > 0).length,
+    },
+  };
+}
 
 /**
  * Global Public PoC / Exploit / Nuclei Index backed by poc_evidences + vulnerabilities.
  */
-export async function getPocIndex(poolClient = pool, { q = '', source = '', verifiedOnly = false, limit = 60 } = {}) {
-  const cleanLimit = Math.max(10, Math.min(150, Number(limit) || 60));
+export async function getPocIndex(
+  poolClient = pool,
+  { q = '', source = '', verifiedOnly = false, sort = 'recommended', page = 1, pageSize = 30, limit } = {}
+) {
+  const cleanPage = Math.max(1, Number(page) || 1);
+  const cleanSize = Math.max(10, Math.min(100, Number(limit || pageSize) || 30));
+  const offset = (cleanPage - 1) * cleanSize;
   const where = [];
   const params = [];
   let idx = 1;
@@ -1410,9 +1478,21 @@ export async function getPocIndex(poolClient = pool, { q = '', source = '', veri
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  params.push(cleanLimit);
 
-  const [rowsRes, statsRes, sourcesRes] = await Promise.all([
+  const orderBy =
+    sort === 'stars'
+      ? `pe.stars DESC, v.cvss_v3_score DESC NULLS LAST, pe.id DESC`
+      : sort === 'latest'
+      ? `v.published_date DESC NULLS LAST, pe.stars DESC, pe.id DESC`
+      : sort === 'cvss'
+      ? `v.cvss_v3_score DESC NULLS LAST, pe.stars DESC, pe.id DESC`
+      : // 'recommended': real executable PoC/Nuclei/Exploit-DB ranked by stars & recency ahead of generic KEV catalog links
+        `CASE WHEN pe.source = 'CISA KEV' THEN 0 ELSE 1 END DESC, pe.stars DESC, pe.verified DESC, v.published_date DESC NULLS LAST`;
+
+  const countParams = [...params];
+  params.push(cleanSize, offset);
+
+  const [rowsRes, filteredCountRes, statsRes, sourcesRes] = await Promise.all([
     poolClient.query(
       `SELECT pe.id, pe.cve_id, pe.source, pe.tier, pe.ref_id, pe.title AS poc_title, pe.url,
               pe.stars, pe.verified, pe.snippet, pe.created_at,
@@ -1421,10 +1501,17 @@ export async function getPocIndex(poolClient = pool, { q = '', source = '', veri
        FROM poc_evidences pe
        LEFT JOIN vulnerabilities v ON v.cve_id = pe.cve_id
        ${whereSql}
-       ORDER BY pe.verified DESC, pe.stars DESC, pe.created_at DESC NULLS LAST
-       LIMIT $${idx}`,
+       ORDER BY ${orderBy}
+       LIMIT $${idx} OFFSET $${idx + 1}`,
       params
     ),
+    poolClient.query(
+      `SELECT COUNT(*)::int AS total
+       FROM poc_evidences pe
+       LEFT JOIN vulnerabilities v ON v.cve_id = pe.cve_id
+       ${whereSql}`,
+      countParams
+    ).catch(() => ({ rows: [{ total: 0 }] })),
     poolClient.query(`
       SELECT
         COUNT(*)::int AS total_pocs,
@@ -1441,6 +1528,7 @@ export async function getPocIndex(poolClient = pool, { q = '', source = '', veri
     `),
   ]);
 
+  const totalFiltered = filteredCountRes.rows[0]?.total || rowsRes.rows.length;
   return {
     items: rowsRes.rows.map((r) => ({
       ...r,
@@ -1450,6 +1538,10 @@ export async function getPocIndex(poolClient = pool, { q = '', source = '', veri
         title: `${r.vuln_title || ''} ${r.poc_title || ''}`,
       }),
     })),
+    total: totalFiltered,
+    page: cleanPage,
+    pageSize: cleanSize,
+    totalPages: Math.max(1, Math.ceil(totalFiltered / cleanSize)),
     stats: {
       totalPocs: statsRes.rows[0]?.total_pocs || 0,
       verifiedCount: statsRes.rows[0]?.verified_count || 0,
@@ -1462,16 +1554,20 @@ export async function getPocIndex(poolClient = pool, { q = '', source = '', veri
 
 /**
  * Domestic & Global SRC / Official Security Advisory Intelligence Feed.
+ * Filters strictly to official SRC/advisory sources or CVE/advisory-bearing reports (no general AI blog noise).
  */
 export async function getSrcIntelFeed(poolClient = pool, { source = '', q = '', limit = 60 } = {}) {
   const cleanLimit = Math.max(10, Math.min(120, Number(limit) || 60));
   const { rows } = await poolClient.query(
-    `SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 200`
+    `SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 250`
   );
 
-  const srcRaw = rows.filter(
-    (a) => SRC_DOMAIN_RE.test(String(a.source_domain || '')) || SRC_TITLE_RE.test(`${a.source_name || ''} ${a.title || ''}`)
-  );
+  const srcRaw = rows.filter((a) => {
+    const isOfficialSrc = SRC_OFFICIAL_DOMAIN_RE.test(String(a.source_domain || ''));
+    const hasCve = Array.isArray(a.extracted_cves) && a.extracted_cves.length > 0;
+    const isAdvisoryTitle = SRC_ADVISORY_TITLE_RE.test(`${a.title || ''} ${a.summary || ''}`);
+    return isOfficialSrc || hasCve || isAdvisoryTitle;
+  });
   const { items: deduped, savedCount } = dedupeArticles(srcRaw);
 
   const sourceCounts = new Map();
@@ -1500,6 +1596,7 @@ export async function getSrcIntelFeed(poolClient = pool, { source = '', q = '', 
 
   return {
     items: filtered.slice(0, cleanLimit),
+    directory: SRC_PORTAL_DIRECTORY,
     stats: {
       totalItems: deduped.length,
       dedupedSaved: savedCount,

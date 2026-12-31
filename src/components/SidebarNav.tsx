@@ -26,6 +26,7 @@ import type { NavTab } from '../types';
 import type { AgenticSocSection, AgenticSocSubTab } from './AgenticSocView';
 import type { DataSecuritySection } from './DataSecurityView';
 import type { DefenseRulesSubTab } from './DefenseRulesView';
+import type { HotIntelSection } from './HotIntelView';
 import type { SecurityEventsSubView } from './SecurityEventsView';
 
 type RailId =
@@ -63,6 +64,7 @@ type DrawerEntry =
 
 export interface SidebarNavProps {
   activeTab: NavTab;
+  hotIntelSection: HotIntelSection;
   soarSection: 'workbench' | 'command' | 'work_orders' | 'playbooks' | 'automation' | 'responders' | 'metrics';
   exposureSection: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline';
   securityEventsSubView: SecurityEventsSubView;
@@ -74,6 +76,7 @@ export interface SidebarNavProps {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onSelectTab: (tab: NavTab) => void;
+  onSelectHotIntel: (section: HotIntelSection) => void;
   onSelectSoar: (section: 'workbench' | 'command' | 'work_orders' | 'playbooks' | 'automation' | 'responders' | 'metrics') => void;
   onSelectExposure: (section: 'vulns' | 'ports' | 'acl_audit' | 'weak_pass' | 'config_baseline') => void;
   onSelectSecurityEvents: (subView: SecurityEventsSubView) => void;
@@ -117,6 +120,7 @@ function resolveActiveRail(activeTab: NavTab, soarSection?: string): RailId {
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   activeTab,
+  hotIntelSection,
   soarSection,
   exposureSection,
   securityEventsSubView,
@@ -128,6 +132,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   mobileOpen = false,
   onCloseMobile,
   onSelectTab,
+  onSelectHotIntel,
   onSelectSoar,
   onSelectExposure,
   onSelectSecurityEvents,
@@ -191,11 +196,61 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         {
           kind: 'leaf',
           item: {
-            id: 'hot_intel',
-            label: '热点情报',
-            hint: '精选·动态·热点榜·日报·PoC·SRC',
-            isActive: () => activeTab === 'hot_intel',
-            onClick: () => navigateLeaf(() => onSelectTab('hot_intel')),
+            id: 'hot_intel_featured',
+            label: '精选',
+            hint: '双维严选 · 今日必处置',
+            isActive: () => activeTab === 'hot_intel' && hotIntelSection === 'featured',
+            onClick: () => navigateLeaf(() => onSelectHotIntel('featured')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'hot_intel_feed',
+            label: '全部漏洞动态',
+            hint: '跨源去重实时资讯流',
+            isActive: () => activeTab === 'hot_intel' && hotIntelSection === 'feed',
+            onClick: () => navigateLeaf(() => onSelectHotIntel('feed')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'hot_intel_rankings',
+            label: '热点榜',
+            hint: '热点情报 · 事件聚簇',
+            isActive: () => activeTab === 'hot_intel' && hotIntelSection === 'rankings',
+            onClick: () => navigateLeaf(() => onSelectHotIntel('rankings')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'hot_intel_daily',
+            label: '漏洞日报',
+            hint: '每日规则简报 · Markdown',
+            isActive: () => activeTab === 'hot_intel' && hotIntelSection === 'daily',
+            onClick: () => navigateLeaf(() => onSelectHotIntel('daily')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'hot_intel_poc',
+            label: 'POC 索引',
+            hint: '全局公开 PoC / Exploit',
+            isActive: () => activeTab === 'hot_intel' && hotIntelSection === 'poc',
+            onClick: () => navigateLeaf(() => onSelectHotIntel('poc')),
+          },
+        },
+        {
+          kind: 'leaf',
+          item: {
+            id: 'hot_intel_src',
+            label: 'SRC 情报',
+            hint: '国内外 SRC 官方通告',
+            isActive: () => activeTab === 'hot_intel' && hotIntelSection === 'src',
+            onClick: () => navigateLeaf(() => onSelectHotIntel('src')),
           },
         },
         {
@@ -521,6 +576,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       soarSection,
       exposureSection,
       securityEventsSubView,
+      hotIntelSection,
       defenseRulesTab,
       dataSecSection,
       agenticSocSection,
