@@ -160,6 +160,51 @@ export interface PocEvidence {
   created_at: string;
 }
 
+export interface CveCorrelationSummary {
+  cveId: string;
+  matchTokens: string[];
+  matchedAssets: Array<{
+    id: string;
+    source: string;
+    name: string;
+    ip: string;
+    business_system: string;
+    owner: string;
+    criticality: string;
+    asset_type: string;
+    internet_exposed: boolean;
+  }>;
+  matchedEvents: Array<{
+    id: string;
+    event_no: string;
+    title: string;
+    severity: string;
+    status: string;
+    asset_name: string;
+    soar_incident_id: string | null;
+    soar_incident_no: string | null;
+    occurred_at: string;
+    source: string;
+  }>;
+  matchedIncidents: Array<{
+    id: string;
+    incident_no: string;
+    title: string;
+    severity: string;
+    status: string;
+    commander: string;
+    created_at: string;
+  }>;
+  matchedDefenseRules: Array<{
+    id: number | string;
+    rule_code: string;
+    product_type: string;
+    name: string;
+    action: string;
+    status: string;
+  }>;
+}
+
 export interface VulnerabilityDetail extends VulnerabilityItem {
   description: string;
   cvss_v3_vector: string | null;
@@ -171,6 +216,7 @@ export interface VulnerabilityDetail extends VulnerabilityItem {
   references: string[];
   osvAffected: OsvAffected[];
   pocEvidences: PocEvidence[];
+  correlation?: CveCorrelationSummary;
 }
 
 export interface VulnFilterState {

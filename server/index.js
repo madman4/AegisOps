@@ -1048,6 +1048,205 @@ app.get('/api/vulnerabilities', async (req, res, next) => {
   }
 });
 
+async function correlateCveOrAsset({ cveId = '', vendor = '', product = '', osvPackages = [], keyword = '', ip = '' } = {}) {
+  const cveNorm = String(cveId || '').trim().toUpperCase();
+  const tokens = new Set();
+  for (const raw of [vendor, product, keyword, ...(Array.isArray(osvPackages) ? osvPackages : [])]) {
+    const t = String(raw || '').trim();
+    if (t && t.length >= 2 && !['unknown', 'n/a', 'unspecified', 'other'].includes(t.toLowerCase())) {
+      tokens.add(t);
+    }
+  }
+  const tokenArr = [...tokens].slice(0, 6);
+  const ipClean = String(ip || '').trim();
+
+  const [uaRes, eaRes, evtRes, alertRes, incRes, ruleRes] = await Promise.all([
+    tokenArr.length || ipClean
+      ? pool
+          .query(
+            `SELECT asset_uuid, asset_type, display_name, primary_ip, business_system, owner_name, criticality, env, internet_exposed
+             FROM unified_assets
+             WHERE lifecycle_status = 'active'
+               AND (
+                 ($1 <> '' AND primary_ip = $1)
+                 OR ($2::text[] IS NOT NULL AND cardinality($2::text[]) > 0 AND EXISTS (
+                   SELECT 1 FROM unnest($2::text[]) AS tok
+                   WHERE display_name ILIKE '%' || tok || '%'
+                      OR business_system ILIKE '%' || tok || '%'
+                      OR COALESCE(fingerprints_json::text, '') ILIKE '%' || tok || '%'
+                      OR COALESCE(hostnames_json::text, '') ILIKE '%' || tok || '%'
+                 ))
+               )
+             ORDER BY CASE criticality WHEN 'P0' THEN 1 WHEN 'P1' THEN 2 WHEN 'P2' THEN 3 ELSE 4 END, last_seen_at DESC
+             LIMIT 20`,
+            [ipClean, tokenArr]
+          )
+          .catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
+    tokenArr.length || ipClean
+      ? pool
+          .query(
+            `SELECT id, hostname, ip_address, business_unit, owner, vendor, product, version, waf_protected
+             FROM enterprise_assets
+             WHERE ($1 <> '' AND ip_address = $1)
+                OR ($2::text[] IS NOT NULL AND cardinality($2::text[]) > 0 AND EXISTS (
+                  SELECT 1 FROM unnest($2::text[]) AS tok
+                  WHERE vendor ILIKE '%' || tok || '%'
+                     OR product ILIKE '%' || tok || '%'
+                     OR hostname ILIKE '%' || tok || '%'
+                ))
+             LIMIT 15`,
+            [ipClean, tokenArr]
+          )
+          .catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
+    cveNorm || ipClean
+      ? pool
+          .query(
+            `SELECT id, event_no, title, severity, status, asset_name, src_ip, dst_ip, cve_id, soar_incident_id, soar_incident_no, occurred_at
+             FROM security_events
+             WHERE ($1 <> '' AND UPPER(COALESCE(cve_id, '')) = $1)
+                OR ($2 <> '' AND (src_ip = $2 OR dst_ip = $2))
+             ORDER BY occurred_at DESC LIMIT 10`,
+            [cveNorm, ipClean]
+          )
+          .catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
+    cveNorm || ipClean
+      ? pool
+          .query(
+            `SELECT alert_id, title, severity, asset_name, src_ip, dst_ip, cve_id, triage_status, last_seen_at
+             FROM unified_alerts
+             WHERE ($1 <> '' AND UPPER(COALESCE(cve_id, '')) = $1)
+                OR ($2 <> '' AND (src_ip = $2 OR dst_ip = $2))
+             ORDER BY last_seen_at DESC LIMIT 10`,
+            [cveNorm, ipClean]
+          )
+          .catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
+    cveNorm
+      ? pool
+          .query(
+            `SELECT id, incident_no, title, severity, status, commander, created_at
+             FROM incidents
+             WHERE UPPER(COALESCE(cve_id, '')) = $1
+             ORDER BY created_at DESC LIMIT 5`,
+            [cveNorm]
+          )
+          .catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
+    cveNorm
+      ? pool
+          .query(
+            `SELECT id, rule_code, product_type, name, action, status
+             FROM defense_rules
+             WHERE UPPER(COALESCE(cve_id, '')) = $1
+             ORDER BY updated_at DESC LIMIT 10`,
+            [cveNorm]
+          )
+          .catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  const seenAssets = new Set();
+  const matchedAssets = [];
+  for (const a of uaRes.rows || []) {
+    const key = `${a.display_name || ''}|${a.primary_ip || ''}`.toLowerCase();
+    if (seenAssets.has(key)) continue;
+    seenAssets.add(key);
+    matchedAssets.push({
+      id: a.asset_uuid,
+      source: 'unified_assets',
+      name: a.display_name,
+      ip: a.primary_ip || '',
+      business_system: a.business_system || '',
+      owner: a.owner_name || '',
+      criticality: a.criticality || 'P2',
+      asset_type: a.asset_type || 'host',
+      internet_exposed: Boolean(a.internet_exposed),
+    });
+  }
+  for (const e of eaRes.rows || []) {
+    const key = `${e.hostname || ''}|${e.ip_address || ''}`.toLowerCase();
+    if (seenAssets.has(key)) continue;
+    seenAssets.add(key);
+    matchedAssets.push({
+      id: String(e.id),
+      source: 'enterprise_assets',
+      name: e.hostname,
+      ip: e.ip_address || '',
+      business_system: e.business_unit || '',
+      owner: e.owner || '',
+      criticality: e.waf_protected ? 'P1' : 'P2',
+      asset_type: 'host',
+      internet_exposed: false,
+    });
+  }
+
+  return {
+    cveId: cveNorm,
+    matchTokens: tokenArr,
+    matchedAssets,
+    matchedEvents: [
+      ...(evtRes.rows || []).map((ev) => ({
+        id: ev.id,
+        event_no: ev.event_no,
+        title: ev.title,
+        severity: ev.severity,
+        status: ev.status,
+        asset_name: ev.asset_name || ev.dst_ip || '',
+        soar_incident_id: ev.soar_incident_id || null,
+        soar_incident_no: ev.soar_incident_no || null,
+        occurred_at: ev.occurred_at,
+        source: 'security_events',
+      })),
+      ...(alertRes.rows || []).map((al) => ({
+        id: al.alert_id,
+        event_no: al.alert_id,
+        title: al.title,
+        severity: al.severity,
+        status: al.triage_status,
+        asset_name: al.asset_name || al.dst_ip || '',
+        soar_incident_id: null,
+        soar_incident_no: null,
+        occurred_at: al.last_seen_at,
+        source: 'unified_alerts',
+      })),
+    ].slice(0, 12),
+    matchedIncidents: incRes.rows || [],
+    matchedDefenseRules: ruleRes.rows || [],
+  };
+}
+
+// 4a. Unified Cross-Module Correlation Analysis (Intel / Events / Vulns <-> Asset Center <-> SOAR)
+app.get('/api/correlation/analyze', async (req, res, next) => {
+  try {
+    const cveId = String(req.query.cve_id || '').trim().toUpperCase();
+    const keyword = String(req.query.keyword || '').trim();
+    const ip = String(req.query.ip || '').trim();
+    let vendor = String(req.query.vendor || '').trim();
+    let product = String(req.query.product || '').trim();
+    let osvPackages = [];
+
+    if (cveId) {
+      const [vRes, oRes] = await Promise.all([
+        pool.query('SELECT vendor, product FROM vulnerabilities WHERE cve_id = $1 LIMIT 1', [cveId]).catch(() => ({ rows: [] })),
+        pool.query('SELECT package_name FROM osv_affected WHERE cve_id = $1 LIMIT 10', [cveId]).catch(() => ({ rows: [] })),
+      ]);
+      if (vRes.rows[0]) {
+        vendor = vendor || vRes.rows[0].vendor || '';
+        product = product || vRes.rows[0].product || '';
+      }
+      osvPackages = (oRes.rows || []).map((r) => r.package_name).filter(Boolean);
+    }
+
+    const result = await correlateCveOrAsset({ cveId, vendor, product, osvPackages, keyword, ip });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // 4. Single CVE Detail (auto-fetches live from official CVE v5 / OSV / EPSS if missing locally)
 app.get('/api/vulnerabilities/:cveId', async (req, res, next) => {
   try {
@@ -1066,6 +1265,13 @@ app.get('/api/vulnerabilities/:cveId', async (req, res, next) => {
       pool.query('SELECT * FROM ai_generated_rules WHERE cve_id = $1 ORDER BY created_at DESC LIMIT 10', [cveId]),
     ]);
 
+    const correlation = await correlateCveOrAsset({
+      cveId,
+      vendor: vuln.vendor,
+      product: vuln.product,
+      osvPackages: (osvRes.rows || []).map((r) => r.package_name).filter(Boolean),
+    });
+
     res.json({
       ...vuln,
       references: Array.isArray(vuln.references_json) ? vuln.references_json : [],
@@ -1073,6 +1279,7 @@ app.get('/api/vulnerabilities/:cveId', async (req, res, next) => {
       osvAffected: osvRes.rows,
       pocEvidences: pocRes.rows,
       aiRules: aiRulesRes.rows,
+      correlation,
     });
   } catch (err) {
     next(err);

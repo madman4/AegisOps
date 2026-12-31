@@ -559,7 +559,7 @@ async def create_incident(
     session.add(incident)
     await session.flush()
 
-    # Auto-match enterprise assets using TIP vendor/product & OSV packages
+    # Auto-match enterprise assets AND unified_assets (Asset Center) using TIP vendor/product, OSV packages & event hints
     match_tokens: set[str] = set()
     if tip_cve:
         for field in ("vendor", "product"):
@@ -571,6 +571,13 @@ async def create_incident(
         if pkg:
             match_tokens.add(pkg)
 
+    # Extract explicit IPv4 or hostname tokens from title/summary (e.g. from Security Events or Asset Center)
+    import re as _re
+    hint_text = f"{title or ''} {summary or ''}"
+    hint_ips = list(dict.fromkeys(_re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", hint_text)))[:5]
+    for ip_tok in hint_ips:
+        match_tokens.add(ip_tok)
+
     matched_assets: list[EnterpriseAsset] = []
     if match_tokens:
         conds = []
@@ -578,10 +585,14 @@ async def create_incident(
             pattern = f"%{tok}%"
             conds.append(EnterpriseAsset.vendor.ilike(pattern))
             conds.append(EnterpriseAsset.product.ilike(pattern))
+            conds.append(EnterpriseAsset.hostname.ilike(pattern))
+            conds.append(EnterpriseAsset.ip_address.ilike(pattern))
         matched_assets = list((await session.scalars(select(EnterpriseAsset).where(or_(*conds)).limit(30))).all())
 
     created_wos: list[IncidentWorkOrder] = []
+    seen_wo_keys: set[str] = set()
     for idx, asset in enumerate(matched_assets, 1):
+        seen_wo_keys.add(f"{asset.hostname}|{asset.ip_address}".lower())
         wo = IncidentWorkOrder(
             incident_id=incident.id,
             work_order_no=f"WO-{now.strftime('%Y%m%d')}-{count_today + 1:02d}{idx:02d}",
@@ -597,6 +608,60 @@ async def create_incident(
         )
         session.add(wo)
         created_wos.append(wo)
+
+    # Also collide against unified_assets (Asset Center) so real enterprise assets are covered
+    unified_matched_count = 0
+    if match_tokens:
+        try:
+            ua_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT display_name, primary_ip, business_system, owner_name, asset_type
+                        FROM unified_assets
+                        WHERE lifecycle_status = 'active'
+                          AND EXISTS (
+                            SELECT 1 FROM unnest(CAST(:tokens AS text[])) AS tok
+                            WHERE display_name ILIKE '%' || tok || '%'
+                               OR COALESCE(primary_ip, '') ILIKE '%' || tok || '%'
+                               OR COALESCE(business_system, '') ILIKE '%' || tok || '%'
+                               OR COALESCE(fingerprints_json::text, '') ILIKE '%' || tok || '%'
+                               OR COALESCE(hostnames_json::text, '') ILIKE '%' || tok || '%'
+                          )
+                        ORDER BY CASE criticality WHEN 'P0' THEN 1 WHEN 'P1' THEN 2 WHEN 'P2' THEN 3 ELSE 4 END
+                        LIMIT 15
+                        """
+                    ),
+                    {"tokens": list(match_tokens)[:8]},
+                )
+            ).mappings().all()
+            for ua in ua_rows:
+                u_host = str(ua.get("display_name") or "").strip()
+                u_ip = str(ua.get("primary_ip") or "").strip() or "内部资产"
+                key = f"{u_host}|{u_ip}".lower()
+                if not u_host or key in seen_wo_keys:
+                    continue
+                seen_wo_keys.add(key)
+                unified_matched_count += 1
+                idx_num = len(created_wos) + 1
+                wo = IncidentWorkOrder(
+                    incident_id=incident.id,
+                    work_order_no=f"WO-{now.strftime('%Y%m%d')}-{count_today + 1:02d}{idx_num:02d}",
+                    hostname=u_host[:120],
+                    ip_address=u_ip[:64],
+                    business_unit=str(ua.get("business_system") or "资产中心")[:120],
+                    owner=str(ua.get("owner_name") or body.commander or "admin")[:80],
+                    component=f"{ua.get('asset_type') or 'asset'} · {cve_norm or '关联资产'}"[:160],
+                    status="unclaimed",
+                    due_at=sla_deadline,
+                    note="由统一资产中心(unified_assets)自动关联碰撞命中并派单",
+                )
+                session.add(wo)
+                created_wos.append(wo)
+        except Exception:
+            pass
+
+    total_matched_assets = len(matched_assets) + unified_matched_count
 
     # Always create at least 1 security ops triage work order if no CMDB asset directly matched
     if not created_wos:
@@ -633,7 +698,7 @@ async def create_incident(
         title=f"启动漏洞应急响应：{inc_no} ({cve_norm or '自定义事件'})",
         summary=f"触发来源：{incident.trigger_source} · 负责人：{incident.commander} · SLA截止：{sla_deadline.strftime('%Y-%m-%d %H:%M UTC')}",
         actor={"type": "user", "name": incident.commander},
-        detail={"cve_id": cve_norm, "severity": sev_code, "matched_assets": len(matched_assets)},
+        detail={"cve_id": cve_norm, "severity": sev_code, "matched_assets": total_matched_assets},
     )
     await append_timeline(
         session,
@@ -642,7 +707,7 @@ async def create_incident(
         category="asset",
         action_type="assets.matched",
         level="info",
-        title=f"自动资产碰撞完成：命中 {len(matched_assets)} 台台账资产，生成 {len(created_wos)} 张处置工单",
+        title=f"自动资产碰撞完成：命中 {total_matched_assets} 台资产（台账+统一资产中心），生成 {len(created_wos)} 张处置工单",
         summary="、".join(w.business_unit for w in created_wos[:5]),
         actor={"type": "system", "name": "AegisOps SOAR"},
         detail={"work_order_count": len(created_wos)},

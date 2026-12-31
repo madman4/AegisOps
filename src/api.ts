@@ -5059,6 +5059,9 @@ export function createOrchWorkItemApi(payload: {
   business_system?: string;
   department?: string;
   owner?: string;
+  source_system?: string;
+  source_ref_type?: string;
+  source_ref_id?: string;
   exposed?: boolean;
   exploitable?: boolean;
 }): Promise<{ ok: boolean; item: OrchWorkItem }> {

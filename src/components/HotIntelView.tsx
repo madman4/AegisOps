@@ -32,7 +32,7 @@ interface HotIntelViewProps {
   activeSection?: HotIntelSection;
   onChangeSection?: (section: HotIntelSection) => void;
   onOpenCveDetail: (cveId: string) => void;
-  onStartSoarIncident?: (cveId: string) => Promise<void> | void;
+  onStartSoarIncident?: (cveId: string, title?: string) => Promise<void> | void;
 }
 
 const CATEGORIES: Array<{ key: string; label: string; badgeCls: string }> = [
@@ -87,6 +87,7 @@ function buildCalendarCells(year: number, month: number): Array<{ iso: string; d
 export const HotIntelView: React.FC<HotIntelViewProps> = ({
   activeSection,
   onOpenCveDetail,
+  onStartSoarIncident,
 }) => {
   const section: HotIntelSection = activeSection || 'featured';
 
@@ -125,6 +126,17 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
   const [srcTab, setSrcTab] = useState<'changes' | 'butian' | 'vulbox' | 'self'>('changes');
   const [srcIndustry, setSrcIndustry] = useState('');
   const [srcQuery, setSrcQuery] = useState('');
+  const [soarBusyKey, setSoarBusyKey] = useState<string | null>(null);
+
+  const handleTriggerSoar = async (key: string, cveId: string, title?: string) => {
+    if (!onStartSoarIncident || soarBusyKey) return;
+    setSoarBusyKey(key);
+    try {
+      await onStartSoarIncident(cveId, title);
+    } finally {
+      setSoarBusyKey(null);
+    }
+  };
 
   // Load Featured / All Dynamics
   useEffect(() => {
@@ -420,6 +432,16 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
               {cve}
             </button>
           ))}
+          {item.cves.length > 0 && onStartSoarIncident && (
+            <button
+              type="button"
+              disabled={soarBusyKey === `item_${item.id}`}
+              onClick={() => handleTriggerSoar(`item_${item.id}`, item.cves[0], item.title)}
+              className="ml-auto px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200/80 hover:bg-rose-100 text-[10.5px] font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {soarBusyKey === `item_${item.id}` ? '立案中...' : 'SOAR 处置'}
+            </button>
+          )}
           <span className="text-slate-300">·</span>
           <span className="text-slate-500">{item.sourceName}</span>
           <span className="text-slate-300">·</span>
@@ -461,8 +483,10 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
       {/* ==================== 1. 精选 (VulnHOT /featured) ==================== */}
       {section === 'featured' && (
         <div className="space-y-3">
-          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-sm font-bold text-slate-900 pr-1.5">精选</span>
+              <span className="h-4 w-px bg-slate-200 mr-1" aria-hidden="true" />
               {CATEGORIES.map((c) => (
                 <button
                   key={c.key}
@@ -528,8 +552,10 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
       {/* ==================== 2. 全部漏洞动态 (VulnHOT /all) ==================== */}
       {section === 'feed' && (
         <div className="space-y-3">
-          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-sm font-bold text-slate-900 pr-1.5">全部漏洞动态</span>
+              <span className="h-4 w-px bg-slate-200 mr-1" aria-hidden="true" />
               {CATEGORIES.map((c) => (
                 <button
                   key={c.key}
@@ -660,6 +686,16 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                             {cve}
                           </button>
                         ))}
+                        {t.cves.length > 0 && onStartSoarIncident && (
+                          <button
+                            type="button"
+                            disabled={soarBusyKey === `topic_${t.id}`}
+                            onClick={() => handleTriggerSoar(`topic_${t.id}`, t.cves[0], t.title)}
+                            className="ml-auto px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200/80 hover:bg-rose-100 text-[10.5px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {soarBusyKey === `topic_${t.id}` ? '立案中...' : 'SOAR 处置'}
+                          </button>
+                        )}
                         <span className="text-slate-400 font-mono">{formatRelativeTime(t.latestAt)}</span>
                       </div>
 
@@ -1118,19 +1154,23 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
       {/* ==================== 5. POC 索引 (VulnHOT /poc) ==================== */}
       {section === 'poc' && (
         <div className="space-y-3 text-xs">
-          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
-            <div className="relative flex-1 min-w-[240px] max-w-md">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={pocQuery}
-                onChange={(e) => {
-                  setPocQuery(e.target.value);
-                  setPocPage(1);
-                }}
-                placeholder={`检索 ${(pocData?.stats.totalPocs ?? 59412).toLocaleString()} 条公开 PoC（输入 CVE 编号 / 组件）...`}
-                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200/90 rounded-lg text-slate-800 focus:outline-none focus:bg-white focus:border-indigo-400"
-              />
+          <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 flex-1 min-w-[260px]">
+              <span className="text-sm font-bold text-slate-900 shrink-0">PoC 索引</span>
+              <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={pocQuery}
+                  onChange={(e) => {
+                    setPocQuery(e.target.value);
+                    setPocPage(1);
+                  }}
+                  placeholder={`检索 ${(pocData?.stats.totalPocs ?? 59412).toLocaleString()} 条公开 PoC（输入 CVE 编号 / 组件）...`}
+                  className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200/90 rounded-lg text-slate-800 focus:outline-none focus:bg-white focus:border-indigo-400"
+                />
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1212,6 +1252,16 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                               </span>
                             )}
                             {p.published_date && <span className="text-slate-400 font-mono">{p.published_date}</span>}
+                            {onStartSoarIncident && (
+                              <button
+                                type="button"
+                                disabled={soarBusyKey === `poc_${p.id}`}
+                                onClick={() => handleTriggerSoar(`poc_${p.id}`, p.cve_id, p.poc_title || p.vuln_title || p.cve_id)}
+                                className="ml-auto px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200/80 hover:bg-rose-100 text-[10.5px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {soarBusyKey === `poc_${p.id}` ? '立案中...' : 'SOAR 处置'}
+                              </button>
+                            )}
                           </div>
                           <div className="text-sm font-medium text-slate-900 leading-snug">
                             {href ? (

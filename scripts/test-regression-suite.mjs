@@ -587,9 +587,19 @@ await test('hotIntelEngine: POC 索引(推荐排序+分页)、SRC 情报(去噪+
     assert.ok(sidebarSrc.includes(`label: '${label}'`), `SidebarNav missing independent menu: ${label}`);
   }
   const hotViewSrc = fs.readFileSync(path.join(rootDir, 'src/components/HotIntelView.tsx'), 'utf8');
-  for (const label of ['为什么值得看', '当前热点榜', '日报', '周报', '月报', '往期', '今日看点', '本期版面', '国内 SRC 情报', '最新变化', '补天专属', '漏洞盒子', '自建 SRC']) {
+  for (const label of ['为什么值得看', '当前热点榜', '日报', '周报', '月报', '往期', '今日看点', '本期版面', '国内 SRC 情报', '最新变化', '补天专属', '漏洞盒子', '自建 SRC', 'SOAR 处置']) {
     assert.ok(hotViewSrc.includes(label), `HotIntelView missing vulnhot section marker: ${label}`);
   }
+});
+
+await test('core business chain: 情报→安全事件→弱点→资产中心关联匹配→SOAR 编排闭环全链路完备', async () => {
+  assert.ok(serverIndexSrc.includes("'/api/correlation/analyze'"), 'backend must expose /api/correlation/analyze');
+  assert.ok(serverIndexSrc.includes('correlateCveOrAsset'), 'backend must embed correlation in CVE detail');
+  const soarRoutesSrc = fs.readFileSync(path.join(rootDir, 'soar/src/secops_soar/api/routes.py'), 'utf8');
+  assert.ok(soarRoutesSrc.includes('FROM unified_assets'), 'SOAR create_incident must collide against unified_assets (Asset Center)');
+  const drawerSrc = fs.readFileSync(path.join(rootDir, 'src/components/VulnDetailDrawer.tsx'), 'utf8');
+  assert.ok(drawerSrc.includes('资产中心 · 安全事件 · SOAR 关联分析'), 'VulnDetailDrawer must display Asset/Event/SOAR correlation');
+  assert.ok(drawerSrc.includes('直接发起 SOAR 排查处置'), 'VulnDetailDrawer must allow launching SOAR even for 0-day CVEs not yet in local DB');
 });
 
 console.log(`\nRegression Suite Summary: ${passed} passed, ${failed} failed`);

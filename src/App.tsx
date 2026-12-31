@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  createOrchWorkItemApi,
   createSoarIncident,
   fetchCurrentUser,
   fetchDashboard,
@@ -250,7 +251,7 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Safe SOAR incident launcher with user-visible toast feedback
+  // Safe SOAR incident launcher with user-visible toast feedback & automatic Emergency Workbench sync
   const safeLaunchSoar = useCallback(
     async (
       params: { cve_id?: string; title?: string; severity?: 'critical' | 'high' | 'medium' | 'low'; trigger_source: string },
@@ -261,11 +262,37 @@ export default function App() {
           ...params,
           commander: currentUser?.username || 'admin',
         });
+        const targetSec = opts?.targetSection || 'command';
+        let syncedItemNo = '';
+        try {
+          const pbNote = res.playbook_run
+            ? `已自动执行剧本「${res.playbook_run.playbook_name}」(${res.playbook_run.status})`
+            : '已创建 SOAR 应急处置单';
+          const orchRes = await createOrchWorkItemApi({
+            title: params.title
+              ? `${params.cve_id ? `${params.cve_id} ` : ''}${params.title}`.slice(0, 180)
+              : res.incident.title || `${params.cve_id || res.incident.incident_no} 应急处置`,
+            summary: `SOAR 处置单：${res.incident.incident_no} · 触发来源：${params.trigger_source} · ${pbNote}`,
+            domain: 'security_incident',
+            item_type: 'security_incident',
+            severity: params.severity || 'high',
+            source_system: 'SOAR 应急编排中心',
+            source_ref_type: params.cve_id ? 'hot_intel' : '',
+            source_ref_id: params.cve_id || res.incident.id,
+            exploitable: true,
+          });
+          syncedItemNo = orchRes?.item?.item_no || '';
+        } catch {
+          // If user is not logged in as admin, SOAR incident is still created cleanly
+        }
         if (opts?.closeDrawer) setSelectedCveId(null);
         setActiveSoarIncidentId(res.incident.id);
-        if (opts?.targetSection) setSoarSection(opts.targetSection);
+        if (syncedItemNo) setAssetItemNumber(syncedItemNo);
+        setSoarSection(targetSec);
         setActiveTab('soar');
-        toast.success(`已发起 SOAR 应急处置单 (${res.incident.id})`);
+        toast.success(
+          `已发起 SOAR 应急处置单 ${res.incident.incident_no}${syncedItemNo ? `（已同步至应急处置台 ${syncedItemNo}）` : ''}`
+        );
       } catch (err) {
         toast.error(`启动 SOAR 处置失败：${err instanceof Error ? err.message : String(err)}`);
       }
@@ -717,7 +744,7 @@ export default function App() {
               activeTab === 'assets' ||
               activeTab === 'security_events' ||
               activeTab === 'soar' ||
-              (activeTab === 'hot_intel' && hotIntelSection === 'daily') ||
+              activeTab === 'hot_intel' ||
               (activeTab === 'edr' && (exposureSection === 'vulns' || exposureSection === 'ports' || exposureSection === 'weak_pass'));
             if (hasInlineTitle) return null;
             return (
@@ -822,7 +849,12 @@ export default function App() {
               activeSection={hotIntelSection}
               onChangeSection={setHotIntelSection}
               onOpenCveDetail={setSelectedCveId}
-              onStartSoarIncident={(cveId) => safeLaunchSoar({ cve_id: cveId, trigger_source: 'hot_intel_radar' })}
+              onStartSoarIncident={(cveId, title) =>
+                safeLaunchSoar(
+                  { cve_id: cveId, title, trigger_source: 'hot_intel_radar' },
+                  { targetSection: 'command' }
+                )
+              }
             />
           )}
 
@@ -1032,6 +1064,17 @@ export default function App() {
                 { targetSection: 'command', closeDrawer: true }
               )
             }
+            onOpenAsset={(assetKeyword) => {
+              setSelectedCveId(null);
+              setAssetJump({ query: assetKeyword || '', nonce: Date.now() });
+              setActiveTab('assets');
+            }}
+            onJumpToSoarIncident={(incId) => {
+              setSelectedCveId(null);
+              setActiveSoarIncidentId(incId);
+              setSoarSection('command');
+              setActiveTab('soar');
+            }}
             onGenerateAiRule={(cveId, poc) => {
               setSelectedCveId(null);
               setAiContext({ cveId, poc });
