@@ -6,11 +6,9 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Cpu,
   Database,
   Layers,
   Network,
-  Package,
   Plus,
   RefreshCw,
   Search,
@@ -57,7 +55,7 @@ const SEV_BADGE: Record<string, string> = {
   low: 'bg-slate-100 text-slate-600',
 };
 
-type AssetMapTab = 'hosts' | 'databases' | 'middlewares' | 'packages' | 'ports' | 'accounts';
+type AssetMapTab = 'hosts' | 'databases' | 'ports' | 'accounts';
 type RiskPillarFilter = 'all' | 'djbh' | 'netsec' | 'datasec';
 
 export const OrgAssetTreeView: React.FC<OrgAssetTreeViewProps> = ({
@@ -788,15 +786,17 @@ export const OrgAssetTreeView: React.FC<OrgAssetTreeViewProps> = ({
           {/* ==================== 视角 B：应用系统执行视角（资产映射 + 风险处置闭环） ==================== */}
           {detail?.perspective === 'system' && (
             <>
-              {/* 1. 轻量化资产映射 Tab（主机 / 数据库 / 中间件 / 组件包 / 端口 / 账号） */}
+              {/* 1. 轻量化资产映射 Tab（主机含中间件与组件包 / 数据库 / 端口 / 账号） */}
               <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
                 <div className="px-3 py-2 border-b border-slate-100 flex flex-wrap items-center gap-1">
                   {(
                     [
-                      ['hosts', `主机 (${detail.hosts.length})`, <Server className="w-3.5 h-3.5" />],
+                      [
+                        'hosts',
+                        `主机 (${detail.hosts.length})${detail.middlewares.length + detail.packages.length > 0 ? ` · ${detail.middlewares.length + detail.packages.length} 组件` : ''}`,
+                        <Server className="w-3.5 h-3.5" />,
+                      ],
                       ['databases', `数据库 (${detail.databases.length})`, <Database className="w-3.5 h-3.5" />],
-                      ['middlewares', `中间件 (${detail.middlewares.length})`, <Cpu className="w-3.5 h-3.5" />],
-                      ['packages', `组件包 (${detail.packages.length})`, <Package className="w-3.5 h-3.5" />],
                       ['ports', `端口 (${detail.ports.length})`, <Network className="w-3.5 h-3.5" />],
                       ['accounts', `账号 (${detail.accounts.length})`, <Users className="w-3.5 h-3.5" />],
                     ] as Array<[AssetMapTab, string, React.ReactNode]>
@@ -815,31 +815,72 @@ export const OrgAssetTreeView: React.FC<OrgAssetTreeViewProps> = ({
                   ))}
                 </div>
 
-                <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                <div className="overflow-x-auto max-h-64 overflow-y-auto">
                   {assetTab === 'hosts' && (
                     <table className="w-full text-left border-collapse">
                       <thead className="bg-slate-50 text-[11px] text-slate-500 border-b border-slate-100">
                         <tr>
                           <th className="py-2 px-3">主机名</th>
                           <th className="py-2 px-3">IP</th>
-                          <th className="py-2 px-3">系统</th>
+                          <th className="py-2 px-3">操作系统</th>
+                          <th className="py-2 px-3">中间件 / 组件包</th>
                           <th className="py-2 px-3">负责人</th>
                           <th className="py-2 px-3">状态</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {detail.hosts.length === 0 ? (
-                          <tr><td colSpan={5} className="py-6 text-center text-slate-400">暂无关联主机</td></tr>
+                          <tr><td colSpan={6} className="py-6 text-center text-slate-400">暂无关联主机</td></tr>
                         ) : (
-                          detail.hosts.map((h) => (
-                            <tr key={h.id} className="hover:bg-slate-50">
-                              <td className="py-2 px-3 font-semibold text-slate-900">{h.hostname}</td>
-                              <td className="py-2 px-3 font-mono text-slate-600">{h.ip_address || '-'}</td>
-                              <td className="py-2 px-3 text-slate-600">{h.os_name || '-'}</td>
-                              <td className="py-2 px-3 text-slate-700">{h.owner || '-'}</td>
-                              <td className="py-2 px-3"><span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold">{h.status || 'online'}</span></td>
-                            </tr>
-                          ))
+                          detail.hosts.map((h) => {
+                            const hostMws = detail.middlewares.filter(
+                              (c) => c.host === h.hostname || (h.ip_address && c.ip === h.ip_address)
+                            );
+                            const hostPkgs = detail.packages.filter(
+                              (c) => c.host === h.hostname || (h.ip_address && c.ip === h.ip_address)
+                            );
+                            return (
+                              <tr key={h.id} className="hover:bg-slate-50 align-top">
+                                <td className="py-2 px-3 font-semibold text-slate-900 whitespace-nowrap">{h.hostname}</td>
+                                <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">{h.ip_address || '-'}</td>
+                                <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{h.os_name || '-'}</td>
+                                <td className="py-2 px-3">
+                                  {hostMws.length === 0 && hostPkgs.length === 0 ? (
+                                    <span className="text-slate-400 text-[11px]">-</span>
+                                  ) : (
+                                    <div className="flex flex-wrap gap-1">
+                                      {hostMws.map((m, idx) => (
+                                        <span
+                                          key={`mw-${idx}-${m.name}`}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[10.5px] font-medium"
+                                          title="中间件"
+                                        >
+                                          <span>{m.name}</span>
+                                          {m.version && <span className="font-mono text-indigo-500">{m.version}</span>}
+                                        </span>
+                                      ))}
+                                      {hostPkgs.map((p, idx) => (
+                                        <span
+                                          key={`pkg-${idx}-${p.name}`}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200/80 text-[10.5px] font-medium"
+                                          title="组件包"
+                                        >
+                                          <span>{p.name}</span>
+                                          {p.version && <span className="font-mono text-slate-500">{p.version}</span>}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{h.owner || '-'}</td>
+                                <td className="py-2 px-3 whitespace-nowrap">
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
+                                    {h.status || 'online'}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -865,31 +906,6 @@ export const OrgAssetTreeView: React.FC<OrgAssetTreeViewProps> = ({
                               <td className="py-2 px-3 text-slate-600">{d.engine} {d.version}</td>
                               <td className="py-2 px-3 font-mono text-slate-600">{d.host}:{d.port}</td>
                               <td className="py-2 px-3 text-slate-700">{d.owner || '-'}</td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  )}
-
-                  {(assetTab === 'middlewares' || assetTab === 'packages') && (
-                    <table className="w-full text-left border-collapse">
-                      <thead className="bg-slate-50 text-[11px] text-slate-500 border-b border-slate-100">
-                        <tr>
-                          <th className="py-2 px-3">名称</th>
-                          <th className="py-2 px-3">版本</th>
-                          <th className="py-2 px-3">所在主机</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {(assetTab === 'middlewares' ? detail.middlewares : detail.packages).length === 0 ? (
-                          <tr><td colSpan={3} className="py-6 text-center text-slate-400">暂无记录</td></tr>
-                        ) : (
-                          (assetTab === 'middlewares' ? detail.middlewares : detail.packages).map((c, idx) => (
-                            <tr key={`${c.host}-${c.name}-${idx}`} className="hover:bg-slate-50">
-                              <td className="py-2 px-3 font-semibold text-slate-900">{c.name}</td>
-                              <td className="py-2 px-3 font-mono text-slate-600">{c.version}</td>
-                              <td className="py-2 px-3 font-mono text-slate-600">{c.host} ({c.ip})</td>
                             </tr>
                           ))
                         )}
