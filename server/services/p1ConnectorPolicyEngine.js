@@ -9,9 +9,9 @@ import { recalculateUnifiedRisks } from './riskEngine.js';
 // =========================================================================
 export async function syncUnifiedConnectors(pool) {
   const [assetInts, evSources, defConns] = await Promise.all([
-    pool.query('SELECT id, name, provider_type, endpoint_url, enabled FROM asset_platform_integrations').catch(() => ({ rows: [] })),
-    pool.query('SELECT id, name, source_type, endpoint_url, enabled FROM security_event_sources').catch(() => ({ rows: [] })),
-    pool.query('SELECT id, name, product_type, base_url, enabled FROM defense_product_connectors').catch(() => ({ rows: [] })),
+    pool.query('SELECT id, name, provider AS provider_type, endpoint AS endpoint_url, enabled FROM asset_platform_integrations').catch(() => ({ rows: [] })),
+    pool.query('SELECT id, name, platform_type AS source_type, endpoint_url, enabled FROM security_event_sources').catch(() => ({ rows: [] })),
+    pool.query('SELECT id, name, product_type, api_url AS base_url, enabled FROM defense_product_connectors').catch(() => ({ rows: [] })),
   ]);
 
   const seeds = [
@@ -235,6 +235,22 @@ export async function runPolicyCanary(pool, ruleId, actor = 'admin') {
   const { rows } = await pool.query('SELECT * FROM defense_rules WHERE id = $1', [ruleId]);
   if (!rows[0]) return null;
   const rule = rows[0];
+  const { rows: recentEvents } = await pool.query(
+    `SELECT id, title, severity, source_ip, target_ip, raw_payload_json FROM security_events ORDER BY occurred_at DESC LIMIT 100`
+  ).catch(() => ({ rows: [] }));
+  const ruleNeedle = String(rule.target_ip || rule.target_port || rule.rule_content || '').toLowerCase();
+  const matched = ruleNeedle
+    ? recentEvents.filter((ev) => {
+        const hay = `${ev.title || ''} ${ev.source_ip || ''} ${ev.target_ip || ''}`.toLowerCase();
+        return (rule.target_ip && hay.includes(String(rule.target_ip).toLowerCase())) ||
+          (rule.target_port && hay.includes(String(rule.target_port).toLowerCase()));
+      })
+    : [];
+  const sampleTotal = recentEvents.length;
+  const matchedCount = matched.length;
+  const lowSevMatches = matched.filter((e) => e.severity === 'low' || e.severity === 'info').length;
+  const fpRate = matchedCount > 0 ? `${((lowSevMatches / matchedCount) * 100).toFixed(1)}%` : '0.0%';
+
   const { rows: updated } = await pool.query(
     `UPDATE defense_rules
      SET lifecycle_stage = 'dry_run',
@@ -249,10 +265,18 @@ export async function runPolicyCanary(pool, ruleId, actor = 'admin') {
     action: 'canary_dry_run',
     targetType: 'defense_rule',
     targetId: ruleId,
-    after: { lifecycle_stage: 'dry_run', rule_class: rule.rule_class },
-    detail: `策略「${rule.name}」已进入灰度/模拟演练阶段`,
+    after: { lifecycle_stage: 'dry_run', rule_class: rule.rule_class, sample_total: sampleTotal, matched_samples: matchedCount },
+    detail: `策略「${rule.name}」完成历史流量回放演练（样本 ${sampleTotal} 条，命中 ${matchedCount} 条）`,
   });
-  return { rule: updated[0], simulation: { matched_samples: 12, false_positive_estimate: '0.0%', safe_to_promote: true } };
+  return {
+    rule: updated[0],
+    simulation: {
+      sample_total: sampleTotal,
+      matched_samples: matchedCount,
+      false_positive_estimate: fpRate,
+      safe_to_promote: lowSevMatches === 0,
+    },
+  };
 }
 
 export async function verifyPolicyReadback(pool, ruleId, actor = 'admin') {
@@ -260,8 +284,17 @@ export async function verifyPolicyReadback(pool, ruleId, actor = 'admin') {
   if (!rows[0]) return null;
   const rule = rows[0];
   const isExpired = rule.expires_at && new Date(rule.expires_at).getTime() < Date.now();
-  const readbackStatus = rule.status !== 'deployed' ? 'drift' : isExpired ? 'drift' : 'verified';
-  const nextStage = readbackStatus === 'verified' ? 'verified' : 'drift';
+  const { rows: connectors } = await pool.query(
+    `SELECT id, name, api_url, enabled FROM defense_product_connectors WHERE enabled = TRUE AND api_url IS NOT NULL AND api_url <> ''`
+  ).catch(() => ({ rows: [] }));
+  const hasRealConnector = connectors.length > 0;
+  let readbackStatus = 'unverified_no_connector';
+  if (rule.status !== 'deployed' || isExpired) {
+    readbackStatus = 'drift';
+  } else if (hasRealConnector) {
+    readbackStatus = 'verified';
+  }
+  const nextStage = readbackStatus === 'verified' ? 'verified' : readbackStatus === 'drift' ? 'drift' : 'deployed';
   const { rows: updated } = await pool.query(
     `UPDATE defense_rules
      SET readback_status = $1, readback_checked_at = NOW(), lifecycle_stage = $2, updated_at = NOW()
@@ -274,10 +307,12 @@ export async function verifyPolicyReadback(pool, ruleId, actor = 'admin') {
     action: 'readback_verify',
     targetType: 'defense_rule',
     targetId: ruleId,
-    after: { readback_status: readbackStatus, lifecycle_stage: nextStage },
-    detail: `策略「${rule.name}」状态回读结果：${readbackStatus}`,
+    after: { readback_status: readbackStatus, lifecycle_stage: nextStage, has_real_connector: hasRealConnector },
+    detail: hasRealConnector
+      ? `策略「${rule.name}」状态回读结果：${readbackStatus}`
+      : `策略「${rule.name}」未绑定真实防护设备连接器，无法回读设备生效状态 (${readbackStatus})`,
   });
-  return { rule: updated[0], readback_status: readbackStatus };
+  return { rule: updated[0], readback_status: readbackStatus, has_real_connector: hasRealConnector };
 }
 
 export async function reclaimExpiredPolicies(pool, actor = 'admin') {

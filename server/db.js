@@ -1310,7 +1310,36 @@ export async function initSchema() {
       active BOOLEAN DEFAULT TRUE,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
+    -- Performance indexes for hot queries, dashboards, and audit/detail lookups
+    CREATE INDEX IF NOT EXISTS idx_vuln_pub_sev ON vulnerabilities (published_date DESC, severity);
+    CREATE INDEX IF NOT EXISTS idx_vuln_state_pub ON vulnerabilities (state, published_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions (expires_at);
+    CREATE INDEX IF NOT EXISTS idx_platform_audit_target ON platform_audit_logs (target_id);
+    CREATE INDEX IF NOT EXISTS idx_wf_action_runs_risk ON workflow_action_runs (risk_id);
+    CREATE INDEX IF NOT EXISTS idx_wf_action_runs_incident ON workflow_action_runs (incident_id);
+    CREATE INDEX IF NOT EXISTS idx_approval_records_target ON approval_records (target_id);
+    CREATE INDEX IF NOT EXISTS idx_sec_events_occurred ON security_events (occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sec_events_source ON security_events (source_id);
+    CREATE INDEX IF NOT EXISTS idx_soc_work_items_sla ON soc_work_items (sla_due_at);
+    CREATE INDEX IF NOT EXISTS idx_soc_work_items_source_type ON soc_work_items (source_ref_type);
+    CREATE INDEX IF NOT EXISTS idx_asf_status_created ON attack_surface_findings (status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_asf_asset_uuid ON attack_surface_findings (asset_uuid);
+    CREATE INDEX IF NOT EXISTS idx_dsc_mask_runs_started ON dsc_static_masking_runs (started_at DESC);
   `);
+
+  // Optional pg_trgm GIN indexes for fast leading-wildcard ILIKE search on vulnerabilities
+  await pool.query(`
+    DO $$
+    BEGIN
+      CREATE EXTENSION IF NOT EXISTS pg_trgm;
+      CREATE INDEX IF NOT EXISTS idx_vuln_title_trgm ON vulnerabilities USING gin (title gin_trgm_ops);
+      CREATE INDEX IF NOT EXISTS idx_vuln_product_trgm ON vulnerabilities USING gin (product gin_trgm_ops);
+      CREATE INDEX IF NOT EXISTS idx_vuln_vendor_trgm ON vulnerabilities USING gin (vendor gin_trgm_ops);
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END $$;
+  `).catch(() => {});
 }
 
 export async function query(text, params) {

@@ -1,12 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  Bot,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Mail,
   MessageSquare,
   Phone,
   Play,
   Plus,
+  Rss,
   Send,
   ShieldAlert,
   Trash2,
@@ -68,7 +73,11 @@ const CHANNEL_META: Record<
 };
 
 export const AlertsView: React.FC = () => {
-  const [subTab, setSubTab] = useState<'subscriptions' | 'channels' | 'logs'>('subscriptions');
+  const [subTab, setSubTab] = useState<'subscriptions' | 'feeds' | 'channels' | 'logs'>('subscriptions');
+  const [rssTier, setRssTier] = useState<'' | 'P0_IMMEDIATE' | 'P1_WATCH'>('');
+  const [rssComponent, setRssComponent] = useState('');
+  const [rssDays, setRssDays] = useState(90);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [channels, setChannels] = useState<AlertChannel[]>([]);
   const [subscriptions, setSubscriptions] = useState<AlertSubscription[]>([]);
   const [logs, setLogs] = useState<AlertLog[]>([]);
@@ -202,18 +211,43 @@ export const AlertsView: React.FC = () => {
 
   const channelMap = new Map(channels.map((c) => [c.id, c]));
 
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const rssFeedUrl = useMemo(() => {
+    const qs = new URLSearchParams();
+    if (rssTier) qs.set('tier', rssTier);
+    if (rssComponent.trim()) qs.set('component', rssComponent.trim());
+    if (rssDays !== 90) qs.set('days', String(rssDays));
+    const q = qs.toString();
+    return `${origin}/api/intel/rss.xml${q ? `?${q}` : ''}`;
+  }, [origin, rssTier, rssComponent, rssDays]);
+
+  const llmsTxtUrl = `${origin}/api/intel/llms.txt`;
+  const agentJsonUrl = `${origin}/api/intel/agent-feed${rssTier ? `?tier=${rssTier}` : ''}`;
+  const agentMdUrl = `${origin}/api/intel/agent-feed?format=markdown${rssTier ? `&tier=${rssTier}` : ''}`;
+  const dailyBriefMdUrl = `${origin}/api/hot-intel/daily-brief?format=markdown`;
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      setToast('复制失败，请手动选中文本复制');
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Top Banner */}
       <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
-            <Bell className="w-5 h-5" />
+          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <Rss className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-slate-900">高危预警订阅</h2>
+            <h2 className="text-sm font-bold text-slate-900">情报订阅中心</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              支持 <b>钉钉/飞书/企业微信/短信/邮件</b> 5大通道，按等级、CISA KEV、EPSS与关键组件精准订阅推送
+              支持 <b>钉钉/飞书/企业微信/短信/邮件</b> 精准规则推送，以及标准 <b>RSS 2.0</b>、<b>AI Agent / llms.txt</b> 机器可读订阅源
             </p>
           </div>
         </div>
@@ -233,7 +267,7 @@ export const AlertsView: React.FC = () => {
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" /> 新建预警订阅
+            <Plus className="w-3.5 h-3.5" /> 新建情报订阅
           </button>
         </div>
       </div>
@@ -250,9 +284,10 @@ export const AlertsView: React.FC = () => {
       )}
 
       {/* Sub-Tabs */}
-      <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200/80 w-fit text-xs">
+      <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200/80 w-fit text-xs">
         {[
-          { id: 'subscriptions', label: `预警订阅策略 (${subscriptions.length})` },
+          { id: 'subscriptions', label: `推送订阅策略 (${subscriptions.length})` },
+          { id: 'feeds', label: 'RSS & Agent 订阅源' },
           { id: 'channels', label: `通知通道管理 (${channels.length})` },
           { id: 'logs', label: `推送历史记录 (${logs.length})` },
         ].map((t) => (
@@ -270,6 +305,125 @@ export const AlertsView: React.FC = () => {
 
       {loading ? (
         <div className="h-56 bg-white rounded-xl border border-slate-200 animate-pulse" />
+      ) : subTab === 'feeds' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          {/* RSS 2.0 Customizable Feed Card */}
+          <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center">
+                <Rss className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">标准 RSS 2.0 情报订阅源</h3>
+                <p className="text-[11px] text-slate-500">支持 Feedly / Inoreader / FreshRSS / Slack RSS / 飞书捷径直接订阅</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">优先级过滤</label>
+                <select
+                  value={rssTier}
+                  onChange={(e) => setRssTier(e.target.value as any)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700"
+                >
+                  <option value="">全部高热情报</option>
+                  <option value="P0_IMMEDIATE">仅 P0 今日必处置</option>
+                  <option value="P1_WATCH">仅 P1 重点跟踪</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">企业组件过滤（可选）</label>
+                <input
+                  type="text"
+                  value={rssComponent}
+                  onChange={(e) => setRssComponent(e.target.value)}
+                  placeholder="如 nginx / OpenSSH"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">时间窗口</label>
+                <select
+                  value={rssDays}
+                  onChange={(e) => setRssDays(Number(e.target.value))}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700"
+                >
+                  <option value={30}>近 30 天</option>
+                  <option value={90}>近 90 天</option>
+                  <option value={365}>近 1 年</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-700 break-all flex items-center justify-between gap-2">
+              <span>{rssFeedUrl}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => copyText('rss', rssFeedUrl)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-sans font-semibold cursor-pointer"
+                >
+                  {copiedKey === 'rss' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === 'rss' ? '已复制' : '复制'}
+                </button>
+                <a
+                  href={rssFeedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans font-semibold"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          </div>
+
+          {/* Agent-Native llms.txt & Structured API Card */}
+          <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs space-y-3.5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-violet-50 text-violet-600 flex items-center justify-center">
+                <Bot className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">AI Agent / MCP 机器可读情报源</h3>
+                <p className="text-[11px] text-slate-500">参考 VulnHot 架构，提供零大模型开销的 llms.txt、Markdown 与 JSON 订阅接口</p>
+              </div>
+            </div>
+
+            {[
+              { key: 'llms', label: 'llms.txt（AI Agent 入口索引）', url: llmsTxtUrl },
+              { key: 'agent_json', label: 'Agent JSON Feed（结构化行动建议）', url: agentJsonUrl },
+              { key: 'agent_md', label: 'Agent Markdown Feed（低 Token 摘要）', url: agentMdUrl },
+              { key: 'brief_md', label: '每日安全简报 Markdown（规则直出）', url: dailyBriefMdUrl },
+            ].map((ep) => (
+              <div key={ep.key} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">{ep.label}</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copyText(ep.key, ep.url)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold cursor-pointer"
+                    >
+                      {copiedKey === ep.key ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      {copiedKey === ep.key ? '已复制' : '复制'}
+                    </button>
+                    <a
+                      href={ep.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:border-indigo-300 text-slate-600"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+                <div className="font-mono text-[10px] text-slate-500 break-all">{ep.url}</div>
+              </div>
+            ))}
+          </div>
+        </div>
       ) : subTab === 'subscriptions' ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {subscriptions.map((sub) => (

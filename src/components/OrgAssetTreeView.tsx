@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as echarts from 'echarts';
+import echarts from '../utils/echarts';
+import { confirmDialog } from './UiFeedback';
 import {
   Building2,
   CheckCircle2,
@@ -202,8 +203,11 @@ export const OrgAssetTreeView: React.FC<OrgAssetTreeViewProps> = ({
       ],
     });
     const onResize = () => chart.resize();
+    const ro = new ResizeObserver(onResize);
+    ro.observe(trendChartRef.current);
     window.addEventListener('resize', onResize);
     return () => {
+      ro.disconnect();
       window.removeEventListener('resize', onResize);
       chart.dispose();
     };
@@ -296,7 +300,7 @@ export const OrgAssetTreeView: React.FC<OrgAssetTreeViewProps> = ({
   };
 
   const handleDeleteSystem = async (sys: OrgBusinessSystemNode) => {
-    if (!window.confirm(`确定移除「${sys.system_name}」？`)) return;
+    if (!(await confirmDialog(`确定移除「${sys.system_name}」？`, { danger: true }))) return;
     try {
       await deleteOrgBusinessSystemApi(sys.id);
       setToast(`已移除「${sys.system_name}」`);

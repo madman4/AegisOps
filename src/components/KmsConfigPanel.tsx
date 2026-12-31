@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { confirmDialog } from './UiFeedback';
 import {
   CheckCircle2,
   Edit3,
@@ -173,7 +174,7 @@ export const KmsConfigPanel: React.FC<KmsConfigPanelProps> = ({
   };
 
   const handleDeleteProvider = async (p: KmsProviderItem) => {
-    if (!window.confirm(`确认删除 KMS 实例「${p.name}」及其关联密钥配置？`)) return;
+    if (!(await confirmDialog(`确认删除 KMS 实例「${p.name}」及其关联密钥配置？`, { danger: true }))) return;
     setBusy(true);
     try {
       await deleteKmsProviderApi(p.id);

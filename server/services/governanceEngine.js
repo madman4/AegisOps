@@ -70,6 +70,8 @@ export async function getControlledAutomationConfig(pool, { maskSecrets = true }
   const masked = JSON.parse(JSON.stringify(merged));
   masked.approval_integration.has_auth_token = Boolean(masked.approval_integration.auth_token);
   masked.approval_integration.auth_token = masked.approval_integration.auth_token ? '••••••••' : '';
+  masked.approval_integration.has_callback_token = Boolean(masked.approval_integration.callback_token);
+  masked.approval_integration.callback_token = masked.approval_integration.callback_token ? '••••••••' : '';
   for (const k of Object.keys(masked.action_executors)) {
     masked.action_executors[k].has_auth_token = Boolean(masked.action_executors[k].auth_token);
     masked.action_executors[k].auth_token = masked.action_executors[k].auth_token ? '••••••••' : '';
@@ -81,7 +83,9 @@ export async function saveControlledAutomationConfig(pool, body = {}) {
   const cur = await getControlledAutomationConfig(pool, { maskSecrets: false });
   const nextApr = { ...cur.approval_integration, ...(body.approval_integration || {}) };
   if (nextApr.auth_token === '••••••••') nextApr.auth_token = cur.approval_integration.auth_token;
+  if (nextApr.callback_token === '••••••••') nextApr.callback_token = cur.approval_integration.callback_token;
   delete nextApr.has_auth_token;
+  delete nextApr.has_callback_token;
 
   const nextExec = { ...cur.action_executors };
   if (body.action_executors && typeof body.action_executors === 'object') {

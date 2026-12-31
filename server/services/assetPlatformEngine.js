@@ -1773,7 +1773,7 @@ export async function scanAssetTarget(pool, payload = {}) {
     } else {
       const t0 = Date.now();
       try {
-        assertSafeOutboundUrl(chosen.endpoint, '漏洞扫描工具 API 地址');
+        await assertSafeOutboundUrl(chosen.endpoint, { allowPrivate: true, label: '漏洞扫描工具 API 地址' });
         const secret = chosen.auth_secret_enc ? decryptSecret(chosen.auth_secret_enc) : '';
         const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
         if (secret) {

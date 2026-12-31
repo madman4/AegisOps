@@ -832,12 +832,12 @@ export async function dispatchDefenseRules(pool, { rule_ids = [], connector_id =
     let status = 'dry_run_ok';
     let httpStatus = null;
     let latencyMs = 0;
-    let responsePreview = '规则已集中校验并标记下发就绪（目标产品尚未配置远端API地址）';
-    let nextRuleStatus = 'deployed';
+    let responsePreview = '规则已集中校验（目标产品尚未配置远端API地址，未实际下发至设备）';
+    let nextRuleStatus = 'dry_run';
 
     if (targetConn && targetConn.api_url && String(targetConn.api_url).trim()) {
       dispatchMode = 'api_push';
-      assertSafeOutboundUrl(targetConn.api_url, '防护产品 API 地址');
+      await assertSafeOutboundUrl(targetConn.api_url, { allowPrivate: true, label: '防护产品 API 地址' });
       const t0 = Date.now();
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), Number(targetConn.timeout_ms) || 8000);
@@ -935,7 +935,7 @@ export async function createDefenseConnector(pool, payload = {}) {
   if (!name) throw httpError(400, '连接器名称不能为空');
   const productType = normalizeProductType(payload.product_type || 'waf');
   const apiUrl = String(payload.api_url || '').trim();
-  if (apiUrl) assertSafeOutboundUrl(apiUrl, '防护产品 API 地址');
+  if (apiUrl) await assertSafeOutboundUrl(apiUrl, { allowPrivate: true, label: '防护产品 API 地址' });
   const id = `conn_${productType}_${crypto.randomBytes(4).toString('hex')}`;
   const vendor = String(payload.vendor || '').trim();
   const httpMethod = String(payload.http_method || 'POST').trim().toUpperCase();
@@ -981,7 +981,7 @@ export async function updateDefenseConnector(pool, id, payload = {}) {
   const productType = payload.product_type !== undefined ? normalizeProductType(payload.product_type) : cur.product_type;
   const vendor = payload.vendor !== undefined ? String(payload.vendor).trim() : cur.vendor;
   const apiUrl = payload.api_url !== undefined ? String(payload.api_url).trim() : cur.api_url;
-  if (apiUrl) assertSafeOutboundUrl(apiUrl, '防护产品 API 地址');
+  if (apiUrl) await assertSafeOutboundUrl(apiUrl, { allowPrivate: true, label: '防护产品 API 地址' });
   const httpMethod = payload.http_method !== undefined ? String(payload.http_method).trim().toUpperCase() : cur.http_method;
   const authType = payload.auth_type !== undefined ? String(payload.auth_type).trim().toLowerCase() : cur.auth_type;
   const authHeader = payload.auth_header !== undefined ? String(payload.auth_header).trim() : cur.auth_header;
@@ -1029,7 +1029,7 @@ export async function testDefenseConnector(pool, id) {
     return { ok: true, mode: 'reserved', message: msg };
   }
 
-  assertSafeOutboundUrl(conn.api_url, '防护产品 API 地址');
+  await assertSafeOutboundUrl(conn.api_url, { allowPrivate: true, label: '防护产品 API 地址' });
   const t0 = Date.now();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), Number(conn.timeout_ms) || 8000);

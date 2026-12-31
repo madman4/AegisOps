@@ -1,15 +1,13 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Clock,
+  Compass,
   Database,
   Globe,
-  LogIn,
   LogOut,
   Menu,
   RefreshCw,
   Search,
   ShieldCheck,
-  Terminal,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -23,16 +21,17 @@ import {
   setStoredToken,
   type SystemMetrics,
 } from './api';
-import { AuthModal } from './components/AuthModal';
-import { ExecutiveDashboardView } from './components/ExecutiveDashboardView';
+import { LiveClock } from './components/LiveClock';
 import { LoginPage } from './components/LoginPage';
-import { AiCopilotDrawer } from './components/AiCopilotDrawer';
 import { KevBadge, SeverityBadge } from './components/SeverityBadge';
 import { SidebarNav } from './components/SidebarNav';
-import { VulnDetailDrawer } from './components/VulnDetailDrawer';
+import { UiFeedbackHost, toast } from './components/UiFeedback';
 
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const AiCopilotDrawer = lazy(() => import('./components/AiCopilotDrawer').then((m) => ({ default: m.AiCopilotDrawer })));
+const ExecutiveDashboardView = lazy(() => import('./components/ExecutiveDashboardView').then((m) => ({ default: m.ExecutiveDashboardView })));
+const VulnDetailDrawer = lazy(() => import('./components/VulnDetailDrawer').then((m) => ({ default: m.VulnDetailDrawer })));
 const AgenticSocView = lazy(() => import('./components/AgenticSocView').then((m) => ({ default: m.AgenticSocView })));
-const AiStudioView = lazy(() => import('./components/AiStudioView').then((m) => ({ default: m.AiStudioView })));
 const AlertsView = lazy(() => import('./components/AlertsView').then((m) => ({ default: m.AlertsView })));
 const AssetCenterView = lazy(() => import('./components/AssetCenterView').then((m) => ({ default: m.AssetCenterView })));
 const DashboardView = lazy(() => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })));
@@ -69,17 +68,40 @@ const AGENTIC_SOC_LABELS: Record<AgenticSocSection, string> = {
   settings: '接入设置',
 };
 
-const TIME_RANGES: Array<{ key: TimeRange; label: string }> = [
-  { key: 'day', label: '日' },
-  { key: 'week', label: '周' },
-  { key: 'month', label: '月' },
-  { key: 'quarter', label: '季度' },
-  { key: 'year', label: '年度' },
+const VALID_NAV_TABS: ReadonlySet<string> = new Set<NavTab>([
+  'dashboard', 'hot_intel', 'trends', 'vulnerabilities', 'exploits', 'vendors', 'alerts',
+  'soar', 'assets', 'edr', 'security_events', 'defense_rules', 'data_security',
+  'agentic_soc', 'ai', 'sync', 'audit',
+]);
+
+const QUICK_NAV_COMMANDS: Array<{ id: string; label: string; keywords: string; tab: NavTab; hint: string }> = [
+  { id: 'cmd-dashboard', label: '态势大盘', keywords: 'dashboard overview 驾驶舱 总览 大盘', tab: 'dashboard', hint: '总览' },
+  { id: 'cmd-hot', label: '热点情报雷达', keywords: 'hot intel 热点 情报 舆情', tab: 'hot_intel', hint: '情报' },
+  { id: 'cmd-vulns', label: '漏洞情报库', keywords: 'cve vuln 漏洞 情报库', tab: 'vulnerabilities', hint: '情报' },
+  { id: 'cmd-trends', label: '漏洞趋势分析', keywords: 'trends 趋势 图表', tab: 'trends', hint: '情报' },
+  { id: 'cmd-exploits', label: 'PoC 利用库', keywords: 'poc exploit 利用', tab: 'exploits', hint: '情报' },
+  { id: 'cmd-vendors', label: '厂商与生态', keywords: 'vendors 厂商 生态', tab: 'vendors', hint: '情报' },
+  { id: 'cmd-soar', label: 'SOAR 运营工作台', keywords: 'soar 编排 工单 应急 响应', tab: 'soar', hint: '响应' },
+  { id: 'cmd-assets', label: '企业资产中心', keywords: 'assets 资产 主机 数据库 组织树', tab: 'assets', hint: '资产' },
+  { id: 'cmd-edr', label: '暴露面与 EDR 治理', keywords: 'edr 暴露面 端口 弱口令 acl 基线', tab: 'edr', hint: '检测' },
+  { id: 'cmd-events', label: '安全事件工作台', keywords: 'events 事件 告警 审计', tab: 'security_events', hint: '事件' },
+  { id: 'cmd-rules', label: '防护规则与 AI 工坊', keywords: 'defense rules waf 防护 规则 ai', tab: 'defense_rules', hint: '防护' },
+  { id: 'cmd-datasec', label: '数据安全中心', keywords: 'data security 数据 脱敏 血缘 分类分级 kms', tab: 'data_security', hint: '数据安全' },
+  { id: 'cmd-agentic', label: 'AgenticSOC 智能值守', keywords: 'agentic soc 值守 调查', tab: 'agentic_soc', hint: 'SOC' },
+  { id: 'cmd-alerts', label: '情报订阅中心', keywords: 'alerts rss agent llms 订阅 推送 预警 webhook', tab: 'alerts', hint: '情报' },
+  { id: 'cmd-sync', label: '数据源与连接器配置', keywords: 'sync 数据源 同步 连接器', tab: 'sync', hint: '系统' },
+  { id: 'cmd-audit', label: '账号权限与登录审计', keywords: 'audit 账号 权限 rbac 审计', tab: 'audit', hint: '系统' },
 ];
+
+function readTabFromHash(): NavTab {
+  if (typeof window === 'undefined') return 'dashboard';
+  const raw = window.location.hash.replace(/^#\/?/, '').split('/')[0];
+  return VALID_NAV_TABS.has(raw) ? (raw as NavTab) : 'dashboard';
+}
 
 export default function App() {
   const { lang, toggleLang } = useI18n();
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<NavTab>(() => readTabFromHash());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [defenseRulesTab, setDefenseRulesTab] = useState<DefenseRulesSubTab>('rules');
   const [defenseRulesTabNonce, setDefenseRulesTabNonce] = useState(0);
@@ -126,7 +148,10 @@ export default function App() {
   const tabToModule = (tab: NavTab): string => {
     if (tab === 'dashboard') return 'overview';
     if (tab === 'hot_intel' || tab === 'trends' || tab === 'vulnerabilities' || tab === 'exploits' || tab === 'vendors' || tab === 'alerts') return 'intel';
-    if (tab === 'soar') return 'soar';
+    if (tab === 'soar') {
+      if (soarSection === 'automation' || soarSection === 'metrics') return 'other';
+      return 'soar';
+    }
     if (tab === 'assets') return 'assets';
     if (tab === 'edr') return 'detect';
     if (tab === 'security_events') return 'events';
@@ -192,22 +217,50 @@ export default function App() {
     setCurrentUser(null);
   };
 
-  // Live natural clock display (updates every second)
-  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+  // Sync activeTab <-> URL hash so refresh, deep links, and Back/Forward work
   useEffect(() => {
-    const timer = setInterval(() => setNowClock(new Date()), 1000);
-    return () => clearInterval(timer);
+    const targetHash = `#/${activeTab}`;
+    if (window.location.hash !== targetHash) {
+      window.history.pushState(null, '', targetHash);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = readTabFromHash();
+      setActiveTab((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const formatNaturalTime = (d: Date) => {
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${weeks[d.getDay()]}`;
-  };
+  // Safe SOAR incident launcher with user-visible toast feedback
+  const safeLaunchSoar = useCallback(
+    async (
+      params: { cve_id?: string; title?: string; severity?: 'critical' | 'high' | 'medium' | 'low'; trigger_source: string },
+      opts?: { targetSection?: 'command' | 'workbench'; closeDrawer?: boolean }
+    ) => {
+      try {
+        const res = await createSoarIncident({
+          ...params,
+          commander: currentUser?.username || 'admin',
+        });
+        if (opts?.closeDrawer) setSelectedCveId(null);
+        setActiveSoarIncidentId(res.incident.id);
+        if (opts?.targetSection) setSoarSection(opts.targetSection);
+        setActiveTab('soar');
+        toast.success(`已发起 SOAR 应急处置单 (${res.incident.id})`);
+      } catch (err) {
+        toast.error(`启动 SOAR 处置失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [currentUser?.username]
+  );
 
-  // Global Instant Search state
+  // Global Instant Search & Command Palette state
   const [globalQuery, setGlobalQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+  const [cmdActiveIdx, setCmdActiveIdx] = useState(0);
   const [suggestions, setSuggestions] = useState<{
     cves: Array<{
       cve_id: string;
@@ -221,18 +274,29 @@ export default function App() {
     vendors: Array<{ vendor: string; count: number }>;
   }>({ cves: [], vendors: [] });
 
+  const matchedCommands = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    if (!q) return QUICK_NAV_COMMANDS.slice(0, 6);
+    return QUICK_NAV_COMMANDS.filter(
+      (c) => c.label.toLowerCase().includes(q) || c.keywords.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)
+    ).slice(0, 6);
+  }, [globalQuery]);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchBoxRef = useRef<HTMLDivElement>(null);
 
-  // Cmd/Ctrl + K shortcut
+  // Cmd/Ctrl + K shortcut & Escape dismissal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchInputRef.current?.focus();
+        setSearchFocused(true);
       } else if (e.key === 'Escape') {
         setSearchFocused(false);
         setSelectedCveId(null);
+        setCopilotOpen(false);
+        setAuthModalOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -250,14 +314,18 @@ export default function App() {
     return () => document.removeEventListener('mousedown', onClick);
   }, []);
 
-  // Load dashboard whenever timeRange changes (only after login)
+  // Load legacy dashboard data ONLY when a view that actually uses it is active
+  const needsDashboardData = activeTab === 'trends' || activeTab === 'vulnerabilities' || activeTab === 'exploits';
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || !needsDashboardData) return;
     let active = true;
     setDashboardLoading(true);
     fetchDashboard(timeRange)
       .then((res) => {
         if (active) setDashboardData(res);
+      })
+      .catch((err) => {
+        if (active) toast.error(`加载漏洞统计数据失败：${err instanceof Error ? err.message : String(err)}`);
       })
       .finally(() => {
         if (active) setDashboardLoading(false);
@@ -265,19 +333,28 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [timeRange, currentUser]);
+  }, [timeRange, currentUser, needsDashboardData]);
 
-  // Debounced live search suggestions
+  // Debounced live search suggestions with stale-response cancellation
   useEffect(() => {
     const q = globalQuery.trim();
+    setCmdActiveIdx(0);
     if (!q) {
       setSuggestions({ cves: [], vendors: [] });
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(() => {
-      fetchSuggestions(q).then(setSuggestions).catch(() => {});
+      fetchSuggestions(q)
+        .then((res) => {
+          if (!cancelled) setSuggestions(res);
+        })
+        .catch(() => {});
     }, 160);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [globalQuery]);
 
   const handleGlobalSearchSubmit = (e: React.FormEvent) => {
@@ -335,7 +412,7 @@ export default function App() {
     : activeTab === 'data_security' && dataSecSection === 'classification' ? '分类分级'
     : activeTab === 'data_security' && dataSecSection === 'masking' ? '加密脱敏'
     : activeTab === 'data_security' && dataSecSection === 'baselines' ? '安全基线'
-    : activeTab === 'alerts' ? '高危预警'
+    : activeTab === 'alerts' ? '情报订阅'
     : activeTab === 'ai' ? 'AI规则工坊'
     : activeTab === 'sync' ? '数据源配置'
     : activeTab === 'audit' ? '账号与审计'
@@ -426,7 +503,24 @@ export default function App() {
                   value={globalQuery}
                   onFocus={() => setSearchFocused(true)}
                   onChange={(e) => setGlobalQuery(e.target.value)}
-                  placeholder="全局搜索CVE-ID/厂商/组件/CWE..."
+                  onKeyDown={(e) => {
+                    if (!searchFocused || matchedCommands.length === 0) return;
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setCmdActiveIdx((i) => (i + 1) % matchedCommands.length);
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setCmdActiveIdx((i) => (i - 1 + matchedCommands.length) % matchedCommands.length);
+                    } else if (e.key === 'Enter' && !globalQuery.trim()) {
+                      e.preventDefault();
+                      const chosen = matchedCommands[cmdActiveIdx];
+                      if (chosen) {
+                        setSearchFocused(false);
+                        setActiveTab(chosen.tab);
+                      }
+                    }
+                  }}
+                  placeholder="⌘K 快速跳转模块 / 搜索CVE-ID/厂商/组件..."
                   className="w-full pl-9 pr-14 py-1.5 text-xs bg-slate-100/90 border border-slate-200/80 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all"
                 />
                 {globalQuery ? (
@@ -444,66 +538,95 @@ export default function App() {
                 )}
               </form>
 
-              {/* Live Autocomplete Dropdown */}
-              {searchFocused && globalQuery.trim().length > 0 && (
-                <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden z-50">
-                  {suggestions.cves.length === 0 && suggestions.vendors.length === 0 ? (
-                    <div className="p-4 text-xs text-slate-400 text-center">
-                      按回车键在全库中深度检索 “{globalQuery}”
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-100">
-                      {suggestions.cves.length > 0 && (
-                        <div className="p-2">
-                          <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 uppercase">
-                            匹配漏洞 (CVE)
-                          </div>
-                          {suggestions.cves.map((c) => (
+              {/* Live Command Palette & Autocomplete Dropdown */}
+              {searchFocused && (
+                <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden z-50 max-h-[70vh] overflow-y-auto">
+                  <div className="divide-y divide-slate-100">
+                    {matchedCommands.length > 0 && (
+                      <div className="p-2">
+                        <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 uppercase flex items-center justify-between">
+                          <span>快速跳转模块</span>
+                          <span className="font-mono text-[9px]">↑↓ / Enter</span>
+                        </div>
+                        {matchedCommands.map((cmd, idx) => (
+                          <button
+                            key={cmd.id}
+                            type="button"
+                            onClick={() => {
+                              setSearchFocused(false);
+                              setGlobalQuery('');
+                              setActiveTab(cmd.tab);
+                            }}
+                            className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                              idx === cmdActiveIdx ? 'bg-indigo-50 text-indigo-700' : 'hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2 text-xs font-medium">
+                              <Compass className="w-3.5 h-3.5 text-indigo-500" />
+                              {cmd.label}
+                            </span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">{cmd.hint}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {globalQuery.trim().length > 0 && suggestions.cves.length > 0 && (
+                      <div className="p-2">
+                        <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 uppercase">
+                          匹配漏洞 (CVE)
+                        </div>
+                        {suggestions.cves.map((c) => (
+                          <button
+                            key={c.cve_id}
+                            type="button"
+                            onClick={() => {
+                              setSearchFocused(false);
+                              setSelectedCveId(c.cve_id);
+                            }}
+                            className="w-full px-2.5 py-2 rounded-lg hover:bg-indigo-50/70 flex items-center justify-between gap-2 text-left cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-xs font-bold text-indigo-600">
+                                  {c.cve_id}
+                                </span>
+                                {c.is_kev === 1 && <KevBadge />}
+                              </div>
+                              <div className="text-xs text-slate-700 truncate mt-0.5">{c.title}</div>
+                            </div>
+                            <SeverityBadge severity={c.severity as Severity} compact />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {globalQuery.trim().length > 0 && suggestions.vendors.length > 0 && (
+                      <div className="p-2 bg-slate-50/60">
+                        <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 uppercase">
+                          匹配厂商
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 px-2 pb-1">
+                          {suggestions.vendors.map((v) => (
                             <button
-                              key={c.cve_id}
+                              key={v.vendor}
+                              type="button"
                               onClick={() => {
                                 setSearchFocused(false);
-                                setSelectedCveId(c.cve_id);
+                                handleSelectVendor(v.vendor);
                               }}
-                              className="w-full px-2.5 py-2 rounded-lg hover:bg-indigo-50/70 flex items-center justify-between gap-2 text-left cursor-pointer"
+                              className="px-2.5 py-1 rounded-md bg-white border border-slate-200 hover:border-indigo-400 text-xs font-medium text-slate-700 cursor-pointer"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-mono text-xs font-bold text-indigo-600">
-                                    {c.cve_id}
-                                  </span>
-                                  {c.is_kev === 1 && <KevBadge />}
-                                </div>
-                                <div className="text-xs text-slate-700 truncate mt-0.5">{c.title}</div>
-                              </div>
-                              <SeverityBadge severity={c.severity as Severity} compact />
+                              {v.vendor} <span className="text-slate-400">({v.count})</span>
                             </button>
                           ))}
                         </div>
-                      )}
-                      {suggestions.vendors.length > 0 && (
-                        <div className="p-2 bg-slate-50/60">
-                          <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 uppercase">
-                            匹配厂商
-                          </div>
-                          <div className="flex flex-wrap gap-1.5 px-2 pb-1">
-                            {suggestions.vendors.map((v) => (
-                              <button
-                                key={v.vendor}
-                                onClick={() => {
-                                  setSearchFocused(false);
-                                  handleSelectVendor(v.vendor);
-                                }}
-                                className="px-2.5 py-1 rounded-md bg-white border border-slate-200 hover:border-indigo-400 text-xs font-medium text-slate-700 cursor-pointer"
-                              >
-                                {v.vendor} <span className="text-slate-400">({v.count})</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    )}
+                    {globalQuery.trim().length > 0 && suggestions.cves.length === 0 && suggestions.vendors.length === 0 && (
+                      <div className="p-3 text-xs text-slate-400 text-center">
+                        按回车键在全库中深度检索 “{globalQuery}”
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -531,51 +654,39 @@ export default function App() {
               <span>安全助手</span>
             </button>
 
-            <div
-              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-slate-700 text-[11px] font-mono font-medium tabular-nums shadow-2xs"
-              title="当前系统自然时间"
-            >
-              <Clock className="w-3.5 h-3.5 text-indigo-500" />
-              <span>{formatNaturalTime(nowClock)}</span>
-            </div>
+            <LiveClock />
 
-            {currentUser ? (
-              <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200/80 text-xs">
-                <button
-                  onClick={() => setActiveTab('audit')}
-                  className="inline-flex items-center gap-1.5 text-indigo-800 font-semibold hover:underline cursor-pointer"
-                  title="点击进入账号安全与登录审计中心"
-                >
-                  <UserCheck className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>{currentUser.username}</span>
-                  {currentUser.mfa_sms_enabled && (
-                    <span className="px-1 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[9px] font-bold">
-                      MFA
-                    </span>
-                  )}
-                </button>
-                <button
-                  onClick={handleLogout}
-                  title="退出登录"
-                  className="p-1 rounded hover:bg-indigo-100 text-slate-500 hover:text-rose-600 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ) : (
+            <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200/80 text-xs">
               <button
-                onClick={() => setAuthModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                onClick={() => setActiveTab('audit')}
+                className="inline-flex items-center gap-1.5 text-indigo-800 font-semibold hover:underline cursor-pointer"
+                title="点击进入账号安全与登录审计中心"
               >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>登录/注册</span>
+                <UserCheck className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{currentUser.username}</span>
+                {currentUser.mfa_sms_enabled && (
+                  <span className="px-1 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[9px] font-bold">
+                    MFA
+                  </span>
+                )}
               </button>
-            )}
+              <button
+                onClick={handleLogout}
+                title="退出登录"
+                className="p-1 rounded hover:bg-indigo-100 text-slate-500 hover:text-rose-600 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </header>
 
         {/* Main Workspace Container — Full-Width Edge-to-Edge */}
-        <AiCopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
+        {copilotOpen && (
+          <Suspense fallback={null}>
+            <AiCopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
+          </Suspense>
+        )}
         <main className="flex-1 px-4 py-2.5 w-full space-y-2.5">
           {/* Compact inline title bar only for modules without their own built-in top toolbar title */}
           {(() => {
@@ -626,14 +737,23 @@ export default function App() {
           {/* Active View */}
           <Suspense
             fallback={
-              <div className="bg-white rounded-xl border border-slate-200/80 p-10 text-center text-xs text-slate-400">
-                正在加载模块...
+              <div className="bg-white rounded-xl border border-slate-200/80 p-5 space-y-4 animate-pulse">
+                <div className="flex items-center justify-between">
+                  <div className="h-5 w-44 bg-slate-200 rounded-md" />
+                  <div className="h-7 w-28 bg-slate-100 rounded-lg" />
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="h-20 bg-slate-100 rounded-xl" />
+                  <div className="h-20 bg-slate-100 rounded-xl" />
+                  <div className="h-20 bg-slate-100 rounded-xl" />
+                  <div className="h-20 bg-slate-100 rounded-xl" />
+                </div>
+                <div className="h-56 bg-slate-100 rounded-xl" />
               </div>
             }
           >
           {activeTab === 'dashboard' && (
             <ExecutiveDashboardView
-              dashboardData={dashboardData}
               onNavigate={(tab) => {
                 if (tab === 'soar') {
                   setSoarSection('command');
@@ -650,22 +770,6 @@ export default function App() {
                 setDataSecSection(sec);
                 setActiveTab('data_security');
               }}
-              onOpenAgenticSoc={(tab) => {
-                if (tab === 'audit') {
-                  setSecurityEventsSubView('audit');
-                  setSecurityEventsSubViewNonce((n) => n + 1);
-                  setActiveTab('security_events');
-                  return;
-                }
-                setAgenticSocSection('command');
-                setAgenticSocSubTab(undefined);
-                setActiveTab('agentic_soc');
-              }}
-              onOpenMediaConfig={() => {
-                setSyncInitialTab('media');
-                setActiveTab('sync');
-              }}
-              onOpenCveDetail={setSelectedCveId}
               onDrillToSystem={(systemName) => {
                 setAssetSystemJump(systemName);
                 setAssetJump(null);
@@ -673,36 +777,6 @@ export default function App() {
               }}
               onOpenSoarIncident={(incId) => {
                 setActiveSoarIncidentId(incId);
-                setSoarSection('command');
-                setActiveTab('soar');
-              }}
-              onOpenSoarWorkOrders={() => {
-                setSoarSection('work_orders');
-                setActiveTab('soar');
-              }}
-              onOpenSecurityEvents={(sub) => {
-                setSecurityEventsSubView(sub);
-                setSecurityEventsSubViewNonce((n) => n + 1);
-                setActiveTab('security_events');
-              }}
-              onStartSoarIncident={async (cveId) => {
-                const res = await createSoarIncident({
-                  cve_id: cveId,
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'executive_dashboard',
-                });
-                setActiveSoarIncidentId(res.incident.id);
-                setSoarSection('command');
-                setActiveTab('soar');
-              }}
-              onStartCustomSoarIncident={async (title, severity) => {
-                const res = await createSoarIncident({
-                  title,
-                  severity: severity || 'high',
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'executive_dashboard',
-                });
-                setActiveSoarIncidentId(res.incident.id);
                 setSoarSection('command');
                 setActiveTab('soar');
               }}
@@ -723,15 +797,7 @@ export default function App() {
           {activeTab === 'hot_intel' && (
             <HotIntelView
               onOpenCveDetail={setSelectedCveId}
-              onStartSoarIncident={async (cveId) => {
-                const res = await createSoarIncident({
-                  cve_id: cveId,
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'hot_intel_radar',
-                });
-                setActiveSoarIncidentId(res.incident.id);
-                setActiveTab('soar');
-              }}
+              onStartSoarIncident={(cveId) => safeLaunchSoar({ cve_id: cveId, trigger_source: 'hot_intel_radar' })}
             />
           )}
 
@@ -795,18 +861,12 @@ export default function App() {
                 setSoarSection('command');
                 setActiveTab('soar');
               }}
-              onLaunchSoar={async (cveId, title, severity) => {
-                const res = await createSoarIncident({
-                  cve_id: cveId || undefined,
-                  title: title || '统一风险审计处置工单',
-                  severity: severity || 'high',
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'unified_risk_audit',
-                });
-                setActiveSoarIncidentId(res.incident.id);
-                setSoarSection('command');
-                setActiveTab('soar');
-              }}
+              onLaunchSoar={(cveId, title, severity) =>
+                safeLaunchSoar(
+                  { cve_id: cveId || undefined, title: title || '统一风险审计处置工单', severity: severity || 'high', trigger_source: 'unified_risk_audit' },
+                  { targetSection: 'command' }
+                )
+              }
             />
           )}
 
@@ -839,18 +899,12 @@ export default function App() {
                 setExposureSection('ports');
                 setActiveTab('edr');
               }}
-              onLaunchSoar={async (cveId, title, severity) => {
-                const res = await createSoarIncident({
-                  cve_id: cveId || undefined,
-                  title: title || undefined,
-                  severity: severity || 'high',
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'agentic_soc',
-                });
-                setActiveSoarIncidentId(res.incident.id);
-                setSoarSection('command');
-                setActiveTab('soar');
-              }}
+              onLaunchSoar={(cveId, title, severity) =>
+                safeLaunchSoar(
+                  { cve_id: cveId || undefined, title: title || undefined, severity: severity || 'high', trigger_source: 'agentic_soc' },
+                  { targetSection: 'command' }
+                )
+              }
             />
           )}
 
@@ -868,18 +922,12 @@ export default function App() {
               initialSearchQuery={assetJump?.query}
               initialSearchNonce={assetJump?.nonce}
               initialSystemName={assetSystemJump}
-              onLaunchSoar={async (cveId, title, severity) => {
-                const res = await createSoarIncident({
-                  cve_id: cveId || undefined,
-                  title: title || undefined,
-                  severity: severity || 'high',
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'asset_center',
-                });
-                setActiveSoarIncidentId(res.incident.id);
-                setSoarSection('command');
-                setActiveTab('soar');
-              }}
+              onLaunchSoar={(cveId, title, severity) =>
+                safeLaunchSoar(
+                  { cve_id: cveId || undefined, title: title || undefined, severity: severity || 'high', trigger_source: 'asset_center' },
+                  { targetSection: 'command' }
+                )
+              }
             />
           )}
 
@@ -888,18 +936,12 @@ export default function App() {
               activeSection={exposureSection}
               onChangeSection={setExposureSection}
               onOpenAssetCenter={() => setActiveTab('assets')}
-              onLaunchSoar={async (cveId, title, severity) => {
-                const res = await createSoarIncident({
-                  cve_id: cveId || undefined,
-                  title: title || undefined,
-                  severity: severity || 'high',
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'edr_governance',
-                });
-                setActiveSoarIncidentId(res.incident.id);
-                setSoarSection('command');
-                setActiveTab('soar');
-              }}
+              onLaunchSoar={(cveId, title, severity) =>
+                safeLaunchSoar(
+                  { cve_id: cveId || undefined, title: title || undefined, severity: severity || 'high', trigger_source: 'edr_governance' },
+                  { targetSection: 'command' }
+                )
+              }
             />
           )}
 
@@ -913,18 +955,12 @@ export default function App() {
                 setSecurityEventsSubViewNonce((n) => n + 1);
                 setActiveTab('security_events');
               }}
-              onLaunchSoar={async (cveId, title, severity) => {
-                const res = await createSoarIncident({
-                  cve_id: cveId || undefined,
-                  title: title || undefined,
-                  severity: severity || 'high',
-                  commander: currentUser?.username || 'admin',
-                  trigger_source: 'data_security',
-                });
-                setActiveSoarIncidentId(res.incident.id);
-                setSoarSection('command');
-                setActiveTab('soar');
-              }}
+              onLaunchSoar={(cveId, title, severity) =>
+                safeLaunchSoar(
+                  { cve_id: cveId || undefined, title: title || undefined, severity: severity || 'high', trigger_source: 'data_security' },
+                  { targetSection: 'command' }
+                )
+              }
             />
           )}
 
@@ -959,36 +995,41 @@ export default function App() {
         </main>
       </div>
 
-      {/* Rich Slide-Over CVE Detail Drawer */}
-      <VulnDetailDrawer
-        cveId={selectedCveId}
-        onClose={() => setSelectedCveId(null)}
-        onStartSoarIncident={async (cveId) => {
-          const res = await createSoarIncident({
-            cve_id: cveId,
-            commander: currentUser?.username || 'admin',
-            trigger_source: 'tip_vuln_drawer',
-          });
-          setSelectedCveId(null);
-          setActiveSoarIncidentId(res.incident.id);
-          setSoarSection('command');
-          setActiveTab('soar');
-        }}
-        onGenerateAiRule={(cveId, poc) => {
-          setSelectedCveId(null);
-          setAiContext({ cveId, poc });
-          setDefenseRulesTab('ai_studio');
-          setDefenseRulesTabNonce((n) => n + 1);
-          setActiveTab('defense_rules');
-        }}
-      />
+      {/* Rich Slide-Over CVE Detail Drawer (lazy-loaded) */}
+      {selectedCveId && (
+        <Suspense fallback={null}>
+          <VulnDetailDrawer
+            cveId={selectedCveId}
+            onClose={() => setSelectedCveId(null)}
+            onStartSoarIncident={(cveId) =>
+              safeLaunchSoar(
+                { cve_id: cveId, trigger_source: 'tip_vuln_drawer' },
+                { targetSection: 'command', closeDrawer: true }
+              )
+            }
+            onGenerateAiRule={(cveId, poc) => {
+              setSelectedCveId(null);
+              setAiContext({ cveId, poc });
+              setDefenseRulesTab('ai_studio');
+              setDefenseRulesTabNonce((n) => n + 1);
+              setActiveTab('defense_rules');
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* User Login / Register / WeChat / SMS MFA Modal */}
-      <AuthModal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(user) => setCurrentUser(user)}
-      />
+      {/* User Login / Register Modal (lazy-loaded) */}
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            open={authModalOpen}
+            onClose={() => setAuthModalOpen(false)}
+            onAuthenticated={(user) => setCurrentUser(user)}
+          />
+        </Suspense>
+      )}
+
+      <UiFeedbackHost />
     </div>
   );
 }

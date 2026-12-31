@@ -1149,6 +1149,21 @@ export interface HotIntelItem {
   exploit_difficulty: { label: string; color: string };
   emergency_score: number;
   priority_tier: 'P0_IMMEDIATE' | 'P1_WATCH' | 'P2_BASELINE';
+  act_today?: boolean;
+  has_working_poc?: boolean;
+  action_verdict?: string;
+  action_reason?: string;
+  dual_score?: {
+    exploitability: number;
+    momentum: number;
+    passed_dual_gate: boolean;
+  };
+  related_articles?: Array<{
+    title: string;
+    url: string;
+    source_name: string;
+    published_at: string;
+  }>;
   ai_verdict: string | null;
   ai_exploit_difficulty: string | null;
   ai_summary: string | null;
@@ -1166,6 +1181,50 @@ export interface IntelArticle {
   extracted_cves: string[];
   matched_components: string[];
   hype_keywords: string[];
+  duplicate_count?: number;
+  merged_sources?: string[];
+}
+
+export interface IntelEventCluster {
+  cluster_id: string;
+  title: string;
+  primary_cve: string | null;
+  cves: string[];
+  components: string[];
+  sources: string[];
+  source_count: number;
+  article_count: number;
+  state: 'in_wild' | 'poc_released' | 'breaking' | 'tracking';
+  act_today: boolean;
+  has_working_poc: boolean;
+  is_kev: boolean;
+  severity: string;
+  emergency_score: number;
+  latest_at: string;
+  articles: Array<{
+    id: string;
+    title: string;
+    url: string;
+    source_name: string;
+    published_at: string;
+    duplicate_count?: number;
+  }>;
+}
+
+export interface DailyIntelBrief {
+  date: string;
+  generated_at: string;
+  summary: {
+    total_ranked: number;
+    act_today_count: number;
+    working_poc_count: number;
+    cluster_count: number;
+  };
+  act_today_items: HotIntelItem[];
+  new_poc_items: HotIntelItem[];
+  top_clusters: IntelEventCluster[];
+  component_breakdown: Array<{ component: string; count: number }>;
+  markdown: string;
 }
 
 export interface HotIntelMediaFeed {
@@ -1190,6 +1249,7 @@ export interface HotIntelBroadcastSettings {
 export interface HotIntelResponse {
   rankings: HotIntelItem[];
   articles: IntelArticle[];
+  clusters?: IntelEventCluster[];
   feeds: HotIntelMediaFeed[];
   settings?: HotIntelBroadcastSettings;
   componentGroups: Array<{ category: string; items: string[] }>;
@@ -1198,9 +1258,17 @@ export interface HotIntelResponse {
     totalArticles: number;
     matchedHotVulns: number;
     p0Immediate: number;
+    actToday?: number;
+    workingPoc?: number;
+    clusterCount?: number;
+    dedupedSaved?: number;
     totalComponents: number;
     lastRefreshedAt?: string | null;
   };
+}
+
+export function fetchDailyIntelBrief(days = 30): Promise<DailyIntelBrief> {
+  return fetchJson(`/api/hot-intel/daily-brief?days=${days}`);
 }
 
 export function fetchHotIntelRankings(params?: {

@@ -319,30 +319,32 @@ export async function listSecurityEvents(pool, { severity = '', status = '', pla
 }
 
 function mapRawEvent(raw, sourceMeta = {}) {
+  const fm = sourceMeta?.field_mapping_json && typeof sourceMeta.field_mapping_json === 'object' ? sourceMeta.field_mapping_json : {};
+  const mappedAliases = (field, defaults) => (fm[field] ? [String(fm[field]), ...defaults] : defaults);
   const title = String(
-    pickAlias(raw, ['title', 'name', 'alert_name', 'rule_name', 'event_name', '告警名称', '事件名称', '标题', '规则名称']) ||
+    pickAlias(raw, mappedAliases('title', ['title', 'name', 'alert_name', 'rule_name', 'event_name', '告警名称', '事件名称', '标题', '规则名称'])) ||
       '外部安全平台告警事件'
   ).trim();
   const summary = String(
-    pickAlias(raw, ['summary', 'description', 'detail', 'msg', 'message', '详情', '描述', '摘要', '告警详情']) || ''
+    pickAlias(raw, mappedAliases('summary', ['summary', 'description', 'detail', 'msg', 'message', '详情', '描述', '摘要', '告警详情'])) || ''
   ).trim();
   const severity = normalizeSeverity(
-    pickAlias(raw, ['severity', 'level', 'priority', 'risk_level', '等级', '严重程度', '风险等级']),
+    pickAlias(raw, mappedAliases('severity', ['severity', 'level', 'priority', 'risk_level', '等级', '严重程度', '风险等级'])),
     'high'
   );
   const category = String(
-    pickAlias(raw, ['category', 'event_type', 'attack_type', 'type', '类型', '事件类型', '攻击类型']) || '入侵检测'
+    pickAlias(raw, mappedAliases('category', ['category', 'event_type', 'attack_type', 'type', '类型', '事件类型', '攻击类型'])) || '入侵检测'
   ).trim();
   const srcIp = String(
-    pickAlias(raw, ['src_ip', 'source_ip', 'attacker_ip', 'remote_ip', '源IP', '攻击IP', '来源IP']) || ''
+    pickAlias(raw, mappedAliases('src_ip', ['src_ip', 'source_ip', 'attacker_ip', 'remote_ip', '源IP', '攻击IP', '来源IP'])) || ''
   ).trim();
   const dstIp = String(
-    pickAlias(raw, ['dst_ip', 'dest_ip', 'target_ip', 'asset_ip', 'local_ip', '目的IP', '目标IP', '资产IP']) || ''
+    pickAlias(raw, mappedAliases('dst_ip', ['dst_ip', 'dest_ip', 'target_ip', 'asset_ip', 'local_ip', '目的IP', '目标IP', '资产IP'])) || ''
   ).trim();
   const assetName = String(
-    pickAlias(raw, ['asset_name', 'hostname', 'host', 'target', 'device', '资产', '主机', '目标资产']) || ''
+    pickAlias(raw, mappedAliases('asset_name', ['asset_name', 'hostname', 'host', 'target', 'device', '资产', '主机', '目标资产'])) || ''
   ).trim();
-  const cveId = extractCve(pickAlias(raw, ['cve_id', 'cve', 'CVE', 'vuln_id', '漏洞编号']), `${title} ${summary}`);
+  const cveId = extractCve(pickAlias(raw, mappedAliases('cve_id', ['cve_id', 'cve', 'CVE', 'vuln_id', '漏洞编号'])), `${title} ${summary}`);
   const platformName = String(
     pickAlias(raw, ['source_platform', 'platform', 'vendor', '来源平台', '平台']) || sourceMeta.name || '外部安全平台'
   ).trim();
@@ -492,7 +494,7 @@ export async function createEventSource(pool, payload = {}) {
   const platformType = normalizePlatformType(payload.platform_type || 'siem');
   const ingestMode = normalizeIngestMode(payload.ingest_mode || 'webhook_push');
   const endpointUrl = String(payload.endpoint_url || '').trim();
-  if (endpointUrl) assertSafeOutboundUrl(endpointUrl, '平台 API 地址');
+  if (endpointUrl) await assertSafeOutboundUrl(endpointUrl, { allowPrivate: true, label: '平台 API 地址' });
   const authType = String(payload.auth_type || 'api_key').trim().toLowerCase();
   const authHeader = String(payload.auth_header || 'X-API-Key').trim();
   const authSecretEnc = payload.auth_secret ? encryptSecret(String(payload.auth_secret)) : '';
@@ -533,7 +535,7 @@ export async function updateEventSource(pool, id, payload = {}) {
   const platformType = payload.platform_type !== undefined ? normalizePlatformType(payload.platform_type) : cur.platform_type;
   const ingestMode = payload.ingest_mode !== undefined ? normalizeIngestMode(payload.ingest_mode) : cur.ingest_mode;
   const endpointUrl = payload.endpoint_url !== undefined ? String(payload.endpoint_url).trim() : cur.endpoint_url;
-  if (endpointUrl) assertSafeOutboundUrl(endpointUrl, '平台 API 地址');
+  if (endpointUrl) await assertSafeOutboundUrl(endpointUrl, { allowPrivate: true, label: '平台 API 地址' });
   const authType = payload.auth_type !== undefined ? String(payload.auth_type).trim().toLowerCase() : cur.auth_type;
   const authHeader = payload.auth_header !== undefined ? String(payload.auth_header).trim() : cur.auth_header;
   const authSecretEnc =
@@ -573,7 +575,7 @@ export async function testEventSource(pool, id) {
   const source = rows[0];
 
   if (source.ingest_mode === 'api_pull' && source.endpoint_url) {
-    assertSafeOutboundUrl(source.endpoint_url, '平台 API 地址');
+    await assertSafeOutboundUrl(source.endpoint_url, { allowPrivate: true, label: '平台 API 地址' });
     const t0 = Date.now();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);

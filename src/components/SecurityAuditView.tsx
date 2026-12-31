@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { confirmDialog } from './UiFeedback';
 import {
   Activity,
   AlertTriangle,
@@ -196,7 +197,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
   };
 
   const handleDeleteUser = async (u: AuthUser) => {
-    if (!window.confirm(`确认删除账号「${u.username}」？删除后该账号会话将立即失效。`)) return;
+    if (!(await confirmDialog(`确认删除账号「${u.username}」？删除后该账号会话将立即失效。`, { danger: true }))) return;
     setPermBusy(true);
     setPermMsg(null);
     try {

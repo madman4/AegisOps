@@ -39,7 +39,8 @@ const TIME_QUICK_FILTERS: Array<{ key?: TimeRange; label: string }> = [
   { key: 'year', label: '年度' },
 ];
 
-const YEARS_LIST = Array.from({ length: 2026 - 1999 + 1 }, (_, i) => 2026 - i);
+const CURRENT_YEAR = new Date().getFullYear();
+const YEARS_LIST = Array.from({ length: CURRENT_YEAR - 1999 + 1 }, (_, i) => CURRENT_YEAR - i);
 const MONTHS_LIST = Array.from({ length: 12 }, (_, i) => 12 - i);
 
 function pad2(n: number): string {
@@ -68,7 +69,11 @@ function buildWeeksForYear(year: number): WeekOption[] {
   const jan4 = new Date(Date.UTC(year, 0, 4));
   const jan4Dow = (jan4.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
   const start = new Date(jan4.getTime() - jan4Dow * 86400000);
-  const maxDate = year === 2026 ? new Date(Date.UTC(2026, 11, 13)) : new Date(Date.UTC(year, 11, 31));
+  const today = new Date();
+  const maxDate =
+    year === today.getUTCFullYear()
+      ? new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()))
+      : new Date(Date.UTC(year, 11, 31));
 
   let cur = start;
   let w = 1;
@@ -132,10 +137,16 @@ export const VulnLibraryView: React.FC<VulnLibraryViewProps> = ({
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   // Explicit sub-period selectors for Day / Week / Month / Year
-  const [selectedDay, setSelectedDay] = useState('2026-12-09');
-  const [selectedYear, setSelectedYear] = useState(2026);
-  const [selectedMonth, setSelectedMonth] = useState(12);
-  const [selectedWeekKey, setSelectedWeekKey] = useState('2026-W50');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [selectedDay, setSelectedDay] = useState(todayIso);
+  const [selectedYear, setSelectedYear] = useState(CURRENT_YEAR);
+  const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
+  const [selectedWeekKey, setSelectedWeekKey] = useState(() => {
+    const initialWeeks = buildWeeksForYear(CURRENT_YEAR);
+    return initialWeeks[0]?.key || `${CURRENT_YEAR}-W01`;
+  });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const weeksInYear = useMemo(() => buildWeeksForYear(selectedYear), [selectedYear]);
 
@@ -187,6 +198,7 @@ export const VulnLibraryView: React.FC<VulnLibraryViewProps> = ({
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setLoadError(null);
     const effectiveFilters: VulnFilterState =
       mode === 'exploits' ? { ...filters, has_public_exploit: true } : filters;
 
@@ -198,8 +210,9 @@ export const VulnLibraryView: React.FC<VulnLibraryViewProps> = ({
         if (res.summary) setSummary(res.summary);
         setTotalPages(Math.max(1, res.totalPages));
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
+        setLoadError(err instanceof Error ? err.message : '漏洞列表加载失败');
         setItems([]);
         setTotal(0);
         setSummary({ total: 0, critical: 0, high: 0, medium: 0, low: 0, kev: 0, exploitable: 0 });
@@ -212,7 +225,7 @@ export const VulnLibraryView: React.FC<VulnLibraryViewProps> = ({
     return () => {
       active = false;
     };
-  }, [filters, mode]);
+  }, [filters, mode, retryNonce]);
 
   const toggleSeverity = (sev: Severity) => {
     const current = (filters.severity || '').split(',').filter(Boolean);
@@ -298,6 +311,19 @@ export const VulnLibraryView: React.FC<VulnLibraryViewProps> = ({
             </button>
           )}
         </form>
+
+        {loadError && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-3.5 py-2 text-xs flex items-center justify-between gap-2">
+            <span>漏洞列表加载失败：{loadError}</span>
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+            >
+              重新加载
+            </button>
+          </div>
+        )}
 
         {/* Time Range + Quick Sort Row (Always Visible) */}
         <div className="space-y-2.5 pt-2.5 border-t border-slate-100 text-xs">

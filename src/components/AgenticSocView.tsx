@@ -1,4 +1,4 @@
-import React, { Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState } from 'react';
+import React, { Component, Suspense, lazy, type ErrorInfo, type ReactNode, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -10,21 +10,26 @@ import { fetchAgenticSocHealth, fetchAgenticSocTicketsSummary } from '../api';
 import GuidePet from '../agentic-soc/GuidePet';
 import { AppProvider, quotaSnapshot, useApp } from '../agentic-soc/state';
 import type { Page } from '../agentic-soc/types';
-import AgentMesh from '../agentic-soc/views/AgentMesh';
-import AssetRisk from '../agentic-soc/views/AssetRisk';
-import Cases from '../agentic-soc/views/Cases';
-import CommandCenter from '../agentic-soc/views/CommandCenter';
-import DataPlane from '../agentic-soc/views/DataPlane';
-import DetectionCode from '../agentic-soc/views/DetectionCode';
-import DetectionModels from '../agentic-soc/views/DetectionModels';
-import GuidePanel from '../agentic-soc/views/Home';
-import KnowledgeGraph from '../agentic-soc/views/KnowledgeGraph';
-import McpConfig from '../agentic-soc/views/McpConfig';
-import NoiseReduction from '../agentic-soc/views/NoiseReduction';
-import Notify from '../agentic-soc/views/Notify';
-import Tenancy from '../agentic-soc/views/Tenancy';
-import { AssetToxicCombinationsPanel } from './AssetToxicCombinationsPanel';
-import { UnifiedRiskAuditPanel } from './UnifiedRiskAuditPanel';
+
+const AgentMesh = lazy(() => import('../agentic-soc/views/AgentMesh'));
+const AssetRisk = lazy(() => import('../agentic-soc/views/AssetRisk'));
+const Cases = lazy(() => import('../agentic-soc/views/Cases'));
+const CommandCenter = lazy(() => import('../agentic-soc/views/CommandCenter'));
+const DataPlane = lazy(() => import('../agentic-soc/views/DataPlane'));
+const DetectionCode = lazy(() => import('../agentic-soc/views/DetectionCode'));
+const DetectionModels = lazy(() => import('../agentic-soc/views/DetectionModels'));
+const GuidePanel = lazy(() => import('../agentic-soc/views/Home'));
+const KnowledgeGraph = lazy(() => import('../agentic-soc/views/KnowledgeGraph'));
+const McpConfig = lazy(() => import('../agentic-soc/views/McpConfig'));
+const NoiseReduction = lazy(() => import('../agentic-soc/views/NoiseReduction'));
+const Notify = lazy(() => import('../agentic-soc/views/Notify'));
+const Tenancy = lazy(() => import('../agentic-soc/views/Tenancy'));
+const AssetToxicCombinationsPanel = lazy(() =>
+  import('./AssetToxicCombinationsPanel').then((m) => ({ default: m.AssetToxicCombinationsPanel }))
+);
+const UnifiedRiskAuditPanel = lazy(() =>
+  import('./UnifiedRiskAuditPanel').then((m) => ({ default: m.UnifiedRiskAuditPanel }))
+);
 
 export type AgenticSocSection =
   | 'command'
@@ -339,9 +344,19 @@ const AgenticSocInner: React.FC<AgenticSocViewProps> = ({
       </div>
 
       {/* Interactive Setup Guide Panel (from original AI SOC) */}
-      <GuidePanel />
+      <Suspense fallback={null}>
+        <GuidePanel />
+      </Suspense>
 
       {/* Main Content Area */}
+      <Suspense
+        fallback={
+          <div className="bg-white/95 rounded-xl border border-slate-200/80 p-6 min-h-[320px] space-y-3 animate-pulse">
+            <div className="h-5 w-48 bg-slate-200 rounded" />
+            <div className="h-40 bg-slate-100 rounded-xl" />
+          </div>
+        }
+      >
       {subTab === 'audit' ? (
         <UnifiedRiskAuditPanel onLaunchSoar={onLaunchSoar} />
       ) : subTab === 'toxic' ? (
@@ -373,6 +388,7 @@ const AgenticSocInner: React.FC<AgenticSocViewProps> = ({
           {state.page === 'mcp' && <McpConfig />}
         </div>
       )}
+      </Suspense>
     </div>
   );
 };

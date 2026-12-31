@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as echarts from 'echarts';
+import echarts from '../utils/echarts';
 import {
   Activity,
   AlertTriangle,
@@ -20,25 +20,14 @@ import {
   type SoarIncidentSummary,
 } from '../api';
 import type { DataSecuritySection } from './DataSecurityView';
-import type { DashboardData, NavTab } from '../types';
+import type { NavTab } from '../types';
 import { RiskDetailDrawer } from './RiskDetailDrawer';
 
 interface ExecutiveDashboardViewProps {
-  dashboardData: DashboardData | null;
   onNavigate: (tab: NavTab) => void;
   onOpenDataSecurity?: (section: DataSecuritySection) => void;
-  onOpenAgenticSoc?: (tab: 'command' | 'audit') => void;
-  onOpenMediaConfig?: () => void;
-  onOpenCveDetail: (cveId: string) => void;
   onDrillToSystem?: (systemName: string) => void;
   onOpenSoarIncident: (incidentId: string) => void;
-  onOpenSoarWorkOrders?: () => void;
-  onOpenSecurityEvents?: (subView: 'duty' | 'audit') => void;
-  onStartSoarIncident: (cveId: string) => Promise<void> | void;
-  onStartCustomSoarIncident?: (
-    title: string,
-    severity?: 'critical' | 'high' | 'medium' | 'low'
-  ) => Promise<void> | void;
 }
 
 const LEVEL_META: Record<string, { label: string; cls: string }> = {
@@ -185,8 +174,11 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         ],
       });
       const onR = () => chart.resize();
+      const ro = new ResizeObserver(onR);
+      ro.observe(totalRiskTrendRef.current);
       window.addEventListener('resize', onR);
       cleanups.push(() => {
+        ro.disconnect();
         window.removeEventListener('resize', onR);
         chart.dispose();
       });
@@ -213,8 +205,11 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       });
       chart.on('click', () => onNavigateRef.current('assets'));
       const onR = () => chart.resize();
+      const ro = new ResizeObserver(onR);
+      ro.observe(deptTopRef.current);
       window.addEventListener('resize', onR);
       cleanups.push(() => {
+        ro.disconnect();
         window.removeEventListener('resize', onR);
         chart.dispose();
       });
@@ -245,8 +240,11 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         else onNavigateRef.current('assets');
       });
       const onR = () => chart.resize();
+      const ro = new ResizeObserver(onR);
+      ro.observe(sysTopRef.current);
       window.addEventListener('resize', onR);
       cleanups.push(() => {
+        ro.disconnect();
         window.removeEventListener('resize', onR);
         chart.dispose();
       });

@@ -1,10 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
+  Check,
+  Copy,
   ExternalLink,
   Eye,
+  FileText,
   Flame,
   Globe,
+  Layers,
   Newspaper,
   RefreshCw,
   ShieldAlert,
@@ -14,9 +18,11 @@ import {
 } from 'lucide-react';
 import {
   analyzeHotIntelWithAi,
+  fetchDailyIntelBrief,
   fetchHotIntelRankings,
   refreshHotIntelMedia,
   trackHotIntelClick,
+  type DailyIntelBrief,
   type HotIntelItem,
   type HotIntelResponse,
 } from '../api';
@@ -35,16 +41,25 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
   const [data, setData] = useState<HotIntelResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [subTab, setSubTab] = useState<'rankings' | 'articles'>('rankings');
+  const [subTab, setSubTab] = useState<'rankings' | 'clusters' | 'brief' | 'articles'>('rankings');
+  const [actionFilter, setActionFilter] = useState<'all' | 'act_today' | 'poc' | 'kev'>('all');
+  const [dailyBrief, setDailyBrief] = useState<DailyIntelBrief | null>(null);
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
   const [category, setCategory] = useState('');
   const [component, setComponent] = useState('');
   const [days, setDays] = useState(365);
   const [sourceFilter, setSourceFilter] = useState('');
   const [busyCve, setBusyCve] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const loadDataRef = useRef<() => Promise<void>>(async () => {});
 
   const loadData = async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await fetchHotIntelRankings({
         category: category || undefined,
@@ -52,11 +67,14 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
         days,
         source: sourceFilter || undefined,
       });
-      setData(res);
+      if (seq === reqSeqRef.current) setData(res);
+    } catch (e: any) {
+      if (seq === reqSeqRef.current) setLoadError(e?.message || '热点情报加载失败');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   };
+  loadDataRef.current = loadData;
 
   useEffect(() => {
     loadData();
@@ -68,7 +86,7 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
     try {
       es = new EventSource('/api/hot-intel/stream');
       es.addEventListener('hot_intel_updated', () => {
-        if (active) loadData();
+        if (active) void loadDataRef.current();
       });
     } catch {
       // ignore if EventSource unavailable
@@ -77,7 +95,36 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
       active = false;
       if (es) es.close();
     };
-  }, [category, component, days, sourceFilter]);
+  }, []);
+
+  useEffect(() => {
+    if (subTab === 'brief' && !dailyBrief && !briefLoading) {
+      setBriefLoading(true);
+      fetchDailyIntelBrief(30)
+        .then(setDailyBrief)
+        .catch(() => {})
+        .finally(() => setBriefLoading(false));
+    }
+  }, [subTab, dailyBrief, briefLoading]);
+
+  const filteredRankings = useMemo(() => {
+    const list = data?.rankings || [];
+    if (actionFilter === 'act_today') return list.filter((r) => r.act_today || r.priority_tier === 'P0_IMMEDIATE');
+    if (actionFilter === 'poc') return list.filter((r) => r.has_working_poc || r.has_public_exploit === 1);
+    if (actionFilter === 'kev') return list.filter((r) => r.is_kev === 1);
+    return list;
+  }, [data?.rankings, actionFilter]);
+
+  const handleCopyBrief = async () => {
+    if (!dailyBrief?.markdown) return;
+    try {
+      await navigator.clipboard.writeText(dailyBrief.markdown);
+      setCopiedBrief(true);
+      setTimeout(() => setCopiedBrief(false), 2000);
+    } catch {
+      setToast('复制失败，请手动选中简报内容复制');
+    }
+  };
 
   const handleRefreshMedia = async () => {
     setRefreshing(true);
@@ -205,16 +252,46 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
       </div>
 
       {/* Filter & Live Fetch Toolbar */}
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-4 py-2.5 text-xs flex items-center justify-between gap-2">
+          <span>热点情报加载失败：{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+          >
+            重试
+          </button>
+        </div>
+      )}
       <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setSubTab('rankings')}
               className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
                 subTab === 'rankings' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:text-slate-900'
               }`}
             >
-              高热应急漏洞排行 ({data?.rankings.length ?? 0})
+              今日应急榜单 ({filteredRankings.length})
+            </button>
+            <button
+              onClick={() => setSubTab('clusters')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                subTab === 'clusters' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              事件聚簇 ({data?.clusters?.length ?? 0})
+            </button>
+            <button
+              onClick={() => setSubTab('brief')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                subTab === 'brief' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              每日简报
             </button>
             <button
               onClick={() => setSubTab('articles')}
@@ -222,7 +299,12 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                 subTab === 'articles' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:text-slate-900'
               }`}
             >
-              全网安全媒体实时情报流 ({data?.articles.length ?? 0})
+              去重媒体流 ({data?.articles.length ?? 0})
+              {(data?.stats.dedupedSaved || 0) > 0 && (
+                <span className="ml-1 px-1.5 py-0.2 rounded bg-emerald-500/20 text-[10px]">
+                  去重-{data?.stats.dedupedSaved}
+                </span>
+              )}
             </button>
           </div>
 
@@ -232,9 +314,37 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            {refreshing ? '正在拉取全网媒体RSS...' : '实时拉取全网媒体情报'}
+            {refreshing ? '正在条件拉取全网RSS...' : '实时拉取全网媒体情报'}
           </button>
         </div>
+
+        {/* Action-Oriented Quick Filter Bar (VulnHot-style: "Do I need to act today?") */}
+        {subTab === 'rankings' && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+            <span className="text-slate-400 font-semibold">行动导向筛选：</span>
+            {[
+              { id: 'all' as const, label: `全部高热 (${data?.rankings.length ?? 0})` },
+              { id: 'act_today' as const, label: `今日必处置 (${data?.stats.actToday ?? data?.stats.p0Immediate ?? 0})` },
+              { id: 'poc' as const, label: `已有公开 PoC (${data?.stats.workingPoc ?? 0})` },
+              { id: 'kev' as const, label: `CISA KEV 在野 (${(data?.rankings || []).filter((r) => r.is_kev === 1).length})` },
+            ].map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setActionFilter(pill.id)}
+                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
+                  actionFilter === pill.id
+                    ? pill.id === 'act_today'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Enterprise Component Category Filter Pills */}
         {subTab === 'rankings' && (
@@ -305,12 +415,12 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
         <div className="space-y-3">
           {loading ? (
             <div className="h-64 bg-white rounded-xl border border-slate-200 animate-pulse" />
-          ) : !data?.rankings.length ? (
+          ) : !filteredRankings.length ? (
             <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-400">
-              当前筛选条件下暂无命中企业通用组件的高热漏洞，可切换时间范围或点击「实时拉取全网媒体情报」。
+              当前筛选条件下暂无命中企业通用组件的高热漏洞，可切换筛选条件或点击「实时拉取全网媒体情报」。
             </div>
           ) : (
-            data.rankings.map((item, idx) => (
+            filteredRankings.map((item, idx) => (
               <div
                 key={item.cve_id}
                 className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs hover:border-indigo-300 transition-all space-y-3"
@@ -342,6 +452,11 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                       </button>
                       <SeverityBadge severity={item.severity as any} />
                       {item.is_kev === 1 && <KevBadge />}
+                      {item.has_working_poc && (
+                        <span className="px-2 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200 text-[10px] font-bold">
+                          可用PoC
+                        </span>
+                      )}
                       {item.matched_components.map((c) => (
                         <span
                           key={c}
@@ -358,6 +473,15 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                     >
                       {item.title}
                     </div>
+
+                    {item.action_reason && (
+                      <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 inline-flex items-center gap-1.5">
+                        <span className={`font-bold ${item.act_today ? 'text-rose-600' : 'text-indigo-700'}`}>
+                          {item.action_verdict || '行动建议'}：
+                        </span>
+                        <span>{item.action_reason}</span>
+                      </div>
+                    )}
 
                     {/* Multi-Signal Metrics Strip */}
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-0.5">
@@ -411,6 +535,29 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                   </div>
                 </div>
 
+                {/* Related Clustered Articles Strip */}
+                {item.related_articles && item.related_articles.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    <span className="font-semibold text-slate-400">关联聚簇报道：</span>
+                    {item.related_articles.map((ra, i) => {
+                      const href = safeExternalUrl(ra.url);
+                      return href ? (
+                        <a
+                          key={i}
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-slate-700 hover:text-indigo-700 max-w-xs truncate"
+                        >
+                          <span className="font-semibold text-slate-500 shrink-0">[{ra.source_name}]</span>
+                          <span className="truncate">{ra.title}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
+                        </a>
+                      ) : null;
+                    })}
+                  </div>
+                )}
+
                 {/* AI Triage Verdict Box */}
                 {item.ai_summary && (
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs flex flex-wrap items-start gap-2">
@@ -430,6 +577,168 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                 )}
               </div>
             ))
+          )}
+        </div>
+      ) : subTab === 'clusters' ? (
+        /* VulnHot-style Multi-Source Event Clusters View */
+        <div className="space-y-3">
+          {!data?.clusters?.length ? (
+            <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-400">
+              暂无多源聚簇事件，请点击右上角「实时拉取全网媒体情报」进行跨源聚簇分析。
+            </div>
+          ) : (
+            data.clusters.map((cls) => (
+              <div
+                key={cls.cluster_id}
+                className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          cls.state === 'in_wild'
+                            ? 'bg-rose-600 text-white'
+                            : cls.state === 'poc_released'
+                            ? 'bg-orange-500 text-white'
+                            : cls.state === 'breaking'
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {cls.state === 'in_wild'
+                          ? '在野利用'
+                          : cls.state === 'poc_released'
+                          ? 'PoC已公开'
+                          : cls.state === 'breaking'
+                          ? `${cls.source_count}源突发聚簇`
+                          : '持续跟踪'}
+                      </span>
+                      {cls.cves.map((cve) => (
+                        <button
+                          key={cve}
+                          onClick={() => handleOpenDetail(cve)}
+                          className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-mono text-[10px] font-bold hover:bg-rose-100 cursor-pointer"
+                        >
+                          {cve}
+                        </button>
+                      ))}
+                      {cls.components.map((c) => (
+                        <span key={c} className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
+                          {c}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 leading-snug">{cls.title}</div>
+                    <div className="text-[11px] text-slate-500">
+                      来源共识：<b className="text-slate-700">{cls.sources.join(' · ')}</b>（共 {cls.article_count} 篇去重报道）
+                    </div>
+                  </div>
+                  {cls.primary_cve && (
+                    <button
+                      onClick={() => handleLaunchSoar(cls.primary_cve!)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer shrink-0"
+                    >
+                      <Siren className="w-3.5 h-3.5" />
+                      转SOAR应急
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-2 border-t border-slate-100">
+                  {cls.articles.map((a) => {
+                    const href = safeExternalUrl(a.url);
+                    return (
+                      <div key={a.id} className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/60 flex items-center justify-between gap-2">
+                        {href ? (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-slate-700 hover:text-indigo-700 truncate font-medium"
+                          >
+                            <span className="text-slate-400 mr-1">[{a.source_name}]</span>
+                            {a.title}
+                          </a>
+                        ) : (
+                          <span className="text-slate-700 truncate">{a.title}</span>
+                        )}
+                        <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                          {new Date(a.published_at).toLocaleDateString()}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : subTab === 'brief' ? (
+        /* Deterministic Rule-Based Daily Security Brief (Zero LLM latency) */
+        <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                每日安全情报简报 {dailyBrief?.date ? `(${dailyBrief.date})` : ''}
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                基于规则引擎确定性编排生成（零大模型调用延迟），可直接复制发往安全应急群或值守日报
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBriefLoading(true);
+                  fetchDailyIntelBrief(30)
+                    .then(setDailyBrief)
+                    .finally(() => setBriefLoading(false));
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${briefLoading ? 'animate-spin' : ''}`} />
+                重新生成
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyBrief}
+                disabled={!dailyBrief?.markdown}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {copiedBrief ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedBrief ? '已复制 Markdown' : '复制 Markdown 简报'}
+              </button>
+            </div>
+          </div>
+
+          {briefLoading ? (
+            <div className="h-48 bg-slate-50 rounded-xl animate-pulse" />
+          ) : dailyBrief ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200/70">
+                  <div className="text-[11px] text-rose-600 font-semibold">今日必处置</div>
+                  <div className="text-xl font-extrabold font-mono text-rose-700 mt-0.5">{dailyBrief.summary.act_today_count}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-orange-50 border border-orange-200/70">
+                  <div className="text-[11px] text-orange-600 font-semibold">已有公开 PoC</div>
+                  <div className="text-xl font-extrabold font-mono text-orange-700 mt-0.5">{dailyBrief.summary.working_poc_count}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200/70">
+                  <div className="text-[11px] text-indigo-600 font-semibold">多源聚簇事件</div>
+                  <div className="text-xl font-extrabold font-mono text-indigo-700 mt-0.5">{dailyBrief.summary.cluster_count}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500 font-semibold">纳入评估总数</div>
+                  <div className="text-xl font-extrabold font-mono text-slate-800 mt-0.5">{dailyBrief.summary.total_ranked}</div>
+                </div>
+              </div>
+              <pre className="p-4 rounded-xl bg-slate-900 text-slate-100 font-mono text-[11px] leading-relaxed overflow-x-auto whitespace-pre-wrap">
+                {dailyBrief.markdown}
+              </pre>
+            </div>
+          ) : (
+            <div className="p-8 text-center text-slate-400">暂无简报数据</div>
           )}
         </div>
       ) : (
@@ -465,6 +774,14 @@ export const HotIntelView: React.FC<HotIntelViewProps> = ({
                         <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold">
                           {art.source_name}
                         </span>
+                        {(art.duplicate_count || 0) > 0 && (
+                          <span
+                            title={`已自动去重合并：${(art.merged_sources || []).join('、')}`}
+                            className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold"
+                          >
+                            已去重合并 +{art.duplicate_count} 篇转载
+                          </span>
+                        )}
                         {art.extracted_cves.map((cve) => (
                           <button
                             key={cve}

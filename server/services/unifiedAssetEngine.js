@@ -25,8 +25,8 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
     pool.query('SELECT * FROM asset_business_profiles').catch(() => ({ rows: [] })),
     pool.query('SELECT * FROM dsc_data_assets').catch(() => ({ rows: [] })),
     pool.query('SELECT * FROM dsc_lineage_edges').catch(() => ({ rows: [] })),
-    pool.query('SELECT id, username, role, phone, email, mfa_sms_enabled, status FROM users').catch(() => ({ rows: [] })),
-    pool.query('SELECT id, name, role, business_unit, phone, email FROM soar_responders').catch(() => ({ rows: [] })),
+    pool.query('SELECT id, username, role, phone, mfa_sms_enabled, status FROM users').catch(() => ({ rows: [] })),
+    pool.query("SELECT id, display_name AS name, org_unit_code AS business_unit, role_codes_json FROM orch_staff WHERE status = 'active'").catch(() => ({ rows: [] })),
   ]);
 
   const profileByKey = new Map();
@@ -135,7 +135,9 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
 
   // 2. Databases -> unified_assets
   for (const d of dbsRes.rows) {
-    const uuid = d.asset_uuid || deterministicUuid(`db:${d.host || d.name || d.id}:${d.port || 0}:${d.db_name || d.name}`);
+    const dbEngine = d.engine || d.db_type || '';
+    const dbName = d.name || d.db_name || d.host || d.id;
+    const uuid = d.asset_uuid || deterministicUuid(`db:${d.host || dbName}:${d.port || 0}:${dbName}`);
     const bizSys = String(d.business_unit || '').trim();
     const owner = String(d.owner || '').trim();
     const crit = normalizeCriticality(d.criticality || 'P1');
@@ -151,7 +153,7 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
          criticality = EXCLUDED.criticality,
          last_seen_at = NOW(),
          updated_at = NOW()`,
-      [uuid, d.name || d.host || d.id, d.host || '', JSON.stringify({ db_type: d.db_type, port: d.port, version: d.version || '' }), bizSys, owner, crit, d.environment || d.env || 'prod']
+      [uuid, dbName, d.host || '', JSON.stringify({ db_type: dbEngine, port: d.port, version: d.version || '' }), bizSys, owner, crit, d.environment || d.env || 'prod']
     );
     if (!d.asset_uuid) {
       await pool.query('UPDATE asset_platform_databases SET asset_uuid = $1 WHERE id = $2', [uuid, d.id]);
@@ -165,7 +167,10 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
 
   // 3. Websites / Apps -> unified_assets
   for (const w of websRes.rows) {
-    const uuid = w.asset_uuid || deterministicUuid(`web:${w.domain || w.url || w.id}`);
+    const webDomain = w.root_domain || w.domain || w.target || '';
+    const webUrl = w.url || (w.protocol && w.target ? `${w.protocol}://${w.target}` : w.target || '');
+    const tlsEnabled = w.https_enabled != null ? Boolean(w.https_enabled) : String(w.protocol || '').toLowerCase() === 'https';
+    const uuid = w.asset_uuid || deterministicUuid(`web:${webDomain || webUrl || w.id}`);
     const bizSys = String(w.business_unit || '').trim();
     const owner = String(w.owner || '').trim();
     const crit = normalizeCriticality(w.criticality || 'P1');
@@ -181,7 +186,7 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
          internet_exposed = EXCLUDED.internet_exposed,
          last_seen_at = NOW(),
          updated_at = NOW()`,
-      [uuid, w.service_name || w.domain || w.url || w.target || w.title || w.id, w.resolved_ip || '', JSON.stringify([w.domain || w.target].filter(Boolean)), JSON.stringify({ url: w.url || '', tls: w.https_enabled }), bizSys, owner, crit, Boolean(w.target || w.domain || w.url || w.port)]
+      [uuid, w.service_name || webDomain || webUrl || w.title || w.id, w.resolved_ip || '', JSON.stringify([webDomain].filter(Boolean)), JSON.stringify({ url: webUrl, tls: tlsEnabled }), bizSys, owner, crit, Boolean(w.target || webDomain || webUrl || w.port)]
     );
     if (!w.asset_uuid) {
       await pool.query('UPDATE asset_platform_websites SET asset_uuid = $1 WHERE id = $2', [uuid, w.id]);
@@ -253,13 +258,14 @@ export async function syncUnifiedAssetsAndIdentities(pool) {
     );
   }
   for (const r of respRes.rows) {
+    const roleLabel = Array.isArray(r.role_codes_json) && r.role_codes_json.length > 0 ? r.role_codes_json[0] : (r.role || 'responder');
     const iUuid = deterministicUuid(`identity:responder:${r.name}`);
     await pool.query(
       `INSERT INTO unified_identities
          (identity_uuid, identity_type, account_name, department, privilege_level, mfa_enabled, status, source_system, updated_at)
        VALUES ($1, 'human', $2, $3, $4, FALSE, 'active', 'SOAR Responder Directory', NOW())
        ON CONFLICT (identity_uuid) DO UPDATE SET department = EXCLUDED.department, updated_at = NOW()`,
-      [iUuid, r.name, r.business_unit || '应急响应', r.role || 'responder']
+      [iUuid, r.name, r.business_unit || '应急响应', roleLabel]
     );
   }
 
@@ -439,9 +445,9 @@ export async function getExposureManagementOverview(pool) {
   ]);
 
   const easmAssets = assetsRes.rows.filter((a) => a.internet_exposed || a.asset_type === 'app_api');
-  const easmPorts = findingsRes.rows.filter((f) => f.finding_type === 'high_risk_port');
-  const vulnFindings = findingsRes.rows.filter((f) => f.finding_type === 'vulnerability' || f.finding_type === 'code_audit');
-  const weakPassFindings = findingsRes.rows.filter((f) => f.finding_type === 'weak_password');
+  const easmPorts = findingsRes.rows.filter((f) => f.category === 'port_acl' || f.finding_type === 'high_risk_port');
+  const vulnFindings = findingsRes.rows.filter((f) => f.category === 'vuln' || f.finding_type === 'vulnerability' || f.finding_type === 'code_audit');
+  const weakPassFindings = findingsRes.rows.filter((f) => f.category === 'weak_pass' || f.finding_type === 'weak_password');
   const noMfaPrivileged = idRes.rows.filter((i) => !i.mfa_enabled && (i.privilege_level === 'privileged' || i.privilege_level === 'admin'));
 
   return {

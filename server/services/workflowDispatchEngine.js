@@ -1187,10 +1187,14 @@ export async function getAutomationMonitorData(pool) {
   const actions = actionsRes.rows.map(action => action.verification_result_json?.adapter === 'mock_standard_adapter'
     ? {...action, status:'simulated'} : action);
   const approvals = approvalsRes.rows;
-  const connectors = connectorsRes.rows.map((c) => ({
-    ...c,
-    adapter_mode: c.endpoint_url && /^https?:\/\//i.test(c.endpoint_url) ? 'real_http' : 'mock_adapter',
-  }));
+  const connectors = connectorsRes.rows.map((c) => {
+    const url = c.base_url || c.endpoint_url || '';
+    return {
+      ...c,
+      endpoint_url: url,
+      adapter_mode: url && /^https?:\/\//i.test(url) ? 'real_http' : 'unconfigured',
+    };
+  });
 
   return {
     summary: {

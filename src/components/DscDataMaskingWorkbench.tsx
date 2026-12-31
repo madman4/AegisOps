@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { confirmDialog } from './UiFeedback';
 import {
   CheckCircle2,
   Copy,
@@ -385,7 +386,7 @@ export const DscDataMaskingWorkbench: React.FC<DscDataMaskingWorkbenchProps> = (
                         <button
                           type="button"
                           onClick={async () => {
-                            if (!window.confirm(`确认删除静态脱敏任务「${j.name}」？删除后不可恢复。`)) return;
+                            if (!(await confirmDialog(`确认删除静态脱敏任务「${j.name}」？删除后不可恢复。`, { danger: true }))) return;
                             await deleteStaticMaskingJob(j.id);
                             await loadAll();
                           }}
@@ -980,7 +981,7 @@ export const DscDataMaskingWorkbench: React.FC<DscDataMaskingWorkbenchProps> = (
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!window.confirm(`确认删除模板「${tpl.name}」？`)) return;
+                    if (!(await confirmDialog(`确认删除模板「${tpl.name}」？`, { danger: true }))) return;
                     await deleteMaskingTemplateApi(tpl.id);
                     await loadAll();
                   }}

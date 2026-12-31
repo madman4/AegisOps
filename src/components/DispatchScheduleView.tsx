@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { confirmDialog } from './UiFeedback';
 import {
   Building2,
   CalendarClock,
@@ -165,7 +166,7 @@ export const DispatchScheduleView: React.FC<{ isAdmin: boolean }> = ({ isAdmin }
   };
 
   const handleDeleteStaff = async (id: string, name: string) => {
-    if (!window.confirm(`确认移除人员「${name}」及其值班安排吗？`)) return;
+    if (!(await confirmDialog(`确认移除人员「${name}」及其值班安排吗？`, { danger: true }))) return;
     try {
       await deleteDispatchStaffApi(id);
       setToast(`已移除人员「${name}」`);

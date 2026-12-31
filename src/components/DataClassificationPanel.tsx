@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { confirmDialog } from './UiFeedback';
 import {
   Bot,
   CalendarClock,
@@ -958,7 +959,7 @@ export const DataClassificationPanel: React.FC<DataClassificationPanelProps> = (
                     <button
                       type="button"
                       onClick={async () => {
-                        if (!window.confirm(`确认删除识别任务「${t.name}」？`)) return;
+                        if (!(await confirmDialog(`确认删除识别任务「${t.name}」？`, { danger: true }))) return;
                         await deleteClassificationTaskApi(t.id);
                         setTasks((prev) => prev.filter((x) => x.id !== t.id));
                       }}

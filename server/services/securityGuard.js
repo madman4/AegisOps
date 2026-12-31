@@ -49,16 +49,18 @@ export function isValidHttpUrl(raw) {
  * Strict SSRF guard for outbound HTTP requests (AI providers, webhooks, custom sync URLs).
  */
 export async function assertSafeOutboundUrl(rawUrl, options = {}) {
-  const { allowOllamaLocal = false, channelType = null } = options;
+  const opts = typeof options === 'string' ? { label: options } : (options || {});
+  const { allowOllamaLocal = false, allowPrivate = false, channelType = null, label = '' } = opts;
+  const prefix = label ? `${label} ` : '';
   let parsed;
   try {
     parsed = new URL(String(rawUrl || '').trim());
   } catch {
-    throw new Error('URL 格式不合法');
+    throw new Error(`${prefix}URL 格式不合法`);
   }
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('仅允许 http:// 或 https:// 协议');
+    throw new Error(`${prefix}仅允许 http:// 或 https:// 协议`);
   }
 
   const host = parsed.hostname.toLowerCase();
@@ -72,9 +74,18 @@ export async function assertSafeOutboundUrl(rawUrl, options = {}) {
     return parsed.toString();
   }
 
+  // Explicit allowlist for internal enterprise connectors (KMS, ITSM, Firewall, EDR)
+  if (allowPrivate) {
+    // Still block cloud metadata endpoint 169.254.169.254
+    if (host === '169.254.169.254' || host === 'metadata.google.internal') {
+      throw new Error(`${prefix}禁止访问云元数据地址 (SSRF 防护)`);
+    }
+    return parsed.toString();
+  }
+
   // Require HTTPS for external cloud APIs & webhooks
   if (parsed.protocol !== 'https:') {
-    throw new Error('外部 API / Webhook 必须使用 https:// 加密协议（仅本地 Ollama 允许 http）');
+    throw new Error(`${prefix}外部 API / Webhook 必须使用 https:// 加密协议（仅本地 Ollama 允许 http）`);
   }
 
   // Strict domain allowlist for official IM webhook channels

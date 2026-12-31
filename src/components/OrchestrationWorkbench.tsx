@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { promptDialog } from './UiFeedback';
 import {
   Activity,
   AlertTriangle,
@@ -519,7 +520,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
 
   const handleEscalate = async () => {
     if (!detail) return;
-    const reason = window.prompt('请输入升级为安全事件的原因（将保留原事项并建立溯源关联）：', '风险影响面扩大，需按安全事件启动应急遏制');
+    const reason = await promptDialog('请输入升级为安全事件的原因（将保留原事项并建立溯源关联）：', '风险影响面扩大，需按安全事件启动应急遏制', { title: '升级为安全事件' });
     if (reason === null) return;
     try {
       const res = await escalateOrchWorkItemApi(detail.item.id, { reason });
@@ -532,7 +533,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
 
   const handleSplit = async () => {
     if (!detail) return;
-    const subTitle = window.prompt('请输入拆分后的子事项标题：', `${detail.item.title} - 专项处置项`);
+    const subTitle = await promptDialog('请输入拆分后的子事项标题：', `${detail.item.title} - 专项处置项`, { title: '拆分处置子事项' });
     if (!subTitle?.trim()) return;
     try {
       const res = await splitOrchWorkItemApi(detail.item.id, { sub_title: subTitle.trim() });
@@ -547,7 +548,7 @@ const WorkbenchView: React.FC<OrchestrationWorkbenchProps & {
     if (checkedIds.length < 2) return;
     const targetId = checkedIds[0];
     const sourceIds = checkedIds.slice(1);
-    const reason = window.prompt(`将把选中的 ${sourceIds.length} 条事项归并到首条事项中，请输入归并原因：`, '同源资产/同根因风险归并治理');
+    const reason = await promptDialog(`将把选中的 ${sourceIds.length} 条事项归并到首条事项中，请输入归并原因：`, '同源资产/同根因风险归并治理', { title: '归并关联事项' });
     if (reason === null) return;
     try {
       await mergeOrchWorkItemsApi({ target_id: targetId, source_ids: sourceIds, reason });

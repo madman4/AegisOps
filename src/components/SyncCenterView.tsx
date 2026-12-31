@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { confirmDialog } from './UiFeedback';
 import {
   CheckCircle2,
   Clock,
@@ -193,7 +194,7 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
   };
 
   const handleDelete = async (src: SyncSource) => {
-    if (!window.confirm(`确认删除数据源「${src.name}」吗？`)) return;
+    if (!(await confirmDialog(`确认删除数据源「${src.name}」吗？`, { danger: true }))) return;
     await deleteSyncSource(src.id);
     setToast(`已删除数据源：${src.name}`);
     loadData();
@@ -497,7 +498,7 @@ export const SyncCenterView: React.FC<{ initialTab?: 'cve' | 'media' | 'connecto
                         <button
                           type="button"
                           onClick={async () => {
-                            if (!window.confirm(`确认删除媒体源「${f.name}」吗？`)) return;
+                            if (!(await confirmDialog(`确认删除媒体源「${f.name}」吗？`, { danger: true }))) return;
                             await deleteHotIntelFeed(f.id);
                             setToast(`已删除媒体源：${f.name}`);
                             loadData();

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import echarts, { type ECharts } from '../utils/echarts';
 import type { EChartsOption } from 'echarts';
 import { useI18n } from '../i18n/I18nContext';
 import { translateZhToEn } from '../i18n/translations';
@@ -39,7 +39,7 @@ function translateChartValue(val: any, depth = 0): any {
   return val;
 }
 
-export const EChartBox: React.FC<EChartBoxProps> = ({
+export const EChartBox: React.FC<EChartBoxProps> = React.memo(({
   option,
   height = 280,
   className = '',
@@ -48,7 +48,7 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
 }) => {
   const { lang } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
+  const chartRef = useRef<ECharts | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -109,4 +109,5 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
       className={className}
     />
   );
-};
+});
+EChartBox.displayName = 'EChartBox';

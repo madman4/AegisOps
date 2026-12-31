@@ -94,8 +94,8 @@ export async function collideWorkItemWithAssets(pool, workItemId) {
   if (cveId) {
     try {
       const [vRes, oRes] = await Promise.all([
-        pool.query('SELECT cve_id, title, vendor, product, severity, cvss_v3_score AS cvss_score, description AS summary FROM vulnerabilities WHERE cve_id = $1 LIMIT 1', [cveId]),
-        pool.query('SELECT ecosystem, package_name, introduced, fixed FROM osv_affected WHERE cve_id = $1 LIMIT 12', [cveId]),
+        pool.query('SELECT cve_id, title, vendor, product, severity, cvss_v3_score AS cvss_score, description AS summary FROM vulnerabilities WHERE cve_id = $1 LIMIT 1', [cveId]).catch(() => ({ rows: [] })),
+        pool.query('SELECT ecosystem, package_name, introduced_version AS introduced, fixed_version AS fixed FROM osv_affected WHERE cve_id = $1 LIMIT 12', [cveId]).catch(() => ({ rows: [] })),
       ]);
       vulnInfo = vRes.rows[0] || null;
       osvRanges = oRes.rows || [];
@@ -221,7 +221,7 @@ export async function executeStandardConnectorAction(
     `SELECT * FROM unified_connectors WHERE enabled = TRUE ORDER BY created_at DESC`
   );
   const matchedConn = conns.find((c) => {
-    const low = `${c.category || ''} ${c.name || ''}`.toLowerCase();
+    const low = `${c.connector_category || c.category || ''} ${c.vendor_type || ''} ${c.name || ''}`.toLowerCase();
     if (connector_category === 'edr_waf') return /edr|waf/.test(low);
     if (connector_category === 'itsm_collab') return /itsm|jira|im|feishu|dingtalk|wecom/.test(low);
     if (connector_category === 'security_device') return /scan|ids|ips|siem/.test(low);
@@ -257,12 +257,14 @@ export async function executeStandardConnectorAction(
 
   const edrBaseUrl = (process.env.EDR_API_URL || 'http://edr:8088').replace(/\/+$/, '');
 
-  if (matchedConn?.endpoint_url && /^https?:\/\//i.test(matchedConn.endpoint_url)) {
+  const connUrl = matchedConn?.base_url || matchedConn?.endpoint_url || '';
+
+  if (connUrl && /^https?:\/\//i.test(connUrl)) {
     adapterMode = `real_connector:${matchedConn.name}`;
     executionMode = 'real_http_connector';
-    endpointUsed = matchedConn.endpoint_url;
+    endpointUsed = connUrl;
     try {
-      const resp = await fetch(matchedConn.endpoint_url, {
+      const resp = await fetch(connUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(standardPayload),
@@ -279,13 +281,10 @@ export async function executeStandardConnectorAction(
       responseExcerpt = e instanceof Error ? e.message : String(e);
       responseSummary = `真实连接器「${matchedConn.name}」调用异常（回执号 ${receiptId}）：${responseExcerpt}`;
     }
-  } else if (
-    (connector_category === 'edr_waf' && (action_code === 'edr_scan_verify' || action_code === 'edr_isolate_host')) ||
-    (connector_category === 'security_device' && action_code === 'scanner_vuln_rescan')
-  ) {
-    adapterMode = action_code === 'scanner_vuln_rescan' ? 'real_builtin_scanner' : 'real_builtin_edr';
+  } else if (connector_category === 'edr_waf' && action_code === 'edr_scan_verify' && process.env.EDR_API_URL) {
+    adapterMode = 'real_builtin_edr';
     executionMode = 'builtin_edr_service';
-    endpointUsed = action_code === 'scanner_vuln_rescan' ? `${edrBaseUrl}/api/vulns?type=all` : `${edrBaseUrl}/api/hosts`;
+    endpointUsed = `${edrBaseUrl}/api/hosts`;
     try {
       const resp = await fetch(endpointUsed, {
         signal: AbortSignal.timeout(5000),
@@ -300,8 +299,6 @@ export async function executeStandardConnectorAction(
           ? json.items.length
           : Array.isArray(json?.hosts)
           ? json.hosts.length
-          : Array.isArray(json?.vulns)
-          ? json.vulns.length
           : Array.isArray(json)
           ? json.length
           : 0;
@@ -310,14 +307,12 @@ export async function executeStandardConnectorAction(
       }
       status = resp.ok ? 'succeeded' : 'failed';
       responseSummary = resp.ok
-        ? action_code === 'scanner_vuln_rescan'
-          ? `内置漏洞扫描器真实回执（回执号 ${receiptId} · HTTP ${resp.status}）：已核查 ${cnt} 条漏洞扫描记录`
-          : `内置 EDR 真实回执（回执号 ${receiptId} · HTTP ${resp.status}）：已核查 ${cnt} 台在线终端资产`
-        : `内置 EDR/扫描器接口返回 HTTP ${resp.status}（回执号 ${receiptId}）`;
+        ? `内置 EDR 真实回执（回执号 ${receiptId} · HTTP ${resp.status}）：已核查 ${cnt} 台在线终端资产`
+        : `内置 EDR 接口返回 HTTP ${resp.status}（回执号 ${receiptId}）`;
     } catch (error) {
       status = 'failed';
       responseExcerpt = error instanceof Error ? error.message : String(error);
-      responseSummary = `内置 EDR/扫描器连接失败（回执号 ${receiptId}）：${responseExcerpt}`;
+      responseSummary = `内置 EDR 连接失败（回执号 ${receiptId}）：${responseExcerpt}`;
     }
   } else {
     status = 'blocked';

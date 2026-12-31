@@ -4,6 +4,7 @@ import cors from 'cors';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { initSchema, pool, waitForDatabase } from './db.js';
 import { getCommandCenterV2Data } from './services/commandCenterV2.js';
@@ -69,8 +70,13 @@ import { generateSecurityRule, validateAndTestSecurityRule } from './services/ai
 import {
   analyzeHotspotWithAi,
   broadcastHotIntelEvent,
+  buildDailyIntelBrief,
+  buildIntelLlmsTxt,
+  buildIntelRssXml,
   clearHotRankCache,
+  clusterIntelEvents,
   createMediaFeed,
+  dedupeArticles,
   deleteMediaFeed,
   ensureDefaultMediaFeedsAndSettings,
   ENTERPRISE_COMPONENT_GROUPS,
@@ -336,6 +342,56 @@ app.use(
 );
 app.use(express.json({ limit: '1mb' }));
 
+// Built-in HTTP gzip/brotli response compression for JSON payloads (> 1KB)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding || req.path.endsWith('/stream')) return next();
+  const useBr = /\bbr\b/i.test(acceptEncoding);
+  const useGzip = !useBr && /\bgzip\b/i.test(acceptEncoding);
+  if (!useBr && !useGzip) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    if (res.headersSent) return res;
+    const raw = Buffer.from(JSON.stringify(body), 'utf8');
+    if (raw.length < 1024) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(raw);
+    }
+    try {
+      const compressed = useBr
+        ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+        : zlib.gzipSync(raw, { level: 6 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      return res.end(compressed);
+    } catch {
+      return origJson(body);
+    }
+  };
+  return next();
+});
+
+// Auto-invalidate short-lived read caches when any mutating API call succeeds
+const commandCenterV2Cache = new Map();
+const COMMAND_CENTER_TTL_MS = 30 * 1000;
+const vendorsCache = new Map();
+const VENDORS_CACHE_TTL_MS = 120 * 1000;
+
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        commandCenterV2Cache.clear();
+        if (req.path.startsWith('/sync')) vendorsCache.clear();
+      }
+    });
+  }
+  next();
+});
+
 async function getAnchorDate() {
   const todayIso = new Date().toISOString().slice(0, 10);
   // Pick the latest complete published day (>= 20 CVEs) so partial UTC midnight snapshots don't yield 0-count daily cards/Venn
@@ -518,46 +574,36 @@ app.get('/api/dashboard', async (req, res, next) => {
     }
     const cfg = await getRangeConfig(rangeKey);
 
-    const [
-      totalAllRes,
-      periodNewRes,
-      prevPeriodNewRes,
-      periodHighCritRes,
-      prevHighCritRes,
-      todayHighCritRes,
-      periodUpdatedRes,
-      prevUpdatedRes,
-      todayUpdatedRes,
-      periodKevRes,
-      totalKevRes,
-      periodExploitableRes,
-    ] = await Promise.all([
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities'),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE published_date >= $1', [cfg.startDate]),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE published_date BETWEEN $1 AND $2', [cfg.prevStartDate, cfg.prevEndDate]),
-      pool.query(`SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE published_date >= $1 AND severity IN ('CRITICAL','HIGH')`, [cfg.startDate]),
-      pool.query(`SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE published_date BETWEEN $1 AND $2 AND severity IN ('CRITICAL','HIGH')`, [cfg.prevStartDate, cfg.prevEndDate]),
-      pool.query(`SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE published_date = $1 AND severity IN ('CRITICAL','HIGH')`, [cfg.anchor]),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE updated_date >= $1', [cfg.startDate]),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE updated_date BETWEEN $1 AND $2', [cfg.prevStartDate, cfg.prevEndDate]),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE updated_date = $1', [cfg.anchor]),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE published_date >= $1 AND is_kev = 1', [cfg.startDate]),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE is_kev = 1'),
-      pool.query('SELECT COUNT(*)::int AS c FROM vulnerabilities WHERE published_date >= $1 AND has_public_exploit = 1', [cfg.startDate]),
-    ]);
+    const { rows: [agg] } = await pool.query(
+      `SELECT
+        COUNT(*)::int AS total_all,
+        COUNT(*) FILTER (WHERE published_date >= $1)::int AS period_new,
+        COUNT(*) FILTER (WHERE published_date BETWEEN $2 AND $3)::int AS prev_period_new,
+        COUNT(*) FILTER (WHERE published_date >= $1 AND severity IN ('CRITICAL','HIGH'))::int AS period_high_crit,
+        COUNT(*) FILTER (WHERE published_date BETWEEN $2 AND $3 AND severity IN ('CRITICAL','HIGH'))::int AS prev_high_crit,
+        COUNT(*) FILTER (WHERE published_date = $4 AND severity IN ('CRITICAL','HIGH'))::int AS today_high_crit,
+        COUNT(*) FILTER (WHERE updated_date >= $1)::int AS period_updated,
+        COUNT(*) FILTER (WHERE updated_date BETWEEN $2 AND $3)::int AS prev_updated,
+        COUNT(*) FILTER (WHERE updated_date = $4)::int AS today_updated,
+        COUNT(*) FILTER (WHERE published_date >= $1 AND is_kev = 1)::int AS period_kev,
+        COUNT(*) FILTER (WHERE is_kev = 1)::int AS total_kev,
+        COUNT(*) FILTER (WHERE published_date >= $1 AND has_public_exploit = 1)::int AS period_exploitable
+      FROM vulnerabilities`,
+      [cfg.startDate, cfg.prevStartDate, cfg.prevEndDate, cfg.anchor]
+    );
 
-    const totalAll = totalAllRes.rows[0].c;
-    const periodNew = periodNewRes.rows[0].c;
-    const prevPeriodNew = prevPeriodNewRes.rows[0].c;
-    const periodHighCrit = periodHighCritRes.rows[0].c;
-    const prevHighCrit = prevHighCritRes.rows[0].c;
-    const todayHighCrit = todayHighCritRes.rows[0].c;
-    const periodUpdated = periodUpdatedRes.rows[0].c;
-    const prevUpdated = prevUpdatedRes.rows[0].c;
-    const todayUpdated = todayUpdatedRes.rows[0].c;
-    const periodKev = periodKevRes.rows[0].c;
-    const totalKev = totalKevRes.rows[0].c;
-    const periodExploitable = periodExploitableRes.rows[0].c;
+    const totalAll = agg.total_all;
+    const periodNew = agg.period_new;
+    const prevPeriodNew = agg.prev_period_new;
+    const periodHighCrit = agg.period_high_crit;
+    const prevHighCrit = agg.prev_high_crit;
+    const todayHighCrit = agg.today_high_crit;
+    const periodUpdated = agg.period_updated;
+    const prevUpdated = agg.prev_updated;
+    const todayUpdated = agg.today_updated;
+    const periodKev = agg.period_kev;
+    const totalKev = agg.total_kev;
+    const periodExploitable = agg.period_exploitable;
 
     const calcDelta = (curr, prev) => (!prev ? (curr > 0 ? 100 : 0) : +(((curr - prev) / prev) * 100).toFixed(1));
 
@@ -1026,10 +1072,16 @@ app.get('/api/vulnerabilities/:cveId', async (req, res, next) => {
   }
 });
 
-// 5. Vendors Leaderboard (supports optional day/week/month/quarter/year or exact date_from/date_to)
+// 5. Vendors Leaderboard (with 120s TTL cache)
 app.get('/api/vendors', async (req, res, next) => {
   try {
     const { range = '', date_from = '', date_to = '' } = req.query;
+    const cacheKey = `${range}|${date_from}|${date_to}`;
+    const cached = vendorsCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < VENDORS_CACHE_TTL_MS) {
+      res.setHeader('X-Cache', 'HIT');
+      return res.json(cached.data);
+    }
     const where = [];
     const params = [];
     let p = 1;
@@ -1089,7 +1141,7 @@ app.get('/api/vendors', async (req, res, next) => {
       ),
     ]);
     const s = summaryRes.rows[0] || { total: 0, critical: 0, high: 0, medium: 0, low: 0, kev: 0 };
-    res.json({
+    const payload = {
       vendors: vendorsRes.rows,
       ecosystems: ecoRes.rows,
       summary: {
@@ -1100,7 +1152,10 @@ app.get('/api/vendors', async (req, res, next) => {
         low: s.low || 0,
         kev: s.kev || 0,
       },
-    });
+    };
+    vendorsCache.set(cacheKey, { ts: Date.now(), data: payload });
+    res.setHeader('X-Cache', 'MISS');
+    res.json(payload);
   } catch (err) {
     next(err);
   }
@@ -1606,7 +1661,11 @@ app.post('/api/ai/channels/:id/test', requireAdminAuth, async (req, res, next) =
   try {
     const { rows } = await pool.query('SELECT * FROM ai_channels WHERE id = $1', [req.params.id]);
     if (!rows.length) return res.status(404).json({ ok: false, errorCategory: '通道不存在' });
-    const result = await runAiConnectivityTest(rows[0]);
+    const row = rows[0];
+    const result = await runAiConnectivityTest({
+      ...row,
+      api_key: row.api_key ? decryptSecret(row.api_key) : '',
+    });
     res.json(result);
   } catch (err) {
     next(err);
@@ -1746,6 +1805,18 @@ app.post('/api/auth/login/password', async (req, res, next) => {
       });
       return res.status(401).json({ error: '用户名或密码错误' });
     }
+    if (String(user.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+      await recordLoginAudit({
+        userId: user.id,
+        username: user.username,
+        authMethod: 'password',
+        status: 'DISABLED',
+        ip,
+        ua,
+        detail: '账号已禁用，拒绝登录',
+      });
+      return res.status(403).json({ error: '该账号已被禁用，请联系管理员' });
+    }
 
     const session = await createSession(user, ip, ua);
     await recordLoginAudit({
@@ -1800,7 +1871,7 @@ app.get('/api/auth/verify-admin', requireAdminAuth, (_req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/auth/users', async (_req, res, next) => {
+app.get('/api/auth/users', requireAdminAuth, async (_req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT * FROM users ORDER BY created_at ASC');
     res.json({
@@ -1822,8 +1893,8 @@ app.post('/api/auth/users', requireAdminAuth, async (req, res, next) => {
     if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) {
       return res.status(400).json({ error: '用户名须为 3-32 位字母、数字、下划线或点号' });
     }
-    if (password.length < 6) {
-      return res.status(400).json({ error: '密码长度至少为 6 位' });
+    if (password.length < 8) {
+      return res.status(400).json({ error: '密码长度至少为 8 位' });
     }
     const allowedModules = normalizeAllowedModules(req.body?.allowed_modules, role);
     const id = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1884,8 +1955,8 @@ app.patch('/api/auth/users/:id/permissions', requireAdminAuth, async (req, res, 
     }
 
     const newPassword = req.body?.new_password ? String(req.body.new_password) : '';
-    if (newPassword && newPassword.length < 6) {
-      return res.status(400).json({ error: '重置密码长度至少为 6 位' });
+    if (newPassword && newPassword.length < 8) {
+      return res.status(400).json({ error: '重置密码长度至少为 8 位' });
     }
 
     const { rows } = newPassword
@@ -1963,7 +2034,7 @@ app.delete('/api/auth/users/:id', requireAdminAuth, async (req, res, next) => {
   }
 });
 
-app.get('/api/auth/audit-logs', async (req, res, next) => {
+app.get('/api/auth/audit-logs', requireAdminAuth, async (req, res, next) => {
   try {
     const { status = '', method = '', q = '' } = req.query;
     const where = [];
@@ -2022,8 +2093,8 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
       }),
       pool.query(
         source
-          ? `SELECT * FROM intel_articles WHERE source_domain = $1 ORDER BY published_at DESC LIMIT 40`
-          : `SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 40`,
+          ? `SELECT * FROM intel_articles WHERE source_domain = $1 ORDER BY published_at DESC LIMIT 80`
+          : `SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 80`,
         source ? [String(source)] : []
       ),
       pool.query('SELECT COUNT(*)::int AS c FROM intel_articles'),
@@ -2031,10 +2102,15 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
       getHotIntelSettings(),
     ]);
 
+    const { items: dedupedArticles, savedCount: dedupedSaved } = dedupeArticles(articlesRes.rows);
+    const clusters = clusterIntelEvents(dedupedArticles, rankings);
     const p0Count = rankings.filter((r) => r.priority_tier === 'P0_IMMEDIATE').length;
+    const workingPocCount = rankings.filter((r) => r.has_working_poc).length;
+
     res.json({
       rankings,
-      articles: articlesRes.rows,
+      articles: dedupedArticles.slice(0, 45),
+      clusters: clusters.slice(0, 25),
       feeds,
       settings,
       componentGroups: ENTERPRISE_COMPONENT_GROUPS,
@@ -2043,9 +2119,132 @@ app.get('/api/hot-intel/rankings', async (req, res, next) => {
         totalArticles: totalArtRes.rows[0]?.c || 0,
         matchedHotVulns: rankings.length,
         p0Immediate: p0Count,
+        actToday: p0Count,
+        workingPoc: workingPocCount,
+        clusterCount: clusters.length,
+        dedupedSaved,
         totalComponents: ENTERPRISE_COMPONENT_GROUPS.reduce((acc, g) => acc + g.items.length, 0),
         lastRefreshedAt: getLastHotIntelRefreshAt(),
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Deterministic rule-based Daily Security Brief (VulnHot-style zero-LLM compilation)
+app.get('/api/hot-intel/daily-brief', async (req, res, next) => {
+  try {
+    const days = Math.max(7, Math.min(365, Number(req.query.days) || 30));
+    const [rankings, articlesRes] = await Promise.all([
+      getHotEnterpriseRankings({ days, limit: 50 }),
+      pool.query(`SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 80`),
+    ]);
+    const { items: deduped } = dedupeArticles(articlesRes.rows);
+    const clusters = clusterIntelEvents(deduped, rankings);
+    const brief = buildDailyIntelBrief(rankings, clusters);
+    if (String(req.query.format || '') === 'markdown') {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      return res.send(brief.markdown);
+    }
+    res.json(brief);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// VulnHot-style RSS 2.0 subscription feed
+app.get('/api/intel/rss.xml', async (req, res, next) => {
+  try {
+    const tier = String(req.query.tier || '').trim();
+    const component = String(req.query.component || '').trim();
+    const days = Math.max(7, Math.min(365, Number(req.query.days) || 90));
+    let rankings = await getHotEnterpriseRankings({ component, days, limit: 50 });
+    if (tier && ['P0_IMMEDIATE', 'P1_WATCH', 'P2_BASELINE'].includes(tier)) {
+      rankings = rankings.filter((r) => r.priority_tier === tier);
+    }
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:8080';
+    const xml = buildIntelRssXml(rankings, {
+      baseUrl: `${proto}://${host}`,
+      title: component ? `AegisOps 情报订阅 · ${component}` : 'AegisOps 热点漏洞情报订阅',
+    });
+    res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(xml);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// VulnHot-style Agent-native llms.txt intelligence index
+app.get('/api/intel/llms.txt', async (req, res, next) => {
+  try {
+    const [rankings, articlesRes] = await Promise.all([
+      getHotEnterpriseRankings({ days: 90, limit: 30 }),
+      pool.query(`SELECT * FROM intel_articles ORDER BY published_at DESC LIMIT 60`),
+    ]);
+    const { items: deduped } = dedupeArticles(articlesRes.rows);
+    const clusters = clusterIntelEvents(deduped, rankings);
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:8080';
+    const txt = buildIntelLlmsTxt(rankings, clusters, { baseUrl: `${proto}://${host}` });
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(txt);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// VulnHot-style Agent-native JSON / Markdown structured feed
+app.get('/api/intel/agent-feed', async (req, res, next) => {
+  try {
+    const tier = String(req.query.tier || '').trim();
+    const component = String(req.query.component || '').trim();
+    const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 25));
+    const days = Math.max(7, Math.min(365, Number(req.query.days) || 90));
+    let rankings = await getHotEnterpriseRankings({ component, days, limit: 80 });
+    if (tier && ['P0_IMMEDIATE', 'P1_WATCH', 'P2_BASELINE'].includes(tier)) {
+      rankings = rankings.filter((r) => r.priority_tier === tier);
+    }
+    const items = rankings.slice(0, limit).map((r) => ({
+      cve_id: r.cve_id,
+      title: r.title,
+      severity: r.severity,
+      cvss_v3: r.cvss_v3_score,
+      epss: r.epss_score,
+      is_kev: r.is_kev === 1,
+      has_working_poc: Boolean(r.has_working_poc),
+      act_today: Boolean(r.act_today),
+      priority_tier: r.priority_tier,
+      action_verdict: r.action_verdict,
+      action_reason: r.action_reason,
+      emergency_score: r.emergency_score,
+      components: r.matched_components,
+      media_sources: r.media_sources,
+      published_date: r.published_date,
+    }));
+    if (String(req.query.format || '') === 'markdown') {
+      const md = [
+        `# AegisOps Agent Intelligence Feed (${new Date().toISOString().slice(0, 10)})`,
+        '',
+        ...items.map(
+          (i) =>
+            `- **${i.cve_id}** [${i.action_verdict} | Score ${i.emergency_score}] ${i.title} (Components: ${
+              i.components.join(', ') || 'N/A'
+            } | PoC: ${i.has_working_poc ? 'Yes' : 'No'} | KEV: ${i.is_kev ? 'Yes' : 'No'})`
+        ),
+      ].join('\n');
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      return res.send(md);
+    }
+    res.json({
+      schema: 'aegisops.intel.agent-feed.v1',
+      generated_at: new Date().toISOString(),
+      total: items.length,
+      act_today_count: items.filter((i) => i.act_today).length,
+      items,
     });
   } catch (err) {
     next(err);
@@ -2101,7 +2300,7 @@ app.post('/api/hot-intel/feeds', requireAdminAuth, async (req, res, next) => {
   try {
     const { name, domain, url, weight, enabled } = req.body || {};
     if (!name || !url) return res.status(400).json({ error: '媒体名称与 RSS/Atom 地址不能为空' });
-    assertSafeOutboundUrl(url, '媒体源 URL');
+    await assertSafeOutboundUrl(url, '媒体源 URL');
     const feed = await createMediaFeed({ name, domain, url, weight, enabled });
     res.status(201).json({ ok: true, feed });
   } catch (err) {
@@ -2112,7 +2311,7 @@ app.post('/api/hot-intel/feeds', requireAdminAuth, async (req, res, next) => {
 app.put('/api/hot-intel/feeds/:id', requireAdminAuth, async (req, res, next) => {
   try {
     const { url } = req.body || {};
-    if (url) assertSafeOutboundUrl(url, '媒体源 URL');
+    if (url) await assertSafeOutboundUrl(url, '媒体源 URL');
     const feed = await updateMediaFeed(req.params.id, req.body || {});
     if (!feed) return res.status(404).json({ error: '未找到指定媒体源' });
     res.json({ ok: true, feed });
@@ -2364,16 +2563,40 @@ app.post('/api/data-security/static-masking-jobs/v2', requireAdminAuth, async (r
 
 app.post('/api/data-security/static-masking-jobs/test-target', requireAdminAuth, async (req, res) => {
   const { target_storage_type = 'database', target_db = '', target_table = '' } = req.body || {};
-  if (!String(target_table).trim()) {
+  const cleanTable = String(target_table).trim();
+  if (!cleanTable) {
     return res.status(400).json({ ok: false, error: '目标表名或目标文件名不能为空' });
   }
-  res.json({
-    ok: true,
-    message:
-      target_storage_type === 'file'
-        ? `目标文件存储路径「${target_db || 'local-export'}/${target_table}」写入权限测试通过`
-        : `目标数据库「${target_db || 'vulnhub_masked'}.${target_table}」读写权限连通测试通过`,
-  });
+  if (target_storage_type === 'file') {
+    if (cleanTable.includes('..') || cleanTable.startsWith('/')) {
+      return res.status(400).json({ ok: false, error: '目标文件名不允许包含路径穿越或绝对路径' });
+    }
+    return res.json({
+      ok: true,
+      mode: 'local_export_validation',
+      message: `目标导出文件「${target_db || 'local-export'}/${cleanTable}」路径格式校验通过`,
+    });
+  }
+  if (!/^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$/.test(cleanTable)) {
+    return res.status(400).json({ ok: false, error: '目标表名包含非法字符' });
+  }
+  try {
+    await pool.query('SELECT 1');
+    const { rows } = await pool.query(
+      `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1) AS exists`,
+      [cleanTable]
+    );
+    const exists = Boolean(rows[0]?.exists);
+    return res.json({
+      ok: true,
+      table_exists: exists,
+      message: exists
+        ? `PostgreSQL 连通正常，目标表「${target_db || 'public'}.${cleanTable}」已存在`
+        : `PostgreSQL 连通正常，目标表「${target_db || 'public'}.${cleanTable}」尚未创建（执行时需建表或导出 CSV）`,
+    });
+  } catch (err) {
+    return res.status(503).json({ ok: false, error: `数据库连接测试失败：${err.message}` });
+  }
 });
 
 app.patch('/api/data-security/static-masking-jobs/:id/toggle', requireAdminAuth, async (req, res, next) => {
@@ -2829,7 +3052,8 @@ app.post('/api/asset-platform/inventory/:kind', requireAdminAuth, async (req, re
     const { kind } = req.params;
     const payload = req.body || {};
     const saved = await saveInventory(pool, kind, payload);
-    if (kind === 'hosts' && payload.id && ['ip_address','ports','business_system'].some(k => k in payload.rows[0])) {
+    const firstRow = Array.isArray(payload.rows) && payload.rows.length > 0 && payload.rows[0] && typeof payload.rows[0] === 'object' ? payload.rows[0] : null;
+    if (kind === 'hosts' && payload.id && firstRow && ['ip_address','ports','business_system'].some(k => k in firstRow)) {
       const { rows: [host] } = await pool.query('SELECT hostname, ip_address, business_system FROM asset_platform_hosts WHERE id=$1', [payload.id]);
       if (host) await triggerAssetChangeAclAudit(pool, {
         trigger_type: 'asset_updated', asset_name: host.hostname, asset_ip: host.ip_address,
@@ -3139,11 +3363,16 @@ app.delete('/api/asset-platform/business-profiles/:assetKey', requireAdminAuth, 
 // =========================================================================
 // 12. Attack Surface Governance (Vulns / High-Risk Ports & ACL / Weak Pass)
 // =========================================================================
+let lastBackgroundEdrSyncTs = 0;
 app.get('/api/attack-surface/findings', async (req, res, next) => {
   try {
     const category = String(req.query.category || '');
-    if (req.query.sync_edr === 'true' || category === 'vuln') {
+    if (req.query.sync_edr === 'true') {
       await syncEdrVulnsToUnifiedTable(pool).catch(() => {});
+      lastBackgroundEdrSyncTs = Date.now();
+    } else if (category === 'vuln' && Date.now() - lastBackgroundEdrSyncTs > 60_000) {
+      lastBackgroundEdrSyncTs = Date.now();
+      syncEdrVulnsToUnifiedTable(pool).catch(() => {});
     }
     res.json(
       await listAttackSurfaceFindings(pool, {
@@ -3296,7 +3525,7 @@ app.post('/api/security-events/ingest/:sourceId', async (req, res, next) => {
     const hasConfiguredToken = Boolean((process.env.ADMIN_API_TOKEN || '').trim());
     let isAdmin = !requireAuth && !hasConfiguredToken;
     if (!isAdmin && bearer) {
-      const user = await getSessionUser(bearer).catch(() => null);
+      const user = await getSessionUser(req).catch(() => null);
       if (user && user.role === 'admin') isAdmin = true;
     }
     res.json(
@@ -3802,8 +4031,8 @@ app.post('/api/approvals/:id/callback', async (req, res, next) => {
     const cfg = await getControlledAutomationConfig(pool, { maskSecrets: false });
     const expectedToken = String(cfg.approval_integration?.callback_token || '').trim();
     const providedToken = String(req.headers['x-callback-token'] || req.body?.callback_token || '').trim();
-    if (expectedToken && providedToken !== expectedToken) {
-      return res.status(403).json({ error: 'Invalid X-Callback-Token' });
+    if (!expectedToken || providedToken !== expectedToken) {
+      return res.status(403).json({ error: !expectedToken ? 'Approval callback token not configured' : 'Invalid X-Callback-Token' });
     }
     const approver = String(req.body?.approver || 'itsm_callback').trim();
     const decision = String(req.body?.decision || '').trim();
@@ -4007,9 +4236,9 @@ app.post('/api/soar/incident-loop/trigger', requireAdminAuth, async (req, res, n
           action_risk_level: 'high',
           incident_id,
           input_params: {
-            target_ip: target_ip && target_ip !== '0.0.0.0' ? target_ip : '10.20.30.40',
-            hostname: hostname || 'target-asset',
-            account: 'risk_account',
+            target_ip: target_ip && target_ip !== '0.0.0.0' ? target_ip : '',
+            hostname: hostname || '',
+            account: String(req.body?.account || '').trim(),
             cve_id,
             category,
           },
@@ -4065,7 +4294,16 @@ app.get('/api/dashboard/command-center-v2', async (req, res, next) => {
   try {
     const g = String(req.query?.granularity || 'day');
     const validG = ['day', 'week', 'month', 'quarter'].includes(g) ? g : 'day';
-    res.json(await getCommandCenterV2Data(pool, { granularity: validG }));
+    const forceRefresh = req.query?.refresh === '1';
+    const cached = !forceRefresh ? commandCenterV2Cache.get(validG) : null;
+    if (cached && Date.now() - cached.ts < COMMAND_CENTER_TTL_MS) {
+      res.setHeader('X-Cache', 'HIT');
+      return res.json(cached.data);
+    }
+    const data = await getCommandCenterV2Data(pool, { granularity: validG });
+    commandCenterV2Cache.set(validG, { ts: Date.now(), data });
+    res.setHeader('X-Cache', 'MISS');
+    res.json(data);
   } catch (err) {
     next(err);
   }
@@ -4140,7 +4378,8 @@ app.get('/api/soar/sec-ticket/config', async (_req, res, next) => {
     const { rows } = await pool.query(`SELECT * FROM sec_dept_tickets ORDER BY created_at DESC LIMIT 30`);
     res.json({
       ingestPath: '/api/soar/sec-ticket/ingest',
-      ingestToken: SEC_TICKET_DEFAULT_TOKEN,
+      ingestToken: SEC_TICKET_DEFAULT_TOKEN ? `${SEC_TICKET_DEFAULT_TOKEN.slice(0, 4)}••••${SEC_TICKET_DEFAULT_TOKEN.slice(-4)}` : '',
+      hasToken: Boolean(SEC_TICKET_DEFAULT_TOKEN),
       items: rows,
     });
   } catch (err) {
@@ -4883,6 +5122,11 @@ app.get('/api/copilot/history', async (req, res, next) => {
   }
 });
 
+// Return JSON 404 for unknown /api/* routes instead of falling through to SPA HTML
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
 // Error handler
 app.use((err, _req, res, _next) => {
   const status = Number(err?.status || err?.statusCode) || 500;
@@ -4893,8 +5137,9 @@ app.use((err, _req, res, _next) => {
 // Serve built frontend if running single-container or local production
 const distDir = path.resolve(__dirname, '../dist');
 if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
-  app.get('/{*splat}', (_req, res) => {
+  app.use(express.static(distDir, { maxAge: '7d', immutable: false }));
+  app.get('/{*splat}', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'API endpoint not found' });
     res.sendFile(path.join(distDir, 'index.html'));
   });
 }
@@ -4905,29 +5150,30 @@ async function bootstrap() {
   await ensureDefaultAdmin();
   await ensureDefaultSyncSources();
   await ensureDefaultMediaFeedsAndSettings();
-  seedAndDiscoverDataSecurity(pool)
-    .then(() => console.log('[Data Security] Initial database/API/account discovery completed.'))
-    .catch((err) => console.error('[Data Security] Discovery warning:', err?.message || err));
-  seedDefaultPlatformAssets(pool)
-    .then(() => console.log('[Asset Platform] Default asset inventory initialized.'))
-    .catch((err) => console.error('[Asset Platform] Init warning:', err?.message || err));
-  seedDefaultSecurityEventData(pool)
-    .then(() => console.log('[Security Events] Default event sources and alerts initialized.'))
-    .catch((err) => console.error('[Security Events] Init warning:', err?.message || err));
-  seedDefaultDefenseRulesData(pool)
-    .then(() => ensureDefenseRulesLifecycleSeed(pool))
-    .then(() => console.log('[Defense Rules] Default connectors, lifecycle policies & ACL audit initialized.'))
-    .catch((err) => console.error('[Defense Rules] Init warning:', err?.message || err));
-  // P0/P1 Unified Foundation initial convergence (non-blocking after base seeds)
-  setTimeout(() => {
-    syncUnifiedAssetsAndIdentities(pool)
-      .then(() => recalculateUnifiedRisks(pool))
-      .then(() => syncUnifiedAlerts(pool))
-      .then(() => syncUnifiedConnectors(pool))
-      .then(() => normalizeDefenseRuleClasses(pool))
-      .then(() => console.log('[P0/P1 Core] Unified assets, risks, alerts, connectors & policy classes converged.'))
-      .catch((err) => console.error('[P0/P1 Core] Convergence warning:', err?.message || err));
-  }, 2500);
+  await Promise.allSettled([
+    seedAndDiscoverDataSecurity(pool)
+      .then(() => ensureMaskingTemplatesSeed(pool))
+      .then(() => console.log('[Data Security] Initial database/API/account discovery & masking templates completed.'))
+      .catch((err) => console.error('[Data Security] Discovery warning:', err?.message || err)),
+    seedDefaultPlatformAssets(pool)
+      .then(() => console.log('[Asset Platform] Default asset inventory initialized.'))
+      .catch((err) => console.error('[Asset Platform] Init warning:', err?.message || err)),
+    seedDefaultSecurityEventData(pool)
+      .then(() => console.log('[Security Events] Default event sources and alerts initialized.'))
+      .catch((err) => console.error('[Security Events] Init warning:', err?.message || err)),
+    seedDefaultDefenseRulesData(pool)
+      .then(() => ensureDefenseRulesLifecycleSeed(pool))
+      .then(() => console.log('[Defense Rules] Default connectors, lifecycle policies & ACL audit initialized.'))
+      .catch((err) => console.error('[Defense Rules] Init warning:', err?.message || err)),
+  ]);
+  // P0/P1 Unified Foundation convergence runs cleanly after base seeds finish
+  syncUnifiedAssetsAndIdentities(pool)
+    .then(() => recalculateUnifiedRisks(pool))
+    .then(() => syncUnifiedAlerts(pool))
+    .then(() => syncUnifiedConnectors(pool))
+    .then(() => normalizeDefenseRuleClasses(pool))
+    .then(() => console.log('[P0/P1 Core] Unified assets, risks, alerts, connectors & policy classes converged.'))
+    .catch((err) => console.error('[P0/P1 Core] Convergence warning:', err?.message || err));
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[AegisOps API + PG] Server listening on http://0.0.0.0:${PORT} (demo data: ${process.env.DEMO_DATA === 'true'})`);
   });

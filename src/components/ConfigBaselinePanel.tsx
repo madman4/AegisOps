@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { confirmDialog } from './UiFeedback';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -258,7 +259,7 @@ export const ConfigBaselinePanel: React.FC<ConfigBaselinePanelProps> = ({ onLaun
   };
 
   const handleDeleteFinding = async (findingId: string) => {
-    if (!window.confirm('确认删除该条导入的配置基线记录？')) return;
+    if (!(await confirmDialog('确认删除该条导入的配置基线记录？', { danger: true }))) return;
     try {
       await deleteAttackSurfaceFinding(findingId);
       setMsg({ ok: true, text: '已删除该条配置基线记录' });

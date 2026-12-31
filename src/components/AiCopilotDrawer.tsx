@@ -48,10 +48,15 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({ open, onClose 
   const handleTriggerPlaybook = async (actionName: string, riskLevel: 'low' | 'high') => {
     setBusy(true);
     try {
+      const targetHint = question.trim().match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/)?.[0] || '';
       const res = await requestWorkflowActionApi({
         action_name: actionName,
         action_risk_level: riskLevel,
-        input_params: { target_ip: '198.51.100.88', source: 'ai_copilot_recommendation' },
+        input_params: {
+          ...(targetHint ? { target_ip: targetHint } : {}),
+          question_context: question.trim().slice(0, 120),
+          source: 'ai_copilot_recommendation',
+        },
       });
       if (res.requiresApproval) {
         setNotice(`已提交高风险动作「${actionName}」至统一待办审批中心 (${res.approval?.id})，须经人工审批后执行。`);
@@ -66,8 +71,17 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({ open, onClose 
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex justify-end">
-      <div className="bg-white w-full max-w-xl h-full shadow-2xl border-l border-slate-200 flex flex-col text-xs">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="AegisOps AI Security Copilot"
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex justify-end"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white w-full max-w-xl h-full shadow-2xl border-l border-slate-200 flex flex-col text-xs"
+      >
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-violet-600" />

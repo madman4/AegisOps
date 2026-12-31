@@ -5,6 +5,7 @@ import {
   type InventoryFields, type InventoryKind, type InventoryRisk,
 } from '../api';
 import { columns, inventoryFields, names, readInventory, riskLookup, type PlatformAsset } from '../utils/assetInventory';
+import { confirmDialog } from './UiFeedback';
 
 type Preview = Awaited<ReturnType<typeof readInventory>>;
 type Editor = { id?: string; initial: InventoryFields; fields: InventoryFields };
@@ -144,8 +145,8 @@ export function AssetInventory({ kind, assets, reload, open, loading, query, set
             </React.Fragment>)}
             <td className="sticky right-0 bg-white px-4 border-l border-slate-100">
               <button className="text-indigo-700 cursor-pointer mr-3" disabled={busy} onClick={() => {close(); setEditor({id:row.id,initial:row.fields,fields:row.fields});}}>{meta?.canEdit ? '编辑' : '查看'}</button>
-              <button hidden={!meta?.canEdit} className="text-rose-600 cursor-pointer" disabled={busy} onClick={() => {
-                if (confirm('确认删除' + name + '「' + (Object.values(row.fields).find(Boolean) || row.id) + '」？')) {
+              <button hidden={!meta?.canEdit} className="text-rose-600 cursor-pointer" disabled={busy} onClick={async () => {
+                if (await confirmDialog('确认删除' + name + '「' + (Object.values(row.fields).find(Boolean) || row.id) + '」？', { danger: true })) {
                   void run(async () => { await remove[kind](row.id); setNotice('已删除'); await reload(); });
                 }
               }}>删除</button>

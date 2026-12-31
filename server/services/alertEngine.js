@@ -107,13 +107,13 @@ export async function dispatchToChannel(channel, vuln, subscriptionId = null) {
       responseDetail = `Network error: ${err.message}`;
     }
   } else {
-    status = 'SIMULATED_OK';
+    status = 'UNCONFIGURED';
     responseDetail =
       channel.channel_type === 'sms'
-        ? `短信模板已组装就绪（目标号码: ${config.phones || '未填'}），配置真实网关凭据后自动下发`
+        ? `未配置真实短信网关凭据（目标号码: ${config.phones || '未填'}），未发送短信`
         : channel.channel_type === 'email'
-        ? `邮件内容已组装就绪（收件人: ${config.to || '未填'}），配置真实 SMTP 凭据后自动发信`
-        : '演示 Webhook 通道：已完成消息签名与卡片组装（替换为真实 Webhook 后将实时推送至群聊）';
+        ? `未配置真实 SMTP 凭据（收件人: ${config.to || '未填'}），未发送邮件`
+        : 'Webhook 地址未配置或为演示占位符，未实际推送至群聊';
   }
 
   await pool.query(

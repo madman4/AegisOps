@@ -2,12 +2,15 @@ import crypto from 'node:crypto';
 import { pool } from '../db.js';
 import { assertSafeOutboundUrl, decryptSecret } from './securityGuard.js';
 
-// 1. Official Security Media, Community & Vendor Security Blog Feeds (from user's curated source list)
+// 1. Official Security Media, Domestic SRC & Vendor Security Blog Feeds (VulnHot-inspired global + domestic coverage)
 export const INTEL_MEDIA_FEEDS = [
   { id: 'cisa_advisories', domain: 'cisa.gov', name: 'CISA 官方安全通告', url: 'https://www.cisa.gov/cybersecurity-advisories/all.xml', weight: 1.7 },
   { id: 'msrc_blog', domain: 'msrc.microsoft.com', name: 'Microsoft MSRC 安全响应', url: 'https://msrc.microsoft.com/blog/feed', weight: 1.6 },
   { id: 'wiz_blog', domain: 'www.wiz.io/blog', name: 'Wiz Threat Research', url: 'https://www.wiz.io/feed/rss.xml', weight: 1.6 },
   { id: 'freebuf', domain: 'freebuf.com', name: 'FreeBuf 安全媒体', url: 'https://www.freebuf.com/feed', weight: 1.4 },
+  { id: 'xianzhi_aliyun', domain: 'xz.aliyun.com', name: '阿里云先知安全社区', url: 'https://xz.aliyun.com/feed', weight: 1.5 },
+  { id: 'seebug_paper', domain: 'paper.seebug.org', name: '知道创宇 Seebug Paper', url: 'https://paper.seebug.org/rss/', weight: 1.4 },
+  { id: 'secrss', domain: 'secrss.com', name: '安全内参 SecRSS', url: 'https://www.secrss.com/rss', weight: 1.4 },
   { id: 'bleepingcomputer', domain: 'bleepingcomputer.com', name: 'BleepingComputer', url: 'https://www.bleepingcomputer.com/feed/', weight: 1.5 },
   { id: 'arstechnica', domain: 'arstechnica.com', name: 'Ars Technica Security', url: 'https://arstechnica.com/security/feed/', weight: 1.2 },
   { id: 'wired', domain: 'wired.com', name: 'WIRED Security', url: 'https://www.wired.com/feed/category/security/latest/rss', weight: 1.1 },
@@ -212,6 +215,7 @@ let lastHotIntelRefreshAt = null;
 let refreshInFlight = false;
 let autoRefreshTimer = null;
 const sseClients = new Set();
+const feedHttpValidators = new Map(); // url -> { etag, lastModified } for 304 Not Modified conditional fetches
 
 export function getLastHotIntelRefreshAt() {
   return lastHotIntelRefreshAt;
@@ -402,16 +406,30 @@ export async function refreshHotIntelFeeds(reason = 'manual') {
       activeFeeds.map(async (feed) => {
         const start = Date.now();
         try {
+          await assertSafeOutboundUrl(feed.url, { label: '媒体源 URL' });
+          const reqHeaders = {
+            'User-Agent':
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          };
+          const cachedVal = feedHttpValidators.get(feed.url);
+          if (cachedVal?.etag) reqHeaders['If-None-Match'] = cachedVal.etag;
+          if (cachedVal?.lastModified) reqHeaders['If-Modified-Since'] = cachedVal.lastModified;
+
           const res = await fetch(feed.url, {
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-              Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.8',
-              'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-            },
+            headers: reqHeaders,
             redirect: 'follow',
             signal: AbortSignal.timeout(15000),
           });
+          if (res.status === 304) {
+            await pool.query(
+              `UPDATE intel_media_feeds SET last_synced_at = NOW(), last_status = 'ok', last_error = '' WHERE id = $1`,
+              [feed.id]
+            );
+            results.push({ id: feed.id, name: feed.name, ok: true, count: 0, notModified: true, ms: Date.now() - start });
+            return;
+          }
           if (!res.ok) {
             const errMsg = `HTTP ${res.status}`;
             await pool.query(
@@ -420,6 +438,11 @@ export async function refreshHotIntelFeeds(reason = 'manual') {
             );
             results.push({ id: feed.id, name: feed.name, ok: false, count: 0, error: errMsg, ms: Date.now() - start });
             return;
+          }
+          const nextEtag = res.headers.get('etag');
+          const nextLastMod = res.headers.get('last-modified');
+          if (nextEtag || nextLastMod) {
+            feedHttpValidators.set(feed.url, { etag: nextEtag || '', lastModified: nextLastMod || '' });
           }
           const xml = await res.text();
           const items = parseRssOrAtom(xml, feed);
@@ -760,12 +783,55 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
       )
     );
 
-    const priorityTier =
-      emergencyScore >= 75 || (v.is_kev === 1 && matchedComps.length > 0)
-        ? 'P0_IMMEDIATE'
-        : emergencyScore >= 58
-        ? 'P1_WATCH'
-        : 'P2_BASELINE';
+    // Dual Independent Scoring Gate (VulnHot-inspired: exploitability + intel momentum must both confirm P0 unless KEV)
+    const hasWorkingPoc =
+      v.has_public_exploit === 1 ||
+      (v.poc_count || 0) > 0 ||
+      stars > 0 ||
+      hasDirectExploitMedia ||
+      v.exploit_maturity === 'Weaponized / Nuclei' ||
+      v.exploit_maturity === 'Exploited in the Wild';
+
+    const passedDualGate =
+      (exploitEase >= 62 && hypeScore >= 38) ||
+      (v.is_kev === 1 && matchedComps.length > 0) ||
+      (emergencyScore >= 78 && (hasWorkingPoc || v.is_kev === 1));
+
+    const priorityTier = passedDualGate
+      ? 'P0_IMMEDIATE'
+      : emergencyScore >= 58 || (hasWorkingPoc && matchedComps.length > 0 && (v.severity === 'CRITICAL' || cvssVal >= 8.5))
+      ? 'P1_WATCH'
+      : 'P2_BASELINE';
+
+    const actToday = priorityTier === 'P0_IMMEDIATE';
+    const actionReason =
+      v.is_kev === 1
+        ? 'CISA KEV 确认在野利用，今日必须排查修复'
+        : hasWorkingPoc && matchedComps.length > 0
+        ? `已有公开 PoC 且命中企业组件 (${matchedComps[0]})，建议立即核查`
+        : mediaMentions + indirectMentions >= 2
+        ? `全网 ${mediaSourcesSet.size || 1} 个权威源密集报道，建议重点跟踪`
+        : cvssVal >= 9.0
+        ? '超危评分漏洞，纳入优先排查基线'
+        : '常规安全关注与版本基线核查';
+
+    const actionVerdict = actToday
+      ? '今日必处置'
+      : hasWorkingPoc
+      ? '已有PoC·优先排查'
+      : priorityTier === 'P1_WATCH'
+      ? '重点跟踪'
+      : '常规基线';
+
+    const relatedArticles = recentArticles
+      .filter((a) => Array.isArray(a.extracted_cves) && a.extracted_cves.includes(v.cve_id))
+      .slice(0, 3)
+      .map((a) => ({
+        title: a.title,
+        url: a.url,
+        source_name: a.source_name,
+        published_at: a.published_at,
+      }));
 
     ranked.push({
       cve_id: v.cve_id,
@@ -791,6 +857,16 @@ export async function getHotEnterpriseRankings({ category = '', component = '', 
       exploit_difficulty: getExploitDifficultyLabel(exploitEase),
       emergency_score: emergencyScore,
       priority_tier: priorityTier,
+      act_today: actToday,
+      has_working_poc: hasWorkingPoc,
+      action_verdict: actionVerdict,
+      action_reason: actionReason,
+      dual_score: {
+        exploitability: exploitEase,
+        momentum: hypeScore,
+        passed_dual_gate: passedDualGate,
+      },
+      related_articles: relatedArticles,
       ai_verdict: hs?.ai_verdict || null,
       ai_exploit_difficulty: hs?.ai_exploit_difficulty || null,
       ai_summary: hs?.ai_summary || null,
@@ -820,8 +896,16 @@ export async function recordHotspotClick(cveId) {
      RETURNING click_count`,
     [clean]
   );
-  clearHotRankCache();
-  return { ok: true, cve_id: clean, click_count: rows[0]?.click_count || 1 };
+  const nextCount = rows[0]?.click_count || 1;
+  // Update click_count in-place inside cached rankings instead of evicting the entire 30m cache
+  for (const entry of hotRankCache.values()) {
+    if (Array.isArray(entry?.data)) {
+      for (const item of entry.data) {
+        if (item.cve_id === clean) item.click_count = nextCount;
+      }
+    }
+  }
+  return { ok: true, cve_id: clean, click_count: nextCount };
 }
 
 // 5. AI-Powered Hype, Exploit Difficulty & Emergency Triage Analysis
@@ -915,6 +999,8 @@ export async function analyzeHotspotWithAi(cveId) {
     [clean, matchedComps, ease, aiVerdict, aiDifficulty, aiSummary]
   );
 
+  clearHotRankCache();
+
   return {
     ok: true,
     cve_id: clean,
@@ -923,4 +1009,369 @@ export async function analyzeHotspotWithAi(cveId) {
     ai_exploit_difficulty: aiDifficulty,
     ai_summary: aiSummary,
   };
+}
+
+
+// =========================================================================
+// 6. VulnHot-Inspired Multi-Layer Deduplication, Event Clustering,
+//    Deterministic Daily Brief, RSS 2.0 & Agent-Native llms.txt Generators
+// =========================================================================
+function normalizeTitleFingerprint(title) {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/\[[^\]]*\]|【[^】]*】/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenizeTitle(fp) {
+  if (!fp) return new Set();
+  const tokens = new Set();
+  for (const part of fp.split(' ')) {
+    if (part.length >= 2) tokens.add(part);
+    // Also add 2-char shingles for Chinese phrases without spaces
+    if (/[\u4e00-\u9fa5]{3,}/.test(part)) {
+      for (let i = 0; i < part.length - 1; i++) {
+        tokens.add(part.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function jaccardSimilarity(setA, setB) {
+  if (!setA.size || !setB.size) return 0;
+  let inter = 0;
+  for (const v of setA) {
+    if (setB.has(v)) inter += 1;
+  }
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * Multi-layer article deduplication: URL match + normalized title fingerprint + Jaccard token overlap (>= 0.72).
+ * Keeps the highest-authority/earliest entry and records duplicate_count + merged_sources.
+ */
+export function dedupeArticles(articles = []) {
+  const kept = [];
+  const seenUrls = new Set();
+  const seenFingerprints = new Map(); // fp -> kept index
+  let savedCount = 0;
+
+  // Sort by authority weight DESC, then published_at DESC so canonical source wins
+  const ordered = [...articles].sort(
+    (a, b) =>
+      (Number(b.authority_weight) || 1) - (Number(a.authority_weight) || 1) ||
+      new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime()
+  );
+
+  for (const art of ordered) {
+    const cleanUrl = String(art.url || '').trim().replace(/\/+$/, '').toLowerCase();
+    if (cleanUrl && seenUrls.has(cleanUrl)) {
+      savedCount += 1;
+      continue;
+    }
+
+    const fp = normalizeTitleFingerprint(art.title);
+    const tokens = tokenizeTitle(fp);
+    let dupIdx = fp && seenFingerprints.has(fp) ? seenFingerprints.get(fp) : -1;
+
+    if (dupIdx === -1 && tokens.size >= 3) {
+      for (let i = 0; i < kept.length; i++) {
+        if (jaccardSimilarity(tokens, kept[i]._tokens) >= 0.72) {
+          dupIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (dupIdx !== -1) {
+      savedCount += 1;
+      const target = kept[dupIdx];
+      target.duplicate_count += 1;
+      if (art.source_name && !target.merged_sources.includes(art.source_name)) {
+        target.merged_sources.push(art.source_name);
+      }
+      if (Array.isArray(art.extracted_cves)) {
+        target.extracted_cves = [...new Set([...(target.extracted_cves || []), ...art.extracted_cves])];
+      }
+      continue;
+    }
+
+    if (cleanUrl) seenUrls.add(cleanUrl);
+    const entry = {
+      ...art,
+      duplicate_count: 0,
+      merged_sources: art.source_name ? [art.source_name] : [],
+      _tokens: tokens,
+    };
+    const idx = kept.push(entry) - 1;
+    if (fp) seenFingerprints.set(fp, idx);
+  }
+
+  // Restore chronological order (latest first) and strip internal _tokens
+  const items = kept
+    .sort((a, b) => new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime())
+    .map(({ _tokens, ...rest }) => rest);
+
+  return { items, savedCount };
+}
+
+/**
+ * Event Clustering: consolidates multi-source reports of the same CVE or enterprise component incident
+ * into unified events sorted by actionability & source consensus.
+ */
+export function clusterIntelEvents(articles = [], rankings = []) {
+  const rankByCve = new Map((rankings || []).map((r) => [r.cve_id, r]));
+  const clusterMap = new Map();
+
+  for (const art of articles) {
+    const cves = Array.isArray(art.extracted_cves) ? art.extracted_cves : [];
+    const comps = Array.isArray(art.matched_components) ? art.matched_components : [];
+    const primaryCve = cves[0] || '';
+    const key = primaryCve
+      ? `cve:${primaryCve}`
+      : comps.length > 0
+      ? `comp:${comps[0].toLowerCase()}:${String(art.published_at || '').slice(0, 7)}`
+      : `art:${art.id}`;
+
+    if (!clusterMap.has(key)) {
+      const rank = primaryCve ? rankByCve.get(primaryCve) : null;
+      clusterMap.set(key, {
+        cluster_id: `cls_${crypto.createHash('sha1').update(key).digest('hex').slice(0, 12)}`,
+        title: rank?.title || art.title,
+        primary_cve: primaryCve || null,
+        cves: new Set(cves),
+        components: new Set([...(rank?.matched_components || []), ...comps]),
+        sources: new Set(art.merged_sources || (art.source_name ? [art.source_name] : [])),
+        articles: [],
+        latest_at: art.published_at || new Date().toISOString(),
+        emergency_score: rank?.emergency_score || 0,
+        act_today: Boolean(rank?.act_today),
+        has_working_poc: Boolean(rank?.has_working_poc),
+        is_kev: rank?.is_kev === 1,
+        severity: rank?.severity || (EXPLOIT_MEDIA_RE.test(art.title || '') ? 'HIGH' : 'MEDIUM'),
+      });
+    }
+
+    const cls = clusterMap.get(key);
+    for (const c of cves) cls.cves.add(c);
+    for (const cp of comps) cls.components.add(cp);
+    for (const s of art.merged_sources || (art.source_name ? [art.source_name] : [])) cls.sources.add(s);
+    if (new Date(art.published_at || 0).getTime() > new Date(cls.latest_at || 0).getTime()) {
+      cls.latest_at = art.published_at;
+    }
+    cls.articles.push({
+      id: art.id,
+      title: art.title,
+      url: art.url,
+      source_name: art.source_name,
+      published_at: art.published_at,
+      duplicate_count: art.duplicate_count || 0,
+    });
+  }
+
+  const clusters = [];
+  for (const cls of clusterMap.values()) {
+    const state = cls.is_kev
+      ? 'in_wild'
+      : cls.has_working_poc
+      ? 'poc_released'
+      : cls.sources.size >= 2
+      ? 'breaking'
+      : 'tracking';
+    clusters.push({
+      cluster_id: cls.cluster_id,
+      title: cls.title,
+      primary_cve: cls.primary_cve,
+      cves: [...cls.cves].slice(0, 6),
+      components: [...cls.components].slice(0, 6),
+      sources: [...cls.sources],
+      source_count: cls.sources.size,
+      article_count: cls.articles.length,
+      state,
+      act_today: cls.act_today,
+      has_working_poc: cls.has_working_poc,
+      is_kev: cls.is_kev,
+      severity: cls.severity,
+      emergency_score: cls.emergency_score,
+      latest_at: cls.latest_at,
+      articles: cls.articles.slice(0, 4),
+    });
+  }
+
+  clusters.sort(
+    (a, b) =>
+      Number(b.act_today) - Number(a.act_today) ||
+      b.source_count - a.source_count ||
+      b.emergency_score - a.emergency_score ||
+      new Date(b.latest_at || 0).getTime() - new Date(a.latest_at || 0).getTime()
+  );
+
+  return clusters;
+}
+
+/**
+ * Deterministic rule-based Daily Security Brief (zero LLM calls).
+ */
+export function buildDailyIntelBrief(rankings = [], clusters = []) {
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const actTodayItems = rankings.filter((r) => r.act_today).slice(0, 8);
+  const newPocItems = rankings.filter((r) => r.has_working_poc).slice(0, 8);
+  const topClusters = clusters.slice(0, 6);
+
+  const compCounter = new Map();
+  for (const r of rankings) {
+    for (const c of r.matched_components || []) {
+      compCounter.set(c, (compCounter.get(c) || 0) + 1);
+    }
+  }
+  const componentBreakdown = [...compCounter.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([component, count]) => ({ component, count }));
+
+  const mdLines = [
+    `# AegisOps 每日安全情报简报 (${dateStr})`,
+    '',
+    `> 规则引擎自动编排生成（零大模型延迟）· 今日必处置 **${actTodayItems.length}** 项 · 已有公开 PoC **${newPocItems.length}** 项 · 聚簇事件 **${clusters.length}** 起`,
+    '',
+    '## 1. 今日必处置清单 (P0 Act Today)',
+    ...(actTodayItems.length
+      ? actTodayItems.map(
+          (r, i) =>
+            `${i + 1}. **${r.cve_id}** [${r.severity} · 应急分 ${r.emergency_score}] ${r.title}\n   - 组件：${
+              (r.matched_components || []).join(', ') || r.product || '通用'
+            } | 研判：${r.action_reason}`
+        )
+      : ['- 今日暂无新增 P0 级必处置漏洞，保持常规基线巡检。']),
+    '',
+    '## 2. 已有公开 PoC / 武器化利用重点跟踪',
+    ...(newPocItems.length
+      ? newPocItems.map(
+          (r, i) =>
+            `${i + 1}. **${r.cve_id}** (CVSS ${r.cvss_v3_score ?? '-'} / EPSS ${((r.epss_score || 0) * 100).toFixed(
+              1
+            )}% / PoC ${r.poc_count || 1}) — ${r.title}`
+        )
+      : ['- 近期暂无新增公开 PoC 的高热企业组件漏洞。']),
+    '',
+    '## 3. 多源事件聚簇 Top 5',
+    ...(topClusters.length
+      ? topClusters.slice(0, 5).map(
+          (c, i) =>
+            `${i + 1}. **${c.title}**（${c.source_count} 个权威源报道${c.primary_cve ? ` · ${c.primary_cve}` : ''}）`
+        )
+      : ['- 暂无多源聚簇事件。']),
+  ];
+
+  return {
+    date: dateStr,
+    generated_at: new Date().toISOString(),
+    summary: {
+      total_ranked: rankings.length,
+      act_today_count: actTodayItems.length,
+      working_poc_count: newPocItems.length,
+      cluster_count: clusters.length,
+    },
+    act_today_items: actTodayItems,
+    new_poc_items: newPocItems,
+    top_clusters: topClusters,
+    component_breakdown: componentBreakdown,
+    markdown: mdLines.join('\n'),
+  };
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Standard RSS 2.0 XML feed for human RSS readers & bots.
+ */
+export function buildIntelRssXml(rankings = [], { baseUrl = 'http://localhost:8080', title = 'AegisOps 热点漏洞情报订阅' } = {}) {
+  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+  const nowRfc = new Date().toUTCString();
+  const itemsXml = rankings
+    .slice(0, 40)
+    .map((r) => {
+      const link = `${cleanBase}/#/hot_intel?cve=${encodeURIComponent(r.cve_id)}`;
+      const pubDate = r.published_date ? new Date(r.published_date).toUTCString() : nowRfc;
+      const desc = `[${r.action_verdict || r.priority_tier}] 应急分 ${r.emergency_score}/100 | CVSS ${
+        r.cvss_v3_score ?? '-'
+      } | EPSS ${((r.epss_score || 0) * 100).toFixed(1)}% | 组件: ${(r.matched_components || []).join(', ') || '通用'} | ${
+        r.action_reason || ''
+      }`;
+      return [
+        '    <item>',
+        `      <title>${escapeXml(`[${r.action_verdict || r.severity}] ${r.cve_id} - ${r.title}`)}</title>`,
+        `      <link>${escapeXml(link)}</link>`,
+        `      <guid isPermaLink="false">${escapeXml(`aegisops-${r.cve_id}`)}</guid>`,
+        `      <pubDate>${escapeXml(pubDate)}</pubDate>`,
+        `      <category>${escapeXml(r.priority_tier || 'P2_BASELINE')}</category>`,
+        `      <description>${escapeXml(desc)}</description>`,
+        '    </item>',
+      ].join('\n');
+    })
+    .join('\n');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0">',
+    '  <channel>',
+    `    <title>${escapeXml(title)}</title>`,
+    `    <link>${escapeXml(`${cleanBase}/#/hot_intel`)}</link>`,
+    `    <description>${escapeXml('AegisOps 行动导向企业热点漏洞情报监测与订阅源（多源判重 · 事件聚簇 · 双维评分）')}</description>`,
+    '    <language>zh-cn</language>',
+    `    <lastBuildDate>${escapeXml(nowRfc)}</lastBuildDate>`,
+    itemsXml,
+    '  </channel>',
+    '</rss>',
+  ].join('\n');
+}
+
+/**
+ * Agent-native llms.txt plain-text intelligence digest (VulnHot-style).
+ */
+export function buildIntelLlmsTxt(rankings = [], clusters = [], { baseUrl = 'http://localhost:8080' } = {}) {
+  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+  const actToday = rankings.filter((r) => r.act_today).slice(0, 12);
+  return [
+    '# AegisOps Threat Intelligence (llms.txt)',
+    '',
+    '> Action-oriented enterprise vulnerability intelligence station for security teams and AI agents.',
+    '',
+    '## Machine-Readable Endpoints',
+    `- Agent JSON Feed: ${cleanBase}/api/intel/agent-feed`,
+    `- Agent Markdown Feed: ${cleanBase}/api/intel/agent-feed?format=markdown`,
+    `- P0 Act-Today Only: ${cleanBase}/api/intel/agent-feed?tier=P0_IMMEDIATE`,
+    `- Deterministic Daily Brief (Markdown): ${cleanBase}/api/hot-intel/daily-brief?format=markdown`,
+    `- RSS 2.0 Subscription Feed: ${cleanBase}/api/intel/rss.xml`,
+    '',
+    `## Act-Today Priority Vulnerabilities (${actToday.length})`,
+    ...(actToday.length
+      ? actToday.map(
+          (r) =>
+            `- ${r.cve_id} | Score:${r.emergency_score} | CVSS:${r.cvss_v3_score ?? '-'} | PoC:${
+              r.has_working_poc ? 'YES' : 'NO'
+            } | KEV:${r.is_kev === 1 ? 'YES' : 'NO'} | Components:[${(r.matched_components || []).join(',')}] | ${r.title}`
+        )
+      : ['- None currently flagged as P0 Act Today.']),
+    '',
+    `## Active Multi-Source Event Clusters (${clusters.slice(0, 8).length})`,
+    ...clusters
+      .slice(0, 8)
+      .map(
+        (c) =>
+          `- [${c.state}] ${c.title} (Sources: ${c.source_count}, CVEs: ${c.cves.join(',') || 'N/A'})`
+      ),
+  ].join('\n');
 }

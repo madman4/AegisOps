@@ -193,7 +193,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           item: {
             id: 'hot_intel',
             label: '热点情报',
-            hint: '全网热度·企业组件',
+            hint: '行动榜单·事件聚簇·每日简报',
             isActive: () => activeTab === 'hot_intel',
             onClick: () => navigateLeaf(() => onSelectTab('hot_intel')),
           },
@@ -234,8 +234,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           kind: 'leaf',
           item: {
             id: 'alerts',
-            label: '高危预警',
-            hint: '多通道告警订阅',
+            label: '情报订阅',
+            hint: '规则推送·RSS·Agent订阅',
             isActive: () => activeTab === 'alerts',
             onClick: () => navigateLeaf(() => onSelectTab('alerts')),
           },
